@@ -1267,6 +1267,19 @@
     "createIdentityClient": "function",
     "createViewerClient": "function"
   },
+  "openvibe-sdk/insights": {
+    "COMPARE_URL": "string",
+    "DAYS": "array",
+    "EXCHANGE_URL": "string",
+    "METRICS": {
+      "object": [
+        "stats",
+        "traffic"
+      ]
+    },
+    "REPORT_URL": "string",
+    "createInsightsClient": "function"
+  },
   "openvibe-sdk/inventory": {
     "createInventoryClient": "function"
   },
