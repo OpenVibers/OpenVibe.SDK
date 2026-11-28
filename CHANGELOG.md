@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.192.0 — 2026-11-28
+
+- **`openvibe-sdk/insights`: one way in to the network's numbers** (plan §4 "one way in for everyone", §V.1). Public reads,
+  no token: `metrics.query({ metric: 'stats' | 'traffic', days })` (Report: how many, since when; people apart from
+  bots), `ratings.kinds()` and `ratings.get(kind, { category })` (Compare, the judge of record: bench.ratings@1 boards),
+  `offers.find(model)` (Exchange: the offers that serve a model). Each answer is the service's own document; the
+  arguments are checked before any call. The 133rd subpath. Test: insights.
+
 ## 0.191.0 — 2026-11-28
 
 - **`openvibe-sdk/html` `time()` says the reader's own time** (plan item 13, openvibe.design/rules): a full instant
