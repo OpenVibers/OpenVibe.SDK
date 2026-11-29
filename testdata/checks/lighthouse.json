@@ -1,0 +1,158 @@
+{
+ "lighthouseVersion": "12.8.2",
+ "requestedUrl": "https://openvibe.report/",
+ "finalDisplayedUrl": "https://openvibe.report/",
+ "configSettings": {
+  "formFactor": "mobile"
+ },
+ "categories": {
+  "performance": {
+   "score": 0.9
+  }
+ },
+ "audits": {
+  "largest-contentful-paint": {
+   "id": "largest-contentful-paint",
+   "title": "Largest Contentful Paint",
+   "description": "Largest Contentful Paint marks the time at which the largest text or image is painted. [Learn more about the Largest Contentful Paint metric](https://developer.chrome.com/docs/lighthouse/performance/lighthouse-largest-contentful-paint/)",
+   "score": 0.76,
+   "scoreDisplayMode": "numeric",
+   "numericValue": 3052.2785,
+   "displayValue": "3.1 s"
+  },
+  "cumulative-layout-shift": {
+   "id": "cumulative-layout-shift",
+   "title": "Cumulative Layout Shift",
+   "description": "Cumulative Layout Shift measures the movement of visible elements within the viewport. [Learn more about the Cumulative Layout Shift metric](https://web.dev/articles/cls).",
+   "score": 1,
+   "scoreDisplayMode": "numeric",
+   "numericValue": 0,
+   "displayValue": "0"
+  },
+  "total-blocking-time": {
+   "id": "total-blocking-time",
+   "title": "Total Blocking Time",
+   "description": "Sum of all time periods between FCP and Time to Interactive, when task length exceeded 50ms, expressed in milliseconds. [Learn more about the Total Blocking Time metric](https://developer.chrome.com/docs/lighthouse/performance/lighthouse-total-blocking-time/).",
+   "score": 0.94,
+   "scoreDisplayMode": "numeric",
+   "numericValue": 151.5,
+   "displayValue": "150 ms"
+  },
+  "first-contentful-paint": {
+   "id": "first-contentful-paint",
+   "title": "First Contentful Paint",
+   "description": "First Contentful Paint marks the time at which the first text or image is painted. [Learn more about the First Contentful Paint metric](https://developer.chrome.com/docs/lighthouse/performance/first-contentful-paint/).",
+   "score": 0.8,
+   "scoreDisplayMode": "numeric",
+   "numericValue": 2121.5490000000004,
+   "displayValue": "2.1 s"
+  },
+  "speed-index": {
+   "id": "speed-index",
+   "title": "Speed Index",
+   "description": "Speed Index shows how quickly the contents of a page are visibly populated. [Learn more about the Speed Index metric](https://developer.chrome.com/docs/lighthouse/performance/speed-index/).",
+   "score": 0.98,
+   "scoreDisplayMode": "numeric",
+   "numericValue": 2470.497774773459,
+   "displayValue": "2.5 s"
+  },
+  "mainthread-work-breakdown": {
+   "id": "mainthread-work-breakdown",
+   "title": "Minimize main-thread work",
+   "description": "Consider reducing the time spent parsing, compiling and executing JS. You may find delivering smaller JS payloads helps with this. [Learn how to minimize main-thread work](https://developer.chrome.com/docs/lighthouse/performance/mainthread-work-breakdown/)",
+   "score": 0,
+   "scoreDisplayMode": "metricSavings",
+   "numericValue": 2555.355999999998,
+   "displayValue": "2.6 s",
+   "metricSavings": {
+    "TBT": 150
+   }
+  },
+  "largest-contentful-paint-element": {
+   "id": "largest-contentful-paint-element",
+   "title": "Largest Contentful Paint element",
+   "description": "This is the largest contentful element painted within the viewport. [Learn more about the Largest Contentful Paint element](https://developer.chrome.com/docs/lighthouse/performance/lighthouse-largest-contentful-paint/)",
+   "score": 0,
+   "scoreDisplayMode": "metricSavings",
+   "displayValue": "3,050 ms",
+   "metricSavings": {
+    "LCP": 550
+   }
+  },
+  "render-blocking-resources": {
+   "id": "render-blocking-resources",
+   "title": "Eliminate render-blocking resources",
+   "description": "Resources are blocking the first paint of your page. Consider delivering critical JS/CSS inline and deferring all non-critical JS/styles. [Learn how to eliminate render-blocking resources](https://developer.chrome.com/docs/lighthouse/performance/render-blocking-resources/).",
+   "score": 0,
+   "scoreDisplayMode": "metricSavings",
+   "numericValue": 281,
+   "displayValue": "Est savings of 280 ms",
+   "metricSavings": {
+    "FCP": 300,
+    "LCP": 300
+   },
+   "details": {
+    "type": "opportunity",
+    "overallSavingsMs": 281
+   }
+  },
+  "dom-size": {
+   "id": "dom-size",
+   "title": "Avoid an excessive DOM size",
+   "description": "A large DOM will increase memory usage, cause longer [style calculations](https://developers.google.com/web/fundamentals/performance/rendering/reduce-the-scope-and-complexity-of-style-calculations), and produce costly [layout reflows](https://developers.google.com/speed/articles/reflow). [Learn how to avoid an excessive DOM size](https://developer.chrome.com/docs/lighthouse/performance/dom-size/).",
+   "score": 0,
+   "scoreDisplayMode": "metricSavings",
+   "numericValue": 987,
+   "displayValue": "987 elements",
+   "metricSavings": {
+    "TBT": 150
+   }
+  },
+  "render-blocking-insight": {
+   "id": "render-blocking-insight",
+   "title": "Render blocking requests",
+   "description": "Requests are blocking the page's initial render, which may delay LCP. [Deferring or inlining](https://web.dev/learn/performance/understanding-the-critical-path#render-blocking_resources) can move these network requests out of the critical path.",
+   "score": 0,
+   "scoreDisplayMode": "metricSavings",
+   "displayValue": "Est savings of 280 ms",
+   "metricSavings": {
+    "FCP": 300,
+    "LCP": 300
+   }
+  },
+  "uses-text-compression": {
+   "id": "uses-text-compression",
+   "title": "Enable text compression",
+   "description": "Text-based resources should be served with compression (gzip, deflate or brotli) to minimize total network bytes. [Learn more about text compression](https://developer.chrome.com/docs/lighthouse/performance/uses-text-compression/).",
+   "score": 1,
+   "scoreDisplayMode": "metricSavings",
+   "numericValue": 0,
+   "displayValue": "",
+   "metricSavings": {
+    "FCP": 0,
+    "LCP": 0
+   },
+   "details": {
+    "type": "opportunity",
+    "overallSavingsMs": 0
+   }
+  },
+  "unused-javascript": {
+   "id": "unused-javascript",
+   "title": "Reduce unused JavaScript",
+   "description": "Reduce unused JavaScript and defer loading scripts until they are required to decrease bytes consumed by network activity. [Learn how to reduce unused JavaScript](https://developer.chrome.com/docs/lighthouse/performance/unused-javascript/).",
+   "score": 1,
+   "scoreDisplayMode": "metricSavings",
+   "numericValue": 0,
+   "displayValue": "",
+   "metricSavings": {
+    "FCP": 0,
+    "LCP": 0
+   },
+   "details": {
+    "type": "opportunity",
+    "overallSavingsMs": 0
+   }
+  }
+ }
+}

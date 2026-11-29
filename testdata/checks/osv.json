@@ -1,0 +1,7 @@
+{"results": [{"source": {"path": "/work/app/package-lock.json", "type": "lockfile"}, "packages": [
+  {"package": {"name": "lodash", "version": "4.17.15", "ecosystem": "npm"},
+   "vulnerabilities": [{"id": "GHSA-p6mc-m468-83gw", "aliases": ["CVE-2020-8203"], "summary": "Prototype Pollution in lodash", "affected": [{"ranges": [{"type": "SEMVER", "events": [{"introduced": "3.7.0"}, {"fixed": "4.17.19"}]}]}], "database_specific": {"severity": "HIGH"}}],
+   "groups": [{"ids": ["CVE-2020-8203", "GHSA-p6mc-m468-83gw"], "aliases": ["CVE-2020-8203", "GHSA-p6mc-m468-83gw"], "max_severity": "7.4"}]},
+  {"package": {"name": "left-pad", "version": "1.0.0", "ecosystem": "npm"},
+   "vulnerabilities": [{"id": "OSV-2099-1", "summary": "Pads too far", "database_specific": {"severity": "LOW"}}]}
+]}]}

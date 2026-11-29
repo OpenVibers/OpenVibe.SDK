@@ -1,6 +1,6 @@
 {
   "name": "openvibe-sdk",
-  "version": "0.192.0",
+  "version": "0.193.0",
   "description": "Supported browser and server clients for the OpenVibe platform: auth (incl. developer apps), registry discovery, identity, user modules, events, realtime, media, community, Bot robots, search, chat, AI runs, Tools (registry, run API and jobs), VIP memberships and developer projects, the async PostgreSQL data layer (db) and the Valkey cache, limits store, queue and pub/sub, with deadlines, safe retries, problem errors and trace propagation.",
   "main": "index.js",
   "types": "types/index.d.ts",
@@ -385,6 +385,12 @@
       "import": "./esm/insights.mjs",
       "default": "./src/insights.js"
     },
+    "./checks": {
+      "types": "./types/checks.d.ts",
+      "browser": null,
+      "import": "./esm/checks.mjs",
+      "default": "./src/checks.js"
+    },
     "./agents/api": {
       "types": "./types/agents-api.d.ts",
       "import": "./esm/agents-api.mjs",
@@ -759,7 +765,8 @@
     }
   },
   "bin": {
-    "openvibe-download": "bin/openvibe-download.js"
+    "openvibe-download": "bin/openvibe-download.js",
+    "openvibe-checks": "bin/openvibe-checks.js"
   },
   "files": [
     "bin/",

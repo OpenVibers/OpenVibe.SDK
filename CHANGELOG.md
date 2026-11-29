@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.193.0 — 2026-11-29
+
+- **`openvibe-sdk/checks` and the `openvibe-checks` CLI: the Loop's measuring tools** (plan §AD.37, OpenVibe Loop). One
+  finding shape (`check, rule, severity, title, where, help, fingerprint`) for gitleaks (run with --redact; only the
+  rule, file, line and short commit are kept, never the match or the commit's author), osv-scanner (npm audit when it is
+  not installed), semgrep (p/default, metrics off), a live page's security headers and cookies (named, never shown),
+  Lighthouse (phone and desktop, LCP/CLS/TBT and the audits that cost the most time) and axe-core (WCAG 2.2 AA at each
+  width, through the project's own Playwright; axe from node_modules or the pinned CDN release). Loops name their checks
+  (`accessibility`, `security`, `latency`); a tool that is missing is reported with how to install it, never thrown.
+  `compare(before, after)` is the proof of a fix: fixed, new and still open by fingerprint (line numbers left out, so a
+  finding that moved is the same finding) and metric deltas; `markdown()` writes a pull request's section. The 134th
+  subpath, server only. Test: checks (fixtures include a real Lighthouse run).
+
 ## 0.192.0 — 2026-11-28
 
 - **`openvibe-sdk/insights`: one way in to the network's numbers** (plan §4 "one way in for everyone", §V.1). Public reads,

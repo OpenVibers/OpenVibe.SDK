@@ -1,0 +1,4 @@
+{"auditReportVersion": 2, "vulnerabilities": {
+ "minimist": {"name": "minimist", "severity": "critical", "isDirect": false, "via": [{"source": 1096272, "name": "minimist", "dependency": "minimist", "title": "Prototype Pollution in minimist", "url": "https://github.com/advisories/GHSA-xvch-5gv4-984h", "severity": "critical", "range": "<0.2.4"}], "range": "<0.2.4", "fixAvailable": true},
+ "mkdirp": {"name": "mkdirp", "severity": "critical", "isDirect": true, "via": ["minimist"], "range": "0.4.1 - 0.5.1", "fixAvailable": {"name": "mkdirp", "version": "3.0.1", "isSemVerMajor": true}}
+}, "metadata": {"vulnerabilities": {"critical": 2, "total": 2}}}
