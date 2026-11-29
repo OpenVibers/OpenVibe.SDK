@@ -80,6 +80,7 @@ const ENTRIES = {
     'jobs.mjs': '../src/jobs.js',
     'agents.mjs': '../src/agents.js',
     'agents-loop.mjs': '../src/agents/loop.js',
+    'agents-local.mjs': '../src/agents/local.js',
     'agents-dispatch.mjs': '../src/agents/dispatch.js',
     'agents-api.mjs': '../src/agents/api.js',
     'ai-meter.mjs': '../src/ai-meter.js',
