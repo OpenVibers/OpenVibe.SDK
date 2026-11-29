@@ -85,6 +85,7 @@ const ENTRIES = {
     'ai-meter.mjs': '../src/ai-meter.js',
     'memory.mjs': '../src/memory.js',
     'insights.mjs': '../src/insights.js',
+    'checks.mjs': '../src/checks.js',
     'agents-rules.mjs': '../src/agents/rules.js',
     'agents-router.mjs': '../src/agents/router.js',
     'agents-roads.mjs': '../src/agents/roads.js',

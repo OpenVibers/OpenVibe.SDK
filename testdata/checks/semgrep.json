@@ -1,0 +1,4 @@
+{"version": "1.95.0", "results": [
+ {"check_id": "javascript.express.security.audit.express-open-redirect.express-open-redirect", "path": "/work/app/server/routes.js", "start": {"line": 40, "col": 5}, "end": {"line": 40, "col": 30}, "extra": {"message": "The application redirects to a URL specified by user-supplied input `req.query.next` that is not validated.", "severity": "WARNING", "metadata": {"impact": "MEDIUM", "references": ["https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html"]}}},
+ {"check_id": "javascript.lang.security.audit.sqli.node-postgres-sqli", "path": "/work/app/server/db.js", "start": {"line": 9, "col": 3}, "end": {"line": 9, "col": 50}, "extra": {"message": "Detected string concatenation with a non-literal variable in a node-postgres query.", "severity": "ERROR", "metadata": {"impact": "HIGH", "references": []}}}
+], "errors": []}

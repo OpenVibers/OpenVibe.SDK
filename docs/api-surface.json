@@ -949,6 +949,48 @@
     "verifySlack": "function",
     "verifyTelegram": "function"
   },
+  "openvibe-sdk/checks": {
+    "AXE_TAGS": "array",
+    "AXE_VERSION": "string",
+    "CHECKS": {
+      "object": [
+        "axe",
+        "gitleaks",
+        "headers",
+        "lighthouse",
+        "osv",
+        "semgrep"
+      ]
+    },
+    "LIGHTHOUSE_VERSION": "string",
+    "LOOPS": {
+      "object": [
+        "accessibility",
+        "latency",
+        "security"
+      ]
+    },
+    "SCHEMA": "string",
+    "SEVERITIES": "array",
+    "checkHeaders": "function",
+    "compare": "function",
+    "fingerprint": "function",
+    "markdown": "function",
+    "parse": {
+      "object": [
+        "axe",
+        "gitleaks",
+        "lighthouse",
+        "npmAudit",
+        "osv",
+        "semgrep"
+      ]
+    },
+    "resolve": "function",
+    "run": "function",
+    "severityOf": "function",
+    "urlsOf": "function"
+  },
   "openvibe-sdk/code-mode": {
     "LIMITS": {
       "object": [

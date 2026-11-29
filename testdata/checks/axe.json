@@ -1,0 +1,4 @@
+{"url": "https://example.test/", "violations": [
+ {"id": "color-contrast", "impact": "serious", "help": "Elements must meet minimum color contrast ratio thresholds", "helpUrl": "https://dequeuniversity.com/rules/axe/4.13/color-contrast", "nodes": [{"target": [".hero", "p.lead"]}, {"target": ["footer small"]}]},
+ {"id": "button-name", "impact": "critical", "help": "Buttons must have discernible text", "helpUrl": "https://dequeuniversity.com/rules/axe/4.13/button-name", "nodes": [{"target": ["#menu-toggle"]}]}
+]}
