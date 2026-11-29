@@ -259,7 +259,7 @@ async function runLocal(o = {}) {
     const fetchImpl = o.fetchImpl || globalThis.fetch;
     let exchange = o.exchange;
     if (!exchange) {
-        if (!o.developerKey) throw new Error('a developer key is needed for the model (OPENVIBE_DEVELOPER_KEY: openvibe.services → your project → Keys)');
+        if (!o.developerKey) throw new Error('a developer key is needed for the model: make one at https://openvibe.network/developers and set OPENVIBE_KEY');
         exchange = require('../exchange').createExchangeClient({ developerKey: o.developerKey, fetchImpl });
     }
     const model = o.model || plan.dispatch.pin || 'openvibe';

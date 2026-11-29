@@ -4,7 +4,7 @@
  * openvibe-agent — run an agent blueprint (an ov-agent.json) on your own computer with the engine OpenVibe uses
  * (openvibe-sdk/agents/local; plan §V.4). The model comes through OpenVibe.Exchange with your developer key.
  *
- *   OPENVIBE_DEVELOPER_KEY=… openvibe-agent run ./ov-agent.json --text "Tidy the README" --input tone=friendly
+ *   OPENVIBE_KEY=… openvibe-agent run ./ov-agent.json --text "Tidy the README" --input tone=friendly
  *   openvibe-agent check ./ov-agent.json          # is it valid, what will it ask, what runs here
  *
  * Without installing: npx -y --package=https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/vX.Y.Z openvibe-agent …
@@ -21,7 +21,7 @@ const USAGE = `Usage:
                      [--budget-usd N] [--dir DIR] [--yes] [--json]
   openvibe-agent check <ov-agent.json>
 
-The model: OpenVibe.Exchange with OPENVIBE_DEVELOPER_KEY (openvibe.services → your project → Keys); --model picks one
+The model: OpenVibe.Exchange with OPENVIBE_KEY (a developer key: https://openvibe.network/developers); --model picks one
 (default: the blueprint's exact pick, else "openvibe", the Exchange's own choice).
 Tools: tools:<id> through openvibe.tools, mcp:https://… directly, machine:files and machine:shell in --dir (default:
 here). A tool marked "ask", a file write and a shell command ask you first; --yes says yes to the "ask" tools for this
@@ -92,7 +92,7 @@ async function main(argv) {
     try {
         const out = await local.runLocal({
             doc, inputs: args.inputs, text: args.text || '', model: args.model || null,
-            developerKey: process.env.OPENVIBE_DEVELOPER_KEY || null,
+            developerKey: process.env.OPENVIBE_KEY || process.env.OPENVIBE_DEVELOPER_KEY || null,
             toolsToken: process.env.OPENVIBE_TOOLS_TOKEN || null,
             root: args.dir || process.cwd(),
             budget: args.budgetUsd != null ? { usd: Number(args.budgetUsd) } : undefined,
