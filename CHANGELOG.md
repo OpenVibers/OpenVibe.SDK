@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.194.1 — 2026-11-29
+
+- **`openvibe-agent`: the key is the one Exchange names.** It reads `OPENVIBE_KEY` (Exchange's own examples) or
+  `OPENVIBE_DEVELOPER_KEY`, and without one it says where to make it: https://openvibe.network/developers (0.194.0
+  pointed at openvibe.services).
+
 ## 0.194.0 — 2026-11-29
 
 - **`openvibe-sdk/agents/local` and the `openvibe-agent` CLI: an agent blueprint runs on your own computer** (plan

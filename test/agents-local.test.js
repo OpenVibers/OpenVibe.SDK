@@ -139,7 +139,7 @@ run([
         const ex = exchange([{ text: 'hi' }]);
         await local.runLocal({ doc: d, text: 'Hi', exchange: ex, fetchImpl: servers().fetchImpl, root: tmp() });
         assert.equal(ex.sent[0].model, 'deepseek/deepseek-chat');
-        await assert.rejects(() => local.runLocal({ doc: doc([]), text: 'Hi', root: tmp() }), /developer key/);
+        await assert.rejects(() => local.runLocal({ doc: doc([]), text: 'Hi', root: tmp() }), /openvibe\.network\/developers/);
         await assert.rejects(() => local.runLocal({ doc: { id: 'nope' }, text: 'Hi', exchange: ex }), /not a valid blueprint/);
     }],
     ['the command: arguments, check, and bad usage', async () => {
