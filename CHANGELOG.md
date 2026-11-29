@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.194.0 — 2026-11-29
+
+- **`openvibe-sdk/agents/local` and the `openvibe-agent` CLI: an agent blueprint runs on your own computer** (plan
+  §V.4, 16g). `openvibe-agent run ./ov-agent.json --text "…"` compiles the blueprint (agents/blueprint) and runs it in
+  agents/loop, the same engine OpenVibe uses. The model comes through OpenVibe.Exchange with `OPENVIBE_DEVELOPER_KEY`
+  (the blueprint's exact pick, `--model`, or `openvibe`, the Exchange's own choice). Tools: `tools:<id>` through
+  openvibe.tools' MCP endpoint (described by find_tools' schema, run by run_tool), `mcp:https://…` directly (the
+  2026-07-28 form, else the handshake), `machine:files` and `machine:shell` in the working folder (nothing outside it).
+  A hand this computer cannot be (a Link desk, a robot, a connected app, another agent) is listed as left out, never
+  faked. An `ask` tool, a file write and a shell command ask in the terminal; with no terminal they are refused and the
+  model is told why; `--yes` covers the `ask` tools, never a write or a command. `openvibe-agent check` validates a
+  blueprint and lists what it will ask.
+
 ## 0.193.0 — 2026-11-29
 
 - **`openvibe-sdk/checks` and the `openvibe-checks` CLI: the Loop's measuring tools** (plan §AD.37, OpenVibe Loop). One
