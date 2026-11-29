@@ -94,11 +94,14 @@ function fingerprint(findings) {
     return findings;
 }
 
+// A path in a report reads the same on every computer: relative to the project, with forward slashes. The path's own
+// style picks the rules (a tool's /posix path checked on Windows, a C:\ path anywhere).
 const rel = (dir, file) => {
     const f = String(file || '');
-    if (!dir || !path.isAbsolute(f)) return f;
-    const r = path.relative(dir, f);
-    return r.startsWith('..') ? f : r;
+    const p = /^[A-Za-z]:[\\/]|\\/.test(`${dir || ''}${f}`) ? path.win32 : path.posix;
+    if (!dir || !p.isAbsolute(f)) return f;
+    const r = p.relative(dir, f);
+    return (r.startsWith('..') ? f : r).split('\\').join('/');
 };
 
 // ── parsers: a tool's JSON → findings ───────────────────────

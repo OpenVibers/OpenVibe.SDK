@@ -12,6 +12,9 @@
   faked. An `ask` tool, a file write and a shell command ask in the terminal; with no terminal they are refused and the
   model is told why; `--yes` covers the `ask` tools, never a write or a command. `openvibe-agent check` validates a
   blueprint and lists what it will ask.
+- **`openvibe-sdk/checks` on Windows:** a finding's file is relative to the project with forward slashes on every
+  computer (0.193.0 wrote `src\config.js` there).
+- `docs/api-surface.json` lists `agents/local` (runLocal, exchangeModel, createMcpClient, handsFor, mcpText, inside).
 
 ## 0.193.0 — 2026-11-29
 
