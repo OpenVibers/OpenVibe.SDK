@@ -7,6 +7,9 @@
   tiers (their plan cards' prices, 2 GB for about $0.0023 an hour) with `default_tiers_hourly` beside them, NAT IPv4
   noted. TierHive's public API is not open yet, so its quotes are `provisionable: false` and provisioning refuses
   with the reason: a VPS made in its panel joins the broker as a Link node with its hourly price.
+- **`openvibe-sdk/run`: `run.compute.offers({ kind, ram_mb, max_hourly, region })`.** Every route that could run
+  an hourly machine (linux VPS, browser, code/agent, gpu…) with Run's pick: our own and shared nodes first, then
+  providers' live quotes cheapest first, each saying whether it can be rented now. Public, no token.
 
 ## 0.195.0 — 2026-12-05
 

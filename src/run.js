@@ -10,6 +10,7 @@
  *   for await (const e of run.jobs.events(job.id)) console.log(e.event, e.data);   // until the job's `end` event
  *   const { jobs, next_cursor } = await run.jobs.list({ state: 'running' });
  *   await run.jobs.cancel(job.id);                                                  // a request: cancelled once the node stops
+ *   const { selected, routes } = await run.compute.offers({ kind: 'linux', ram_mb: 2048 });   // hourly machines, cheapest route first
  *   const { stream_url } = await run.jobs.streamTicket(job.id);                     // a two-minute, one-use URL for a browser's EventSource
  *
  * submit carries an Idempotency-Key (Run answers a repeat with the first job, 200), so it is retried safely; pass
@@ -53,7 +54,24 @@ function createRunClient(client, { baseUrl, project } = {}) {
         }
     }
 
+    const KINDS = ['linux', 'browser', 'code', 'function', 'desktop', 'gpu'];
     return {
+        /**
+         * Hourly compute: every route that could run a machine of this kind right now, cheapest first, and the one Run
+         * picks (GET /api/v1/compute/offers, public). Our own and shared nodes come first; then providers' live quotes
+         * (TierHive, Hetzner, OVH, Vast, RunPod…), each saying whether it can be rented now and why not.
+         *   const { selected, routes } = await run.compute.offers({ kind: 'linux', ram_mb: 2048, max_hourly: 0.01 });
+         */
+        compute: {
+            offers: ({ kind = 'linux', ram_mb, max_hourly, region, signal } = {}) => {
+                if (!KINDS.includes(kind)) throw new TypeError(`run.compute.offers: kind is one of ${KINDS.join(', ')}`);
+                const q = new URLSearchParams({ kind });
+                if (ram_mb != null) { if (!(Number(ram_mb) > 0)) throw new TypeError('run.compute.offers: ram_mb is a positive number'); q.set('ram_mb', String(Math.round(Number(ram_mb)))); }
+                if (max_hourly != null) { if (!(Number(max_hourly) > 0)) throw new TypeError('run.compute.offers: max_hourly is a positive number of dollars'); q.set('max_hourly', String(Number(max_hourly))); }
+                if (region) q.set('region', String(region).slice(0, 80));
+                return call({ method: 'GET', path: `/api/v1/compute/offers?${q}`, signal });
+            },
+        },
         jobs: {
             /** Submit a job (run.job-create-request@1: class and limits required) → { job } (201, or 200 for a repeat). */
             submit: (body, { idempotencyKey, signal } = {}) => {

@@ -156,6 +156,13 @@ const ids = { plan: `pln_${ULID}`, task: `tsk_${ULID}`, agent: `agt_${ULID}`, me
         assert.throws(() => run.jobs.list({ state: 'done' }), /state is one of/);
         assert.throws(() => run.jobs.submit({ class: 'function' }), /limits/);
         assert.throws(() => run.forProject('nope'), /prj_/);
+        // Hourly compute: the public routes list, cheapest first (no token).
+        mark = since();
+        await run.compute.offers({ kind: 'linux', ram_mb: 2048, max_hourly: 0.01, region: 'eu' });
+        await run.compute.offers();
+        assert.deepStrictEqual(mark().map((x) => `${x.method} ${x.url}`), ['GET /api/v1/compute/offers?kind=linux&ram_mb=2048&max_hourly=0.01&region=eu', 'GET /api/v1/compute/offers?kind=linux']);
+        assert.throws(() => run.compute.offers({ kind: 'mainframe' }), /kind is one of/);
+        assert.throws(() => run.compute.offers({ ram_mb: -1 }), /ram_mb/);
 
         // ── Video ─────────────────────────────────────────────
         const video = createVideoClient(client);
