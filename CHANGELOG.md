@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.195.0 — 2026-12-05
+
+- **`openvibe-sdk/trade`: OpenVibe.Trade's markets and people, for apps and agents.** Public reads next to the
+  watchlists and alerts: `quotes.list/get/history` (stocks at each day's close, coins, gold and silver; `sort:
+  'gainers' | 'losers'`), `people.find/get/movers` (insiders by SEC CIK, their holdings and automatic portfolio),
+  `insiders()` and `signals()` from the filings, `news()`, `funds.list/get/holders` (13F), `congress.trades/members/
+  member/popular` (House and Senate, `chamber`), `games.list/items/item` (in-game economies) and
+  `portfolios.leaderboard/get` (paper portfolios their owners show). Bad kinds, sides, chambers and CIKs are refused
+  before a request.
+
 ## 0.194.1 — 2026-11-29
 
 - **`openvibe-agent`: the key is the one Exchange names.** It reads `OPENVIBE_KEY` (Exchange's own examples) or

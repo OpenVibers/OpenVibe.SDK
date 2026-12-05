@@ -416,6 +416,42 @@ const ids = { plan: `pln_${ULID}`, task: `tsk_${ULID}`, agent: `agt_${ULID}`, me
         ]);
         assert.throws(() => trade.alerts.create({ symbol: 'AAPL', kind: 'rumour' }), /kind/);
         assert.throws(() => trade.watchlists.create({}), /name/);
+        // Trade v2 (12-05): prices, insiders, funds, Congress, games, the paper-portfolio leaderboard (public reads).
+        mark = since();
+        await trade.quotes.list({ kind: 'equity', sort: 'gainers', limit: 10 });
+        await trade.quotes.get('BTC-USD');
+        await trade.quotes.history('AAPL', { range: '30d' });
+        await trade.people.find('Huang', { limit: 5 });
+        await trade.people.get('1214156');
+        await trade.people.movers({ side: 'sales', days: 30 });
+        await trade.insiders({ side: 'buys', symbol: 'NVDA', min_usd: 1000000 });
+        await trade.signals({ kind: ['big_sale', 'cluster_selling'], limit: 5 });
+        await trade.news({ limit: 3 });
+        await trade.funds.list();
+        await trade.funds.get(1067983);
+        await trade.funds.holders('AAPL');
+        await trade.congress.trades({ chamber: 'senate', side: 'P', limit: 20 });
+        await trade.congress.members({ days: 90, chamber: 'house' });
+        await trade.congress.member(12);
+        await trade.congress.popular({ days: 30 });
+        await trade.games.list();
+        await trade.games.items('osrs', { sort: 'gainers', limit: 5 });
+        await trade.games.item('osrs', '4151', { range: '7d' });
+        await trade.portfolios.leaderboard({ limit: 10 });
+        await trade.portfolios.get('tpf_1');
+        assert.deepStrictEqual(mark().map((x) => `${x.method} ${x.url}`), [
+            'GET /api/v1/quotes?kind=equity&sort=gainers&limit=10', 'GET /api/v1/quotes/BTC-USD', 'GET /api/v1/history/AAPL?range=30d',
+            'GET /api/v1/people?q=Huang&limit=5', 'GET /api/v1/people/1214156', 'GET /api/v1/people/movers?side=sales&days=30',
+            'GET /api/v1/insiders?side=buys&symbol=NVDA&min_usd=1000000', 'GET /api/v1/signals?kind=big_sale%2Ccluster_selling&limit=5', 'GET /api/v1/news?limit=3',
+            'GET /api/v1/funds', 'GET /api/v1/funds/1067983', 'GET /api/v1/holders/AAPL',
+            'GET /api/v1/congress/trades?side=P&chamber=senate&limit=20', 'GET /api/v1/congress/members?days=90&chamber=house', 'GET /api/v1/congress/members/12',
+            'GET /api/v1/congress/popular?days=30', 'GET /api/v1/games', 'GET /api/v1/games/osrs?sort=gainers&limit=5', 'GET /api/v1/games/osrs/4151?range=7d',
+            'GET /api/v1/portfolios/leaderboard?limit=10', 'GET /api/v1/portfolios/tpf_1',
+        ]);
+        assert.throws(() => trade.people.get('Jensen'), /CIK/);
+        assert.throws(() => trade.congress.trades({ chamber: 'lords' }), /chamber/);
+        assert.throws(() => trade.quotes.list({ kind: 'beanie-babies' }), /kind/);
+        assert.throws(() => trade.signals({ kind: 'vibes' }), /kind/);
 
         // ── Space ─────────────────────────────────────────────
         const space = createSpaceClient(client);
