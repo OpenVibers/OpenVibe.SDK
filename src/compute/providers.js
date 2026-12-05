@@ -123,6 +123,41 @@ function createProviders({ fetch: fetchImpl = globalThis.fetch, config = {}, now
             async health(id) { const r = await call('https://rest.runpod.io/v1/pods/' + enc(id), { headers: bearer('runpod') }); return r ? { state: r.desiredStatus, deleted: false } : { deleted: true }; },
             async release(id) { keyed('runpod'); await call('https://rest.runpod.io/v1/pods/' + enc(id), { method: 'DELETE', headers: bearer('runpod') }); },
         },
+        // TierHive (tierhive.com, KernelKeepers LTD): hourly NAT VPS in 20 locations, priced per resource-hour from its
+        // public feed (/api/pricing.php: RAM per MB-hour, fast disk per GB-hour, DHCP, CPU/IOPS/network tiers; 1 token =
+        // $1). A quote is one of the standard shapes per location, within that location's RAM limit, at the feed's
+        // default tiers. Its public API is not open yet (2026-12-05: "coming soon"), so a quote is not provisionable:
+        // TierHive machines made in its panel join as Link nodes with their hourly price in the inventory instead.
+        tierhive: {
+            async quote(req = {}) {
+                if (req.gpu_mb) return [];
+                const url = 'https://tierhive.com/api/pricing.php';
+                const r = await call(url);
+                if (!r || !Array.isArray(r.locations)) throw new Error('tierhive: price feed unavailable');
+                const rate = Object.fromEntries((r.base_costs || []).filter((b) => b.is_active !== 0 && b.location_id == null && b.tier_name == null)
+                    .map((b) => [b.resource_name, Number(b.token_cost_per_unit_hour)]));
+                if (!(rate.ram > 0) || !(rate.fast_disk > 0)) throw new Error('tierhive: price feed lacks ram or disk rates');
+                // The plan cards price the lowest CPU, IOPS and network tiers; the calculator's defaults cost a little more.
+                const cheapest = (list) => Math.min(...(list || []).map((t) => Number(t.token_cost_per_hour) || 0), Infinity);
+                const byDefault = (list) => { const d = (list || []).find((t) => Number(t.is_default) === 1); return d ? Number(d.token_cost_per_hour) || 0 : 0; };
+                const low = (v) => (Number.isFinite(v) ? v : 0);
+                const extras = low(cheapest(r.cpu_tiers)) + low(cheapest(r.iops_tiers)) + low(cheapest(r.network_tiers)) + (rate.DHCP || 0);
+                const defaults = byDefault(r.cpu_tiers) + byDefault(r.iops_tiers) + byDefault(r.network_tiers) + (rate.DHCP || 0);
+                const shapes = [[128, 1], [512, 5], [1024, 10], [2048, 25], [4096, 50], [8192, 50]];
+                const hourlyOf = (ram, disk, add = extras) => Math.round((ram * rate.ram + disk * rate.fast_disk + add) * 1e6) / 1e6;
+                return r.locations.flatMap((l) => shapes.filter(([ram]) => ram <= (Number(l.max_ram_mb) || 0)).map(([ram, disk]) =>
+                    quote('tierhive', `${l.location_id}:${ram}`, l.name, hourlyOf(ram, disk), 'USD', ram, {
+                        tier: 'partner', disk_gb: disk, cpu_kind: 'shared', network: 'nat-ipv4', country: l.country_code || null,
+                        performance: 'lowest tiers', default_tiers_hourly: hourlyOf(ram, disk, defaults),
+                        billing_seconds: 3600, source: url, egress_hourly: 0,
+                        provisionable: c('tierhive').key && c('tierhive').api_open === true ? true : false,
+                        reason: c('tierhive').api_open === true ? undefined : 'TierHive\'s public API is not open yet: make the VPS in its panel and enroll it as a Link node',
+                    })));
+            },
+            async provision() { throw new Error('tierhive: public API not open yet; enroll a panel-made VPS as a Link node'); },
+            async health() { return { state: 'panel-managed' }; },
+            async release() { throw new Error('tierhive: release it in the TierHive panel (public API not open yet)'); },
+        },
         community: {
             async quote() {
                 const url = 'https://ai.openvibe.services/api/v1/community/offers';

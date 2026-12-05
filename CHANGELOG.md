@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.196.0 — 2026-12-05
+
+- **`openvibe-sdk/compute`: TierHive hourly VPS quotes.** A `tierhive` provider reads TierHive's public price feed
+  and quotes the standard shapes (128 MB to 8 GB RAM, 1 to 50 GB NVMe) in each of its 20 locations, at the lowest
+  tiers (their plan cards' prices, 2 GB for about $0.0023 an hour) with `default_tiers_hourly` beside them, NAT IPv4
+  noted. TierHive's public API is not open yet, so its quotes are `provisionable: false` and provisioning refuses
+  with the reason: a VPS made in its panel joins the broker as a Link node with its hourly price.
+
 ## 0.195.0 — 2026-12-05
 
 - **`openvibe-sdk/trade`: OpenVibe.Trade's markets and people, for apps and agents.** Public reads next to the

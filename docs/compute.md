@@ -30,8 +30,13 @@ Sources (checked 2026-11-08):
 - [OVH schema](https://api.ovh.com/1.0/cloud.json): public pricing plus authenticated project flavors and instance lifecycle.
 - [Vast API](https://vast.ai/developers/api): public offers, PUT to rent, instance lifecycle.
 - [RunPod schema](https://raw.githubusercontent.com/runpod/docs/main/api-reference/openapi.json): REST v1 pods; GraphQL GPU catalogue.
+- [TierHive price feed](https://tierhive.com/api/pricing.php) (checked 2026-12-05): hourly NAT VPS in 20 locations, priced per
+  resource-hour (RAM per MB, fast disk per GB, DHCP, CPU/IOPS/network tiers; 1 token = $1). Quotes are the standard
+  shapes (128 MB to 8 GB) per location at the lowest tiers, with `default_tiers_hourly` beside them. Its public API
+  is not open yet, so quotes say `provisionable: false`: a VPS made in TierHive's panel joins as a Link node, its
+  hourly price in the broker's inventory. Set `tierhive.api_open` with a key once the API opens.
 
-No-key reads: Hetzner auction, Vast offers, RunPod GPU prices, community offers, subject to
+No-key reads: Hetzner auction, Vast offers, RunPod GPU prices, TierHive prices, community offers, subject to
 provider rate limits/access policy. Cloud requires its token; OVH needs project credentials
 to associate catalogue prices with usable flavors. An unavailable API is not a free quote.
 Auction purchase is deliberately disabled until setup fees and cancellation liability can be
