@@ -1529,6 +1529,19 @@
   "openvibe-sdk/openre": {
     "createOpenReClient": "function"
   },
+  "openvibe-sdk/operator": {
+    "DESTRUCTIVE": "object",
+    "ERROR_LIKE": "object",
+    "createLinkBroker": "function",
+    "dialogAnswer": "function",
+    "mask": "function",
+    "maskDeep": "function",
+    "pickCode": "function",
+    "policy": "function",
+    "unwrap": "function",
+    "verdict": "function",
+    "waitResult": "function"
+  },
   "openvibe-sdk/pics": {
     "createPicsClient": "function"
   },
