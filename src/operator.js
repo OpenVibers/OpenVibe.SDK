@@ -31,9 +31,14 @@ const { redact } = require('./redact');
 
 const hidden = (s) => `[secret: ${s.length} chars]`;
 // Order matters: the widest page shapes first, then redact's list for everything else.
+const GAP = '(?:[ \\t\\u00a0]{1,3}|[ \\t\\u00a0]*\\n[ \\t\\u00a0]*)';
+const SPACED_KEY = new RegExp(`(?<![\\w/.])(?=(?:[A-Za-z2-7]{4}${GAP}){3,15}[A-Za-z2-7]{4}(?!\\w))(?=[\\s\\S]{0,100}[2-7])`
+    + `(?:[A-Za-z2-7]{4}${GAP}){3,15}[A-Za-z2-7]{4}(?!\\w)`, 'g');
 const PAGE_SECRETS = [
-    // spaced setup keys: 4-16 groups of four base32 characters, either case, with a digit 2-7 nearby
-    /(?<![\w/.])(?=(?:[A-Za-z2-7]{4} ){3,15}[A-Za-z2-7]{4}(?!\w))(?=[^\n]{0,90}[2-7])(?:[A-Za-z2-7]{4} ){3,15}[A-Za-z2-7]{4}(?!\w)/g,
+    // spaced setup keys: 4-16 groups of four base32 characters set apart by one to three spaces, tabs or no-break spaces,
+    // or by one line break (2026-12-06: Square printed its key with two spaces between groups and a one-space pattern let
+    // it through), either case, with a digit 2-7 nearby. A run in mixed case is prose, not a key (see SPACED_KEY in mask).
+    SPACED_KEY,
     // known provider key shapes
     /\b(?:gpuai_live_|sk-|ghp_|github_pat_|xox[bap]-|AKIA|AIza|re_|hbt_|ovbk_|ags_)[A-Za-z0-9_-]{8,}/g,
     // a setup key in one run: base32 16+, either case, with a digit 2-7 and a letter (12-05: one was printed in lower case)
@@ -48,7 +53,14 @@ function mask(text, { raw = false } = {}) {
     if (typeof text !== 'string' || raw) return { text, count: 0 };
     let count = 0;
     let out = text;
-    for (const rx of PAGE_SECRETS) out = out.replace(rx, (m) => { count++; return hidden(m); });
+    for (const rx of PAGE_SECRETS) {
+        out = out.replace(rx, (m) => {
+            // a key is one case; "Make sure that your" next to a code is a sentence
+            if (rx === SPACED_KEY && /[a-z]/.test(m) && /[A-Z]/.test(m)) return m;
+            count++;
+            return hidden(m);
+        });
+    }
     const r = redact(out);
     return { text: r.text, count: count + r.count };
 }

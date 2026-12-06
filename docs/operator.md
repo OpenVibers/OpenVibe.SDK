@@ -20,7 +20,8 @@ policy({ verb: 'write', site: 'dashboard.stripe.com', fields: ['Business email']
 
 A page can show what must never reach a model, a log or a screenshot. `mask` hides, in this order:
 
-- setup keys spaced in groups of four (`JBSW Y3DP EHPK …`), either case;
+- setup keys in groups of four set apart by one to three spaces, tabs or no-break spaces, or a line break (`JBSW Y3DP
+  EHPK …`; Square printed two spaces), either case; a run in mixed case is a sentence, not a key;
 - known provider key shapes (`sk-`, `ghp_`, `github_pat_`, `AKIA`, `AIza`, `re_`, `hbt_`, `ovbk_`, `ags_`, `gpuai_live_`, `xox?-`);
 - a setup key in one run: 16 or more base32 characters, either case, with a digit 2-7 (one was printed in lower case);
 - any long token (32+ word characters with a letter and a digit);
