@@ -20,6 +20,18 @@ run([
         assert.ok(r.count >= 6, `count ${r.count}`);
         assert.match(r.text, /\[secret: 32 chars\]/, 'a hidden value says its length');
     }],
+    ['mask: setup keys set apart by two spaces, no-break spaces, tabs or one line break never pass (12-06 Square)', async () => {
+        for (const page of ['Enter this code manually JBSW  Y3DP  EHPK  3PXP Learn more', 'Key: JBSW\u00a0Y3DP\u00a0EHPK\u00a03PXP',
+            'Key: JBSW\tY3DP\tEHPK\t3PXP', 'Key:\nJBSW\nY3DP\nEHPK\n3PXP', 'key: jbsw  y3dp  ehpk  3pxp']) {
+            const r = mask(page);
+            assert.ok(!/JBSW|Y3DP|EHPK|3PXP|jbsw|y3dp/.test(r.text), `shown: ${JSON.stringify(r.text)}`);
+            assert.equal(r.count, 1, JSON.stringify(page));
+        }
+    }],
+    ['mask: four-letter words of a sentence stay readable even next to a code', async () => {
+        const text = 'Make sure that your code is 482913.';
+        assert.equal(mask(text).text, text);
+    }],
     ['mask: ordinary words, dates and phone numbers stay readable', async () => {
         const text = 'Sign in at well-known places on 2026-12-06; call +1 360-395-0067. Contact@OpenVibe.Network is verified.';
         assert.equal(mask(text).text, text);

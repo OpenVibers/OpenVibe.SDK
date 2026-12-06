@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.198.1 — 2026-12-06
+
+- **`openvibe-sdk/operator` `mask`: setup keys printed with two spaces, no-break spaces, tabs or a line break between
+  their groups are hidden too.** The spaced pattern allowed exactly one space, so Square's key (`XXXX  XXXX  XXXX  XXXX`)
+  would have reached a model or a log unmasked. The groups may now be set apart by one to three horizontal spaces or one
+  line break; a run in mixed case is left alone (a sentence of four-letter words next to a code is not a key).
+
 ## 0.198.0 — 2026-12-06
 
 - **`openvibe-sdk/operator`: the browser operator's shared rules** (the agentic automation handbook of 2026-12-06,
