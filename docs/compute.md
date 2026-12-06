@@ -35,8 +35,13 @@ Sources (checked 2026-11-08):
   shapes (128 MB to 8 GB) per location at the lowest tiers, with `default_tiers_hourly` beside them. Its public API
   is not open yet, so quotes say `provisionable: false`: a VPS made in TierHive's panel joins as a Link node, its
   hourly price in the broker's inventory. Set `tierhive.api_open` with a key once the API opens.
+- [GPU.ai API](https://gpu.ai/docs/api/reference) and its [OpenAPI](https://api.gpu.ai/v1/openapi.json) (checked 2026-12-05):
+  public catalogue (`GET /v1/pricing`, `/v1/gpu-types`), on-demand GPUs from many clouds billed per second. A quote is
+  one offering (`offering_id`, its whole `gpu_count`, community or secure capacity). Creating answers with an
+  operation, so the remote id is `op:<operation>` until it names the instance; health and release resolve it, and a
+  runtime cap becomes `auto_terminate_hours`. New accounts are capped at $20/hour of concurrent GPU spend.
 
-No-key reads: Hetzner auction, Vast offers, RunPod GPU prices, TierHive prices, community offers, subject to
+No-key reads: Hetzner auction, Vast offers, RunPod GPU prices, GPU.ai prices, TierHive prices, community offers, subject to
 provider rate limits/access policy. Cloud requires its token; OVH needs project credentials
 to associate catalogue prices with usable flavors. An unavailable API is not a free quote.
 Auction purchase is deliberately disabled until setup fees and cancellation liability can be

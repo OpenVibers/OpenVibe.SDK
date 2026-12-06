@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.197.0 — 2026-12-05
+
+- **`openvibe-sdk/compute`: GPU.ai.** A `gpuai` provider quotes GPU.ai's public catalogue (every available on-demand
+  offering, about 550 across 33 GPU types: an RTX 4090 from $0.38 an hour, an H100 from about $2.90, billed per
+  second) and rents, watches and releases them with a key. Creating answers with an operation; until it names the
+  instance the remote id is `op:<operation>`, and health and release resolve it. A runtime cap is sent as
+  `auto_terminate_hours`, and the quoted price as `max_price_per_hour`. Test: `test/compute-gpuai.test.js`.
+
 ## 0.196.0 — 2026-12-05
 
 - **`openvibe-sdk/compute`: TierHive hourly VPS quotes.** A `tierhive` provider reads TierHive's public price feed
