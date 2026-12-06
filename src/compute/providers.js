@@ -123,6 +123,71 @@ function createProviders({ fetch: fetchImpl = globalThis.fetch, config = {}, now
             async health(id) { const r = await call('https://rest.runpod.io/v1/pods/' + enc(id), { headers: bearer('runpod') }); return r ? { state: r.desiredStatus, deleted: false } : { deleted: true }; },
             async release(id) { keyed('runpod'); await call('https://rest.runpod.io/v1/pods/' + enc(id), { method: 'DELETE', headers: bearer('runpod') }); },
         },
+        // GPU.ai (gpu.ai, 2026-12-05): on-demand GPUs from many clouds, per-second billing. Its catalogue is public
+        // (GET /v1/pricing, /v1/gpu-types, no key); a row's price_per_hour covers the whole offering (gpu_count GPUs).
+        // Creating answers with an operation, not a machine: until the operation names its instance, the remote id is
+        // the operation's ("op:<id>"), and health and release resolve it. Runtime caps become auto_terminate_hours so a
+        // forgotten machine stops billing by itself.
+        gpuai: (() => {
+            const api = 'https://api.gpu.ai/v1';
+            const opRef = (id) => String(id).startsWith('op:') ? String(id).slice(3) : null;
+            async function instanceOf(id) {
+                const op = opRef(id);
+                if (!op) return { instance: String(id) };
+                const r = await call(api + '/operations/' + enc(op), { headers: bearer('gpuai') });
+                if (!r) return { gone: true };
+                if (r.resource_id) return { instance: String(r.resource_id) };
+                return { op, state: r.state };
+            }
+            return {
+                async quote(req = {}) {
+                    const types = await call(api + '/gpu-types');
+                    const vram = new Map(((types && types.data) || types || []).map((t) => [t.gpu_type, Number(t.vram_gb) || 0]));
+                    const rows = [];
+                    let cursor = '';
+                    for (let page = 0; page < 5; page++) {
+                        const r = await call(api + '/pricing?tier=on_demand&limit=200' + (cursor ? '&cursor=' + enc(cursor) : ''));
+                        rows.push(...((r && r.data) || []));
+                        cursor = r && r.next_cursor;
+                        if (!cursor) break;
+                    }
+                    return rows.filter((s) => s.offering_id && Number(s.available) > 0)
+                        .map((s) => quote('gpuai', s.offering_id, s.region, s.price_per_hour, 'USD', (Number(s.ram_gb) || 0) * 1024, {
+                            gpu_mb: (vram.get(s.gpu_type) || 0) * 1024 * (Number(s.gpu_count) || 1), gpu: s.gpu_type,
+                            gpu_type: s.gpu_type, gpu_count: Number(s.gpu_count) || 1, cpu: s.cpu_cores,
+                            capacity: s.capacity_class || (s.community ? 'community' : 'secure'), deployment: s.deployment_type,
+                            billing_seconds: 1, disk_hourly: s.disk_price_per_gb_hour, source: api + '/pricing', egress_hourly: null }))
+                        .filter((q) => !req.gpu_mb || q.gpu_mb >= req.gpu_mb);
+                },
+                async provision(q, spec) {
+                    keyed('gpuai'); if (!spec.image) throw new Error('gpuai: image required');
+                    if (!q.gpu_type) throw new Error('gpuai: quote without a gpu type');
+                    const hours = spec.runtime_ms ? Math.min(720, Math.max(1, Math.ceil(spec.runtime_ms / 3600000))) : null;
+                    const r = await call(api + '/instances', { method: 'POST', headers: { ...bearer('gpuai'), 'Idempotency-Key': 'ov-' + spec.label },
+                        body: { gpu_type: q.gpu_type, gpu_count: q.gpu_count || 1, tier: 'on_demand', offering_id: q.id, name: spec.label,
+                            image: spec.image, max_price_per_hour: q.hourly, viewed_price_per_hour: q.hourly,
+                            ...(spec.disk_gb ? { disk_gb: spec.disk_gb } : {}), ...(spec.command ? { cmd: ['sh', '-c', spec.command] } : {}),
+                            ...(hours ? { auto_terminate_hours: hours } : {}) } });
+                    if (r?.resource_id) return { id: String(r.resource_id) };
+                    if (!r?.operation_id) throw new Error('gpuai: create outcome unknown');
+                    return { id: 'op:' + r.operation_id };
+                },
+                async health(id) {
+                    const w = await instanceOf(id);
+                    if (w.gone) return { deleted: true };
+                    if (w.op) return ['failed', 'cancelled'].includes(w.state) ? { state: 'error', deleted: true } : { state: 'allocating', deleted: false };
+                    const r = await call(api + '/instances/' + enc(w.instance), { headers: bearer('gpuai') });
+                    return r && r.status !== 'terminated' ? { state: r.status, deleted: false } : { deleted: true };
+                },
+                async release(id) {
+                    keyed('gpuai');
+                    const w = await instanceOf(id);
+                    if (w.gone) return;
+                    if (w.op) { await call(api + '/operations/' + enc(w.op) + '/cancel', { method: 'POST', headers: bearer('gpuai') }); return; }
+                    await call(api + '/instances/' + enc(w.instance), { method: 'DELETE', headers: bearer('gpuai') });
+                },
+            };
+        })(),
         // TierHive (tierhive.com, KernelKeepers LTD): hourly NAT VPS in 20 locations, priced per resource-hour from its
         // public feed (/api/pricing.php: RAM per MB-hour, fast disk per GB-hour, DHCP, CPU/IOPS/network tiers; 1 token =
         // $1). A quote is one of the standard shapes per location, within that location's RAM limit, at the feed's

@@ -59,7 +59,7 @@ function createRunClient(client, { baseUrl, project } = {}) {
         /**
          * Hourly compute: every route that could run a machine of this kind right now, cheapest first, and the one Run
          * picks (GET /api/v1/compute/offers, public). Our own and shared nodes come first; then providers' live quotes
-         * (TierHive, Hetzner, OVH, Vast, RunPod…), each saying whether it can be rented now and why not.
+         * (TierHive, Hetzner, OVH, Vast, RunPod, GPU.ai…), each saying whether it can be rented now and why not.
          *   const { selected, routes } = await run.compute.offers({ kind: 'linux', ram_mb: 2048, max_hourly: 0.01 });
          */
         compute: {
