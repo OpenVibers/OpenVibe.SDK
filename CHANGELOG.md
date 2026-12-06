@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.198.0 — 2026-12-06
+
+- **`openvibe-sdk/operator`: the browser operator's shared rules** (the agentic automation handbook of 2026-12-06,
+  §4.2, §4.7, §5.4, §7.1), so OpenVibe.Actor's computer tools, Link's desk, Codes runners and the desk tools stop
+  drifting: `mask`/`maskDeep` (setup keys in either case, spaced or not, recovery codes, provider keys and long tokens,
+  then `redact`; a hidden value shows only its length), `dialogAnswer` (alerts recorded, plain confirms OK, destructive
+  ones Cancel until told, prompts cancelled), `pickCode` (the real mail and text shapes of 12-05), `verdict` (rc 1 on a
+  disabled or covered target, an unread-back write, an error, or a state-changing action with no change), `waitResult`,
+  `createLinkBroker` (the newest unused verification link or code from the last three minutes, handed out once) and
+  `policy` (owner-only, irreversible, Stripe/PayPal 2FA only, consent, fan-out). Docs: `docs/operator.md`.
+
 ## 0.197.1 — 2026-12-06
 
 - **`openvibe-sdk/placement`: a tie goes to the likelier success.** Two options that score alike (two free lanes on one
