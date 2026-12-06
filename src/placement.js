@@ -185,7 +185,10 @@ function plan(req, offers, { rateCards = [], states = [], now = Date.now(), curr
                 : nc * weights.cost + nl * weights.latency;
         c.score = Number(c.score.toFixed(6));
     }
-    ok.sort((a, b) => a.score - b.score || (a.estimated_latency_ms ?? Infinity) - (b.estimated_latency_ms ?? Infinity));
+    // A tie (two free lanes score alike) goes to the likelier success before latency or the offers' order (12-06: live
+    // speech went to jobs:dev_… at 80% over node:dev_… at 92% because it was listed first, and 71 of 80 jobs expired).
+    const chance = (c) => probabilities.get(c.id) ?? 0;
+    ok.sort((a, b) => a.score - b.score || chance(b) - chance(a) || (a.estimated_latency_ms ?? Infinity) - (b.estimated_latency_ms ?? Infinity));
     let best = ok[0];
     const cur = current && ok.find((c) => c.id === current);
     if (objective === 'correctness' || req.latency_class === 'critical') {
@@ -467,7 +470,7 @@ function place(requirements, offers, ctx = {}) {
             score: cand.score,
         });
     }
-    ranked.sort((a, b) => (a.score ?? Infinity) - (b.score ?? Infinity) || (byId.get(a.id).estimated_latency_ms ?? Infinity) - (byId.get(b.id).estimated_latency_ms ?? Infinity) || (a.id < b.id ? -1 : 1));
+    ranked.sort((a, b) => (a.score ?? Infinity) - (b.score ?? Infinity) || (b.success ?? 0) - (a.success ?? 0) || (byId.get(a.id).estimated_latency_ms ?? Infinity) - (byId.get(b.id).estimated_latency_ms ?? Infinity) || (a.id < b.id ? -1 : 1));
     for (const r of ranked) delete r.score;
 
     const picked = result.selected ? above.find((c) => c.offer.offer_id === result.selected) : null;

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.197.1 — 2026-12-06
+
+- **`openvibe-sdk/placement`: a tie goes to the likelier success.** Two options that score alike (two free lanes on one
+  device) were decided by the order they were listed; live speech on OpenVibe.Run went to a lane at 80% over one at 92%
+  and 71 of 80 jobs expired unstarted. `plan()` and `place()`'s ranked list now prefer the higher chance of success
+  before latency or order. Test: `test/placement-tie-success.test.js`.
+
 ## 0.197.0 — 2026-12-05
 
 - **`openvibe-sdk/compute`: GPU.ai.** A `gpuai` provider quotes GPU.ai's public catalogue (every available on-demand
