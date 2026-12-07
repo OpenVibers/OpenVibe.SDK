@@ -17,6 +17,8 @@
  *   pass_on   through our own API, feeds, downloads or tools for agents
  *   sell      behind a payment, or as part of something paid
  *
+ * `keep_hours` is how long a stored copy may be kept; without it there is no limit in the terms.
+ *
  * This is bookkeeping, not legal advice. `ask` means the terms want a word with the owner of the data first; it counts as no.
  */
 const USES = Object.freeze(['store', 'show', 'pass_on', 'sell']);
@@ -34,11 +36,12 @@ const SOURCES = Object.freeze({
         note: 'Free and paid individual plans alike. Showing it needs a business plan.',
     }),
     coingecko: entry({
-        name: 'CoinGecko', hosts: ['api.coingecko.com', 'pro-api.coingecko.com'], terms: 'https://www.coingecko.com/en/api_terms', checked: '2026-12-07',
-        uses: { store: yes, show: yes, pass_on: ask, sell: no },
-        says: 'If you display data … in your application, website, or project, you are required to provide appropriate attribution.',
-        credit: { text: 'Data provided by CoinGecko', href: 'https://www.coingecko.com' },
-        note: 'The credit is a link beside the data (brand.coingecko.com, Attribution Guide). Paid plans still forbid giving on the API itself.',
+        name: 'CoinGecko, free plans', hosts: ['api.coingecko.com', 'pro-api.coingecko.com'], terms: 'https://www.coingecko.com/en/api_terms', checked: '2026-12-07',
+        uses: { store: yes, show: yes, pass_on: no, sell: no }, keep_hours: 24,
+        says: 'You should refresh the cache at least every 24 hours (6.1.1); no selling, sublicensing, redistributing or syndicating without a signed agreement (4.1.6)',
+        credit: { text: 'Powered by CoinGecko', href: 'https://www.coingecko.com' },
+        note: 'Their licensing guide calls any API others can read redistribution, even a free one. The credit is a readable link beside the data (4.3). '
+            + 'Commercial use needs a paid plan: once a page with it earns money, buy one or take it off.',
     }),
     'tradingview-widget': entry({
         name: 'TradingView widgets', hosts: ['s3.tradingview.com', 's.tradingview.com', 'www.tradingview-widget.com'], terms: 'https://www.tradingview.com/policies/', checked: '2026-12-07',
@@ -147,6 +150,9 @@ const allowed = (use) => Object.keys(SOURCES).filter((id) => may(id, use));
 /** The credit the source asks for: { text, href }, or null. */
 function credit(id) { const s = sourceOf(id); return s && s.credit ? { ...s.credit } : null; }
 
+/** How long a stored copy may be kept, in milliseconds: 0 when it may not be stored, Infinity without a limit. */
+function keepMs(id) { return may(id, 'store') ? (sourceOf(id).keep_hours ? sourceOf(id).keep_hours * 3_600_000 : Infinity) : 0; }
+
 /** Entries whose terms were read more than `days` ago: read them again. They keep working meanwhile. */
 function due({ now = Date.now(), days = REVIEW_DAYS } = {}) {
     return Object.entries(SOURCES).filter(([, s]) => now - Date.parse(`${s.checked}T00:00:00Z`) > days * 86_400_000).map(([id, s]) => ({ id, name: s.name, terms: s.terms, checked: s.checked }));
@@ -178,4 +184,4 @@ function scan({ root, dirs, ignore = [] }) {
     return out;
 }
 
-module.exports = { SOURCES, USES, REVIEW_DAYS, may, why, only, allowed, credit, due, scan, sourceOf };
+module.exports = { SOURCES, USES, REVIEW_DAYS, may, why, only, allowed, credit, keepMs, due, scan, sourceOf };

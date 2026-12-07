@@ -12,6 +12,8 @@ export interface DataSource {
     /** The sentence that decides it, in the source's own words. */
     says: string;
     credit?: DataCredit;
+    /** How long a stored copy may be kept; absent: no limit in the terms. */
+    keep_hours?: number;
     note?: string;
 }
 export const SOURCES: Readonly<Record<string, DataSource>>;
@@ -29,6 +31,8 @@ export function only<T>(rows: readonly T[] | null | undefined, use: DataUse, idO
 export function allowed(use: DataUse): string[];
 /** The credit the source asks for beside its data. */
 export function credit(id: unknown): DataCredit | null;
+/** How long a stored copy may be kept, in milliseconds: 0 when it may not be stored, Infinity without a limit. */
+export function keepMs(id: unknown): number;
 /** Entries whose terms were read more than `days` (180) ago. */
 export function due(options?: { now?: number; days?: number }): { id: string; name: string; terms: string; checked: string }[];
 /** Outside hosts named in a service's data code without an entry, for its own test. */

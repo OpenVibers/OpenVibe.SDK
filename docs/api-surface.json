@@ -1132,6 +1132,7 @@
     "allowed": "function",
     "credit": "function",
     "due": "function",
+    "keepMs": "function",
     "may": "function",
     "only": "function",
     "scan": "function",

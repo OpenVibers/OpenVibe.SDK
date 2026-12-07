@@ -3,6 +3,6 @@ import cjs from '../src/data-rights.js';
 
 export const {
     SOURCES, USES, REVIEW_DAYS, may, why, only,
-    allowed, credit, due, scan, sourceOf,
+    allowed, credit, keepMs, due, scan, sourceOf,
 } = cjs;
 export default cjs;

@@ -11,6 +11,7 @@ test('only a plain yes is a yes: unknown sources, unread uses and "ask" are no',
     assert.equal(r.may('massive', 'show'), false);
     assert.equal(r.may('massive', 'pass_on'), false);
     assert.equal(r.may('coingecko', 'show'), true);
+    assert.equal(r.may('coingecko', 'pass_on'), false, 'shown is not given out');
     assert.equal(r.may('coingecko:pax-gold', 'show'), true, 'a source may say which item of it');
     assert.equal(r.may('databento-equs-summary', 'show'), false, 'ask counts as no');
     for (const id of ['', null, undefined, 'never-heard-of-it', 'constructor', '__proto__', 'toString']) assert.equal(r.may(id, 'show'), false, String(id));
@@ -44,6 +45,7 @@ test('every entry is complete: read on a date, with its page, a quote, all four 
         for (const v of Object.values(s.uses)) assert.ok([true, false, 'ask'].includes(v), id);
         if (s.uses.sell === true || s.uses.pass_on === true) assert.equal(s.uses.show, true, `${id}: what may be given out may be shown`);
         if (s.credit) assert.ok(s.credit.text && /^https:\/\//.test(s.credit.href), `${id}: the credit has words and a link`);
+        assert.ok(s.keep_hours === undefined || (s.keep_hours > 0 && s.uses.store === true), `${id}: a limit on keeping needs the right to keep`);
         assert.ok(s.hosts.length, `${id} names its hosts`);
         for (const h of s.hosts) { assert.ok(!hosts.has(h), `${h} is in ${hosts.get(h)} and ${id}`); hosts.set(h, id); }
         assert.ok(Object.isFrozen(s) && Object.isFrozen(s.uses), `${id} cannot be changed while running`);
@@ -56,8 +58,14 @@ test('due: terms read half a year ago are read again', () => {
     assert.ok(r.due({ now: read + 200 * day }).some((x) => x.id === 'massive' && x.terms && x.checked));
 });
 
+test('keepMs: how long a copy may be kept', () => {
+    assert.equal(r.keepMs('coingecko:pax-gold'), 24 * 3_600_000);
+    assert.equal(r.keepMs('sec-edgar'), Infinity);
+    for (const id of ['massive', 'databento-equs-summary', 'nobody']) assert.equal(r.keepMs(id), 0, id);
+});
+
 test('credit: what the source asks for', () => {
-    assert.deepEqual(r.credit('coingecko:kinesis-silver'), { text: 'Data provided by CoinGecko', href: 'https://www.coingecko.com' });
+    assert.deepEqual(r.credit('coingecko:kinesis-silver'), { text: 'Powered by CoinGecko', href: 'https://www.coingecko.com' });
     assert.equal(r.credit('wikidata'), null);
     assert.equal(r.credit('nobody'), null);
 });

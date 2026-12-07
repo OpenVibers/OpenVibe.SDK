@@ -10,7 +10,8 @@ const rights = require('openvibe-sdk/data-rights');
 rights.may('massive', 'show');             // false
 rights.only(quotes, 'pass_on');            // the rows our API may give out (row.source)
 rights.allowed('show');                    // ids for  split_part(source, ':', 1) = ANY($1)
-rights.credit('coingecko');                // { text: 'Data provided by CoinGecko', href: 'https://www.coingecko.com' }
+rights.credit('coingecko');                // { text: 'Powered by CoinGecko', href: 'https://www.coingecko.com' }
+rights.keepMs('coingecko');                // a day: older copies are deleted
 rights.why('massive', 'show');             // one line with the terms' own words, the page and the date
 ```
 
@@ -23,7 +24,8 @@ rights.why('massive', 'show');             // one line with the terms' own words
 | `pass_on` | through our own API, feeds, downloads or tools for agents |
 | `sell` | behind a payment, or as part of something paid |
 
-A site that may show a price may often not pass it on: most free plans allow the first with a credit and forbid the second.
+A site that may show a price may often not pass it on: most free plans allow the first with a credit and forbid the second. Some also
+limit how long a copy is kept (`keep_hours`).
 
 ## Adding a source
 
