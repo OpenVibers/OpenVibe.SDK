@@ -121,6 +121,7 @@ const ENTRIES = {
     'no-looks.mjs': '../src/no-looks.js',
     'redact.mjs': '../src/redact.js',
     'operator.mjs': '../src/operator.js',
+    'data-rights.mjs': '../src/data-rights.js',
     'consent.mjs': '../src/consent.js',
     'vision.mjs': '../src/vision.js',
     'front-page.mjs': '../src/front-page.js',

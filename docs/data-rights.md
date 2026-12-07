@@ -1,0 +1,49 @@
+# openvibe-sdk/data-rights
+
+What we may do with other people's data. On 2026-12-04 OpenVibe.Trade began to show 6,100 stock closes from a free plan whose terms
+allow personal use only, and gave them out in its API too. Nobody had read the terms, and nothing in the code asked. OpenVibe.Sources
+refuses a source without a terms note; a service with a client of its own went around that. This is the same rule for those services.
+
+```js
+const rights = require('openvibe-sdk/data-rights');
+
+rights.may('massive', 'show');             // false
+rights.only(quotes, 'pass_on');            // the rows our API may give out (row.source)
+rights.allowed('show');                    // ids for  split_part(source, ':', 1) = ANY($1)
+rights.credit('coingecko');                // { text: 'Powered by CoinGecko', href: 'https://www.coingecko.com' }
+rights.keepMs('coingecko');                // a day: older copies are deleted
+rights.why('massive', 'show');             // one line with the terms' own words, the page and the date
+```
+
+## The four uses
+
+| Use | Means |
+|---|---|
+| `store` | keep a copy in our database |
+| `show` | on our public pages |
+| `pass_on` | through our own API, feeds, downloads or tools for agents |
+| `sell` | behind a payment, or as part of something paid |
+
+A site that may show a price may often not pass it on: most free plans allow the first with a credit and forbid the second. Some also
+limit how long a copy is kept (`keep_hours`).
+
+## Adding a source
+
+1. Open its terms and read them. Not a summary, not a comparison site.
+2. Add an entry to `src/data-rights.js`: the hosts, the terms page, today's date, a yes, no or `ask` for each use, and the sentence that
+   decides it, word for word.
+3. In doubt write `ask`. It counts as no until somebody has a written answer; then the note says who answered and when.
+4. If it wants a credit, add its words and link, and show them beside the data.
+
+Until then the service's test fails:
+
+```js
+const { scan } = require('openvibe-sdk/data-rights');
+assert.deepStrictEqual(scan({ root: path.join(__dirname, '..'), dirs: ['server/clients'], ignore: [/(^|\.)openvibe\./] }), []);
+```
+
+## Reading them again
+
+Terms change. `due()` lists entries read more than half a year ago; they keep working, and somebody reads them again and moves the date.
+
+This is bookkeeping, not legal advice.

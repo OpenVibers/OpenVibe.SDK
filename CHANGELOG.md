@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.199.0 — 2026-12-07
+
+- **`openvibe-sdk/data-rights`: what we may do with other people's data.** OpenVibe.Trade showed stock closes from a plan for
+  personal use only, and gave them out in its API: nobody had read the terms and nothing in the code asked. Each outside data source
+  has an entry now, with its terms page, the date somebody read it, a quote and a yes, no or ask for each use (`store`, `show`,
+  `pass_on`, `sell`). `may`, `only` and `allowed` answer from it (unknown and ask are no), `credit` gives the words and link a source
+  wants beside its data, `keepMs` how long a copy may be kept, `due` lists terms older than half a year, and `scan` fails a service's tests when its data code names a host
+  without an entry. Thirteen sources to start: the ones Trade, Tours, Rent and Work read themselves.
+
 ## 0.198.1 — 2026-12-06
 
 - **`openvibe-sdk/operator` `mask`: setup keys printed with two spaces, no-break spaces, tabs or a line break between
