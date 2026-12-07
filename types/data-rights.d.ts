@@ -1,0 +1,35 @@
+export type DataUse = 'store' | 'show' | 'pass_on' | 'sell';
+export interface DataCredit { text: string; href: string }
+export interface DataSource {
+    name: string;
+    /** The hosts its data comes from. */
+    hosts: readonly string[];
+    /** The page with the terms, and the day somebody read it (YYYY-MM-DD). */
+    terms: string;
+    checked: string;
+    /** true, false, or 'ask' (the terms want a word with the data's owner first; counts as no). */
+    uses: Readonly<Record<DataUse, boolean | 'ask'>>;
+    /** The sentence that decides it, in the source's own words. */
+    says: string;
+    credit?: DataCredit;
+    note?: string;
+}
+export const SOURCES: Readonly<Record<string, DataSource>>;
+export const USES: readonly DataUse[];
+export const REVIEW_DAYS: number;
+/** The entry of a source id; `coingecko:pax-gold` is CoinGecko. */
+export function sourceOf(id: unknown): DataSource | null;
+/** Only a plain yes is a yes: unknown sources and 'ask' answer false. Throws for a use that does not exist. */
+export function may(id: unknown, use: DataUse): boolean;
+/** Why not, in one line; '' when it is allowed. */
+export function why(id: unknown, use: DataUse): string;
+/** The rows whose source may be used this way (default: row.source). */
+export function only<T>(rows: readonly T[] | null | undefined, use: DataUse, idOf?: (row: T) => unknown): T[];
+/** The source ids a query may read for a use. */
+export function allowed(use: DataUse): string[];
+/** The credit the source asks for beside its data. */
+export function credit(id: unknown): DataCredit | null;
+/** Entries whose terms were read more than `days` (180) ago. */
+export function due(options?: { now?: number; days?: number }): { id: string; name: string; terms: string; checked: string }[];
+/** Outside hosts named in a service's data code without an entry, for its own test. */
+export function scan(options: { root: string; dirs: readonly string[]; ignore?: readonly (RegExp | string)[] }): { host: string; file: string; line: number }[];

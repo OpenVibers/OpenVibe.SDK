@@ -1109,6 +1109,35 @@
   "openvibe-sdk/credentials": {
     "createCredentialsClient": "function"
   },
+  "openvibe-sdk/data-rights": {
+    "REVIEW_DAYS": "number",
+    "SOURCES": {
+      "object": [
+        "arbeitnow",
+        "census",
+        "coingecko",
+        "congress-disclosures",
+        "databento-equs-summary",
+        "hypixel",
+        "massive",
+        "openfigi",
+        "openstreetmap",
+        "runescape-wiki",
+        "sec-edgar",
+        "tradingview-widget",
+        "wikidata"
+      ]
+    },
+    "USES": "array",
+    "allowed": "function",
+    "credit": "function",
+    "due": "function",
+    "may": "function",
+    "only": "function",
+    "scan": "function",
+    "sourceOf": "function",
+    "why": "function"
+  },
   "openvibe-sdk/db": {
     "DbError": "class",
     "ISOLATION": {
