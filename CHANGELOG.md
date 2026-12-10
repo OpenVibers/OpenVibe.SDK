@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.200.0 — 2026-12-10
+
+- **`openvibe-sdk/share`: a weakened ETag still names its revision.** nginx's gzip (every JSON answer over 1 KB) and
+  Cloudflare hand clients `W/"7"` for the route's `"7"`, and `update` compared If-Match exactly, so a client sending back
+  what it was given got 412 `share.changed`: adding someone to a paste or a Wiki page failed as "Someone changed who
+  can open this meanwhile". `W/"7"` now matches revision 7; any other revision is still 412. (The share sheet in
+  openvibe-shared 4.391.0 also sends the revision itself.)
+
 ## 0.199.0 — 2026-12-07
 
 - **`openvibe-sdk/data-rights`: what we may do with other people's data.** OpenVibe.Trade showed stock closes from a plan for

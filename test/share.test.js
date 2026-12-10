@@ -192,6 +192,10 @@ test('atomic PUT rejects invalid batch, replaces membership and enforces ETag', 
     assert.equal((await shares.get(owner, ref)).audience, 'people');
     await shares.addMembers(owner, ref, [{ subject: V, role: 'viewer' }]);
     await denied(() => shares.update(owner, ref, { members: [] }, { ifMatch: old.etag }), 412);
+    await denied(() => shares.update(owner, ref, { members: [] }, { ifMatch: `W/${old.etag}` }), 412);
+    // The tag a proxy weakened (nginx's gzip, Cloudflare) still names the revision it was (12-10).
+    const now = await shares.getWithRevision(owner, ref);
+    await shares.update(owner, ref, { members: [{ subject: V, role: 'viewer' }] }, { ifMatch: `W/${now.etag}` });
     await shares.update(owner, ref, { members: [{ subject: X, role: 'editor' }] });
     assert.equal(await shares.canView(recipient, ref), false); assert.equal(await shares.canEdit(other, ref), true);
     await shares.removeMember(owner, ref, X); assert.equal(await shares.canView(other, ref), false);
