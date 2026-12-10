@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.202.0 — 2026-12-10
+
+- **`openvibe-sdk/agents/loop`: a run's end condition (`until`).** A model that finished a turn on words ended the run,
+  with work still open (Codex, 12-10: 297 of 459 turn ends came right after it recorded a job; the owner: "why you keep
+  stopping"). `until: { open, waiting, deadline, nudges }` makes the loop ask first: open work and no person's turn, it
+  tells the model in the thread (a loop message, shown as the system's) and runs another turn; every item closed resets
+  the reminders; a person's turn ends it `waiting`, the deadline `deadline`, reminders with nothing closed
+  `unfinished`. The budget and the turn limit still stop it; a queue that cannot be read never traps a run. Without
+  `until` nothing changes.
+
 ## 0.201.0 — 2026-12-10
 
 - **`openvibe-sdk/account-data`: subscriptions that can never deliver no longer count.** Bench and Cam pointed their
