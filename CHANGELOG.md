@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.201.0 — 2026-12-10
+
+- **`openvibe-sdk/account-data`: subscriptions that can never deliver no longer count.** Bench and Cam pointed their
+  Events subscriptions at `https://<site>/internal/events`, which nginx answers 404, and missed every account export
+  since October; after the fix their old pair stayed listed as if it worked. `startSubscriptions` now counts only
+  enabled subscriptions (a disabled one's topic is subscribed again) and refuses an `/internal/` path on a public
+  address, with a warning naming the loopback form. (Events refuses such endpoints too since Events #442.)
+
 ## 0.200.0 — 2026-12-10
 
 - **`openvibe-sdk/share`: a weakened ETag still names its revision.** nginx's gzip (every JSON answer over 1 KB) and

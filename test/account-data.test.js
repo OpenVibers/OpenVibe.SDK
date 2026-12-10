@@ -274,6 +274,19 @@ run([
             const stopped = startSubscriptions({ ...opts, delays: [60_000] });
             stopped.stop();
             assert.equal(await stopped.done, false, 'stop() before the first attempt');
+            // 12-10: a disabled subscription delivers nothing, so its topic is subscribed again.
+            subs[0].enabled = false;
+            const revived = startSubscriptions(opts);
+            assert.equal(await revived.done, true);
+            assert.equal(subs.length, 3, 'the disabled topic is created again, the live one is not');
+            assert.equal(subs[2].topic_pattern, subs[0].topic_pattern);
+            // 12-10: an /internal/ path on a public address never receives anything (nginx answers 404 there).
+            const warned = [];
+            const publicInternal = startSubscriptions({ ...opts, endpoint: 'https://openvibe.cam/internal/events', log: { log() {}, warn: (m) => warned.push(m) } });
+            assert.equal(publicInternal, null, 'refused: a public /internal/ address');
+            assert.match(warned[0], /is an \/internal\/ path on a public address/);
+            assert.ok(startSubscriptions({ ...opts, endpoint: 'http://localhost:4970/internal/events', delays: [60_000] }).stop() === undefined, 'localhost is loopback');
+            assert.notEqual(startSubscriptions({ ...opts, endpoint: 'https://hooks.example.test/openvibe', delays: [60_000] }), null, 'a public address that is not /internal/ is the owner\'s choice');
         } finally {
             await stub.close();
         }
