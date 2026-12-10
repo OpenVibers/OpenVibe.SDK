@@ -14,6 +14,8 @@ export interface LoopMessage {
     memo?: boolean;
     duration_ms?: number;
     artifacts?: unknown[];
+    /** 'loop': the loop's own words (an end-condition reminder), shown as the system's, never as the person's. */
+    from?: 'loop';
     stop?: 'stop' | 'tool_use' | 'length' | 'error' | 'aborted';
     usage?: { tokens?: number } | null;
     cost?: { usd?: number } | null;
@@ -65,8 +67,20 @@ export type LoopEvent =
     | { type: 'tool_update'; toolCall: LoopToolCall; partial: unknown }
     | { type: 'tool_end'; toolCall: LoopToolCall; result: unknown; isError: boolean; durationMs?: number }
     | { type: 'turn_end'; message: LoopMessage; toolResults: LoopMessage[] }
+    | { type: 'nudge'; open: number; nudges: number }
     | { type: 'agent_end'; messages: LoopMessage[]; stop: LoopStop; error: string | null };
-export type LoopStop = 'done' | 'terminated' | 'budget' | 'turns' | 'aborted' | 'error';
+export type LoopStop = 'done' | 'terminated' | 'budget' | 'turns' | 'aborted' | 'error' | 'waiting' | 'deadline' | 'unfinished';
+/** The run's end condition (0.202.0): the loop asks before it ends a run on words alone. */
+export interface LoopUntil {
+    /** What is still open: a count, a list (its first item is named to the model) or { count, next }. */
+    open?(): number | unknown[] | { count?: number; open?: number; next?: unknown } | Promise<number | unknown[] | { count?: number; open?: number; next?: unknown }>;
+    /** A person's turn (a CAPTCHA, a sign-in, a question): the run ends 'waiting' with this reason. */
+    waiting?(): string | null | undefined | Promise<string | null | undefined>;
+    /** After this moment the run ends 'deadline'. */
+    deadline?: Date | number;
+    /** Reminders in a row with nothing closed before the run ends 'unfinished' (default 3). */
+    nudges?: number;
+}
 export interface LoopOptions {
     model: LoopModelAdapter;
     tools?: LoopTool[];
@@ -74,6 +88,7 @@ export interface LoopOptions {
     messages?: LoopMessage[];
     prompts?: LoopMessage[];
     budget?: { usd?: number; tokens?: number; turns?: number; steps?: number };
+    until?: LoopUntil;
     beforeToolCall?(call: { toolCall: LoopToolCall; input: Record<string, unknown>; tool: LoopTool; assistant: LoopMessage; messages: LoopMessage[] }, signal?: AbortSignal): Promise<{ block?: boolean; reason?: string; terminate?: boolean } | void> | { block?: boolean; reason?: string; terminate?: boolean } | void;
     afterToolCall?(call: { toolCall: LoopToolCall; input: Record<string, unknown>; tool: LoopTool; assistant: LoopMessage; result: unknown; isError: boolean; messages: LoopMessage[] }, signal?: AbortSignal): Promise<{ result?: unknown; isError?: boolean; terminate?: boolean } | void> | { result?: unknown; isError?: boolean; terminate?: boolean } | void;
     transformContext?(messages: LoopMessage[], signal?: AbortSignal): Promise<LoopMessage[]> | LoopMessage[];
@@ -89,7 +104,7 @@ export interface LoopOptions {
     toolOutputLimit?: number;
     run?: unknown;
 }
-export interface LoopResult { messages: LoopMessage[]; stop: LoopStop; error: string | null; usage: { tokens: number }; cost: { usd: number }; turns: number; toolCalls: number; }
+export interface LoopResult { messages: LoopMessage[]; stop: LoopStop; error: string | null; usage: { tokens: number }; cost: { usd: number }; turns: number; toolCalls: number; until?: { open: number | null; waiting: string | null; nudges: number }; }
 export function runLoop(options: LoopOptions): Promise<LoopResult>;
 export interface StepSinkOptions {
     append(step: Record<string, unknown>): unknown;

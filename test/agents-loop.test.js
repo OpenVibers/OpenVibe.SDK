@@ -158,6 +158,45 @@ run([
         assert.equal(checkInput(s, { a: 'z' }), 'input.a should be one of "x", "y"');
         assert.equal(checkInput(s, { a: 'x', b: [1, 'two'] }), 'input.b[1] should be number');
     }],
+    ['until: open work keeps the run going; each closed item resets the reminders (the owner, 12-09: "why you keep stopping")', async () => {
+        const queue = ['Fix the footer', 'Ship the menu'];
+        const close = tool('close', async () => { queue.shift(); return { result: { left: queue.length } }; });
+        const model = scripted([
+            { text: 'Done with the first.' },
+            { tool_calls: [{ id: 'c1', name: 'close', input: {} }] }, { text: 'One closed.' },
+            { tool_calls: [{ id: 'c2', name: 'close', input: {} }] }, { text: 'All closed.' },
+        ]);
+        const events = []; const steps = [];
+        const sink = createStepSink({ append: (st) => steps.push(st) });
+        const out = await runLoop({ model, tools: [close], prompts: [{ role: 'user', text: 'Work the queue' }], until: { open: () => queue.slice(), nudges: 1 },
+            onEvent: async (e) => { events.push(e.type); await sink(e); } });
+        assert.equal(out.stop, 'done', 'the queue is empty: done');
+        assert.deepEqual(out.until, { open: 0, waiting: null, nudges: 2 });
+        assert.equal(queue.length, 0);
+        assert.match(model.seen[1][model.seen[1].length - 1], /^user:2 items are still open; the next: Fix the footer\. Keep going/, 'the model is told in the thread');
+        assert.equal(events.filter((t) => t === 'nudge').length, 2);
+        const reminder = steps.find((st) => /still open/.test(st.text || ''));
+        assert.equal(reminder.from, 'system', 'a reminder is the loop\'s, never shown as the person\'s');
+        assert.ok(STOPS.includes('unfinished') && STOPS.includes('waiting') && STOPS.includes('deadline'));
+    }],
+    ['until: nothing closed after the reminders ends it unfinished; a person\'s turn ends it waiting; the deadline ends it', async () => {
+        const stuck = await runLoop({ model: scripted([{ text: 'Done.' }, { text: 'Done.' }, { text: 'Done.' }]), until: { open: () => 2, nudges: 2 } });
+        assert.equal(stuck.stop, 'unfinished');
+        assert.equal(stuck.turns, 3, 'two reminders, then it ends');
+        assert.deepEqual(stuck.until, { open: 2, waiting: null, nudges: 2 });
+        const turn = await runLoop({ model: scripted([{ text: 'Over to you.' }]), until: { open: () => 5, waiting: () => 'Your turn: a CAPTCHA on example.com' } });
+        assert.equal(turn.stop, 'waiting');
+        assert.equal(turn.until.waiting, 'Your turn: a CAPTCHA on example.com');
+        assert.equal(turn.turns, 1, 'no reminder on the person\'s turn');
+        const late = await runLoop({ model: scripted([{ text: 'Done.' }]), until: { open: () => 5, deadline: Date.now() - 1 } });
+        assert.equal(late.stop, 'deadline');
+        const plain = await runLoop({ model: scripted([{ text: 'Done.' }]) });
+        assert.equal(plain.stop, 'done'); assert.equal(plain.until, undefined, 'without until, nothing changes');
+        const broken = await runLoop({ model: scripted([{ text: 'Done.' }]), until: { open: () => { throw new Error('queue down'); } } });
+        assert.equal(broken.stop, 'done', 'a queue that cannot be read never traps the run');
+        const capped = await runLoop({ model: scripted([{ text: 'a' }, { text: 'b' }, { text: 'c' }]), until: { open: () => 1, nudges: 9 }, budget: { turns: 2 } });
+        assert.equal(capped.stop, 'budget', 'the budget still stops it');
+    }],
     ['no model, no loop', async () => {
         await assert.rejects(() => runLoop({}), /a model adapter with complete\(\) is required/);
         assert.throws(() => createStepSink({}), /needs append/);
