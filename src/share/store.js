@@ -341,7 +341,9 @@ function createShares({ db, network, events, notify, onOwnerChange, onAudienceCh
             : body.envelope === undefined ? null : sealed(body.envelope);
         const notify = body.notify !== false;
         return mutate(viewer, ref, async (t, ref, s, actor, staff) => {
-            if (ifMatch !== undefined && ifMatch !== `"${s.revision}"`) v.fail(412, 'share.changed', 'Sharing changed; reload and try again');
+            // The revision this ETag names. nginx's gzip and Cloudflare hand clients W/"7" for the "7" sent, and a client
+            // that sends back what it was given means that same revision (12-10: every save behind gzip was a 412).
+            if (ifMatch !== undefined && String(ifMatch).trim().replace(/^W\//, '') !== `"${s.revision}"`) v.fail(412, 'share.changed', 'Sharing changed; reload and try again');
             const have = await members(t, ref);
             if (staff) {
                 // Staff narrow access only: private and removals. No widening, additions or role raises.
