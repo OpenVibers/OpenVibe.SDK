@@ -350,11 +350,27 @@ function createNetworkSender({ networkInternalUrl, clientId, clientSecret, fetch
  *
  * `done` resolves true once every topic is subscribed, false when the retries ran out or stop() came first.
  */
+/** True for an /internal/ path on an address that is not this machine's loopback. */
+function internalOnPublicHost(endpoint) {
+    let u;
+    try { u = new URL(String(endpoint)); } catch { return false; }
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    const loopback = host === 'localhost' || host === '::1' || /^127\./.test(host);
+    return !loopback && /^\/internal\//.test(u.pathname);
+}
+
 function startSubscriptions({
     eventsUrl, endpoint, secret, topics = TOPICS, networkInternalUrl, clientId, clientSecret,
     fetch: fetchImpl = globalThis.fetch, log = console, delays = [0, 10_000, 60_000, 5 * 60_000, 15 * 60_000],
 } = {}) {
     if (!eventsUrl || !endpoint || !secret || !clientId || !clientSecret || !networkInternalUrl) return null;
+    // An /internal/ path on a public address never receives anything: nginx answers 404 there (12-10: Bench and Cam
+    // pointed at https://<site>/internal/events and missed every account export since October). The service's own
+    // loopback port is the address.
+    if (internalOnPublicHost(endpoint)) {
+        log.warn(`[Events] not subscribing: ${endpoint} is an /internal/ path on a public address (nginx answers 404 there); use the service's loopback address, e.g. http://127.0.0.1:<port>/internal/events`);
+        return null;
+    }
     const base = String(eventsUrl).replace(/\/+$/, '');
     const tokens = createServiceTokenClient({ tokenUrl: `${String(networkInternalUrl).replace(/\/+$/, '')}/oauth/token`, clientId, clientSecret, audience: 'openvibe.events', scope: 'events.subscription.manage', fetch: fetchImpl });
     const call = async (method, path, body) => {
@@ -370,7 +386,9 @@ function startSubscriptions({
     const attempt = async () => {
         const listed = await call('GET', '/api/v1/subscriptions');
         if (!listed.ok) throw new Error(`listing subscriptions: ${listed.status}`);
-        const mine = (listed.body.subscriptions || []).filter((s) => s.endpoint === endpoint);
+        // Only a subscription that delivers counts (12-10: a disabled one left a topic unsubscribed for good).
+        const live = (s) => s.enabled !== false && s.enabled !== 0 && s.state !== 'disabled' && s.status !== 'disabled';
+        const mine = (listed.body.subscriptions || []).filter((s) => s.endpoint === endpoint && live(s));
         for (const topic of topics) {
             if (mine.some((s) => s.topic_pattern === topic)) continue;
             const r = await call('POST', '/api/v1/subscriptions', { topic_pattern: topic, endpoint, secret });
