@@ -19,6 +19,19 @@
  *   });
  *   // → { messages, stop: 'done' | 'terminated' | 'budget' | 'turns' | 'aborted' | 'error', usage, cost, turns }
  *
+ * The run's end condition (`until`, 0.202.0; the owner, 12-09: "I don't understand why you keep stopping"): a model
+ * that finishes a turn with words and no tool call ends the run, even with work still open. With `until`, the loop
+ * asks before it ends:
+ *   until: {
+ *     open: () => 3 | ['Fix the footer', …] | { count: 3, next: 'Fix the footer' },   // what is still open in the queue
+ *     waiting: () => 'Your turn: a CAPTCHA on example.com' | null,   // a person's turn: the run ends 'waiting'
+ *     deadline: Date | ms,                                           // after it the run ends 'deadline'
+ *     nudges: 3,   // reminders in a row with nothing closed, then the run ends 'unfinished' (default 3)
+ *   }
+ * Open work and no person's turn: the loop tells the model in the thread (a message from the loop, never the system
+ * prompt) and runs another turn. Every item closed since the last reminder resets the count, so a long queue is
+ * worked to the end; the budget and the turn limit still stop it. → result.until { open, waiting, nudges }.
+ *
  * The model adapter (agents.js's AgentModelAdapter):
  *   model.complete({ messages, tools, system, signal, onDelta }) → { text, thinking, tool_calls: [{ id, name, input }],
  *     stop: 'stop' | 'tool_use' | 'length' | 'error' | 'aborted', usage: { tokens }, cost: { usd }, error }
@@ -44,7 +57,7 @@
  */
 
 const DEFAULTS = { maxTurns: 50, repeatLimit: 3, toolTimeoutMs: 120000, toolOutputLimit: 20000 };
-const STOPS = ['done', 'terminated', 'budget', 'turns', 'aborted', 'error'];
+const STOPS = ['done', 'terminated', 'budget', 'turns', 'aborted', 'error', 'waiting', 'deadline', 'unfinished'];
 
 function stableJson(v) {
     if (v === null || typeof v !== 'object') return JSON.stringify(v === undefined ? null : v);
@@ -98,6 +111,8 @@ async function runLoop(o = {}) {
     const push = async (m) => { thread.push(m); added.push(m); await emit({ type: 'message_start', message: m }); await emit({ type: 'message_end', message: m }); };
 
     let stop = 'done', error = null, terminated = false, explicit = false;
+    const until = o.until && typeof o.until === 'object' ? o.until : null;
+    const held = { open: null, waiting: null, nudges: 0, inARow: 0, lastOpen: null };
     await emit({ type: 'agent_start' });
     let pending = (Array.isArray(o.prompts) ? o.prompts.filter(Boolean) : []).concat(await take(o.steering));
 
@@ -146,12 +161,54 @@ async function runLoop(o = {}) {
         const follow = await take(o.followUp);
         if (follow.length) { explicit = false; terminated = false; pending = follow; continue; }
         if (explicit) { explicit = false; continue; }
-        if (terminated) stop = 'terminated';
+        if (terminated) { stop = 'terminated'; break; }
+        if (until) {
+            const verdict = await untilVerdict();
+            if (verdict.nudge) { pending = [verdict.nudge]; continue; }
+            if (verdict.stop) stop = verdict.stop;
+        }
         break;
     }
 
     await emit({ type: 'agent_end', messages: added, stop, error });
-    return { messages: added, stop, error, usage: { tokens: totals.tokens }, cost: { usd: Math.round(totals.usd * 1e6) / 1e6 }, turns: totals.turns, toolCalls: totals.toolCalls };
+    const out = { messages: added, stop, error, usage: { tokens: totals.tokens }, cost: { usd: Math.round(totals.usd * 1e6) / 1e6 }, turns: totals.turns, toolCalls: totals.toolCalls };
+    if (until) out.until = { open: held.open, waiting: held.waiting, nudges: held.nudges };
+    return out;
+
+    // ── the end condition (until) ──
+    async function untilVerdict() {
+        if (until.deadline != null && now() >= +until.deadline) return { stop: 'deadline' };
+        if (typeof until.waiting === 'function') {
+            let why = null;
+            try { why = await until.waiting(); } catch { why = null; }
+            if (why) { held.waiting = String(why).slice(0, 500); return { stop: 'waiting' }; }
+        }
+        if (typeof until.open !== 'function') return {};
+        let open;
+        try { open = openOf(await until.open()); } catch { return {}; }
+        held.open = open.count;
+        if (!open.count) return {};
+        if (held.lastOpen != null && open.count < held.lastOpen) held.inARow = 0;
+        held.lastOpen = open.count;
+        const limit = Number.isInteger(until.nudges) && until.nudges >= 0 ? until.nudges : 3;
+        if (held.inARow >= limit) return { stop: 'unfinished' };
+        if (signal && signal.aborted) return { stop: 'aborted' };
+        held.inARow += 1; held.nudges += 1;
+        const text = `${open.count} ${open.count === 1 ? 'item is' : 'items are'} still open${open.next ? `; the next: ${open.next}` : ''}. `
+            + 'Keep going in this run: start it now. Only an empty queue, a person\'s turn or the deadline ends the run.';
+        await emit({ type: 'nudge', open: open.count, nudges: held.nudges });
+        return { nudge: { role: 'user', from: 'loop', text } };
+    }
+    function openOf(v) {
+        if (Array.isArray(v)) return { count: v.length, next: v.length ? label(v[0]) : null };
+        if (v && typeof v === 'object') { const n = Number(v.count != null ? v.count : v.open); return { count: Number.isFinite(n) && n > 0 ? Math.floor(n) : 0, next: v.next != null ? label(v.next) : null }; }
+        const n = Number(v);
+        return { count: Number.isFinite(n) && n > 0 ? Math.floor(n) : 0, next: null };
+    }
+    function label(x) {
+        const t = x && typeof x === 'object' ? x.title || x.name || x.id || '' : x;
+        return String(t == null ? '' : t).replace(/\s+/g, ' ').trim().slice(0, 200) || null;
+    }
 
     // ── tools ──
     async function failTruncated(calls) {
@@ -352,6 +409,10 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
             return;
         }
         if (e.type !== 'message_end' || !m) return;
+        if (m.role === 'user' && m.from === 'loop') {
+            await add({ kind: 'message', from: 'system', status: 'done', text: String(m.text || ''), ended_at: iso() });
+            return;
+        }
         if (m.role === 'user') {
             // A person's message opens a turn (the run's first words are turn 0).
             if (seq > startSeq || turn > startTurn) turn += 1;
