@@ -20,8 +20,8 @@
 const OV_CAMERA_SRC = 'https://openvibe.cam/embed/ov-camera.js';
 // The kit at its versioned URL (the query names the version), so Cloudflare never hands the integrity check an older
 // copy cached under the plain URL (Cam #116, 11-09). A Cam release that changes the kit ships with these two lines.
-const CAM_KIT_SRC = 'https://openvibe.cam/embed/cam-kit.js?v=6D72Zg6MS9RC';
-const CAM_KIT_SRI = 'sha384-6D72Zg6MS9RCQAiXgnP8R8iz/criDdCCgY48Jb87HRjzkVTvCDCCCmDs0E0RLE3s';
+const CAM_KIT_SRC = 'https://openvibe.cam/embed/cam-kit.js?v=kl3F2X7Nsbid';
+const CAM_KIT_SRI = 'sha384-kl3F2X7Nsbid7Ono8Hgl02mz3pe7rFZdcLwl3CxzLbrsTStW2bYUrnhsAYKQKaSM';   // Cam #295 (12-11)
 // The shared capture core, from the calling site's own /shared/, never another origin.
 const CAPTURE_PATH = '/shared/ov-capture.js';
 

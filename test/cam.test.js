@@ -34,9 +34,10 @@ run([
     ['the entry resolves by name and names the loader and the default script', async () => {
         assert.deepEqual(Object.keys(cam).sort(), ['CAM_KIT_SRC', 'CAM_KIT_SRI', 'OV_CAMERA_SRC', 'capture', 'defineOvCamera', 'loadCamKit', 'open', 'settings']);
         assert.equal(cam.OV_CAMERA_SRC, 'https://openvibe.cam/embed/ov-camera.js');
-        assert.equal(cam.CAM_KIT_SRC, 'https://openvibe.cam/embed/cam-kit.js?v=6D72Zg6MS9RC');
-        assert.equal(cam.CAM_KIT_SRI, 'sha384-6D72Zg6MS9RCQAiXgnP8R8iz/criDdCCgY48Jb87HRjzkVTvCDCCCmDs0E0RLE3s');
+        assert.equal(cam.CAM_KIT_SRC, 'https://openvibe.cam/embed/cam-kit.js?v=kl3F2X7Nsbid');
+        assert.equal(cam.CAM_KIT_SRI, 'sha384-kl3F2X7Nsbid7Ono8Hgl02mz3pe7rFZdcLwl3CxzLbrsTStW2bYUrnhsAYKQKaSM');
         assert.match(cam.CAM_KIT_SRI, /^sha384-/);
+        assert.strictEqual(new URL(cam.CAM_KIT_SRC).searchParams.get('v'), cam.CAM_KIT_SRI.slice(7, 19), 'the version is the hash (12-11: never one without the other)');
         assert.equal(require('openvibe-sdk/cam'), cam);
         assert.deepEqual(pkg.exports['./cam'], {
             types: './types/cam.d.ts',
