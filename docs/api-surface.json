@@ -470,6 +470,7 @@
         "DAYS",
         "REPORT_URL",
         "SECTIONS",
+        "TRAFFIC_DAYS",
         "createReportClient"
       ]
     },
@@ -1648,6 +1649,7 @@
     "DAYS": "array",
     "REPORT_URL": "string",
     "SECTIONS": "array",
+    "TRAFFIC_DAYS": "array",
     "createReportClient": "function"
   },
   "openvibe-sdk/reports": {
