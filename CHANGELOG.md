@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.205.0 — 2026-12-11
+
+- **`ov.cam` opens again.** Cam #295 (12-11) changed `cam-kit.js`; the SDK pinned the old sha384, so the browser refused
+  the kit and `ov.cam.open()` failed. The pin is the served file's hash and `?v=` its first twelve characters; the test
+  checks the two agree.
+
 ## 0.204.0 — 2026-12-11
 
 - **`openvibe-sdk/standing`: limits that grow with a person's standing, the same on every site.** The owner (12-11):
