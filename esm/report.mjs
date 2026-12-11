@@ -2,6 +2,6 @@
 import cjs from '../src/report.js';
 
 export const {
-    createReportClient, REPORT_URL, DAYS, SECTIONS,
+    createReportClient, REPORT_URL, DAYS, SECTIONS, TRAFFIC_DAYS,
 } = cjs;
 export default cjs;
