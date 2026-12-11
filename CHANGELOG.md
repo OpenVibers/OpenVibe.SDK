@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.203.0 — 2026-12-11
+
+- **`openvibe-sdk/report`: every site's traffic from code (`report.traffic`).** The owner (12-11): "a more
+  comprehensive analytics suite across all our websites and services, fully sdk and API enabled". `network({ days })`,
+  `site(host, { days })`, `bot(agent, { days })` and `now()` read OpenVibe.Report's traffic: people and each kind of bot
+  apart, where people came from, countries, and (Report, 12-11) what people open the pages with: browsers and their
+  versions, systems, devices and apps' built-in browsers. Public, counts only. `TRAFFIC_DAYS` is 1, 7, 30, 90. Types in
+  `types/report.d.ts` (`ReportTraffic`, `ReportClients`).
+
 ## 0.202.0 — 2026-12-10
 
 - **`openvibe-sdk/agents/loop`: a run's end condition (`until`).** A model that finished a turn on words ended the run,
