@@ -53,6 +53,7 @@ const ENTRIES = {
     'elements.mjs': '../src/elements.js',
     'design.mjs': '../src/design.js',
     'limits.mjs': '../src/limits.js',
+    'standing.mjs': '../src/standing.js',
     'account-data.mjs': '../src/account-data.js',
     'govern.mjs': '../src/govern.js',
     'placement.mjs': '../src/placement.js',

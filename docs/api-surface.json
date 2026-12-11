@@ -1798,6 +1798,13 @@
     "stripHandoffParam": "function",
     "withParam": "function"
   },
+  "openvibe-sdk/standing": {
+    "LEVELS": "array",
+    "describe": "function",
+    "factorOf": "function",
+    "levelOf": "function",
+    "scale": "function"
+  },
   "openvibe-sdk/storage": {
     "storageOffer": "function",
     "validateStorageOffer": "function"

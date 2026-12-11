@@ -17,6 +17,11 @@
  * forgets them) and are capped (maxActors, oldest forgotten first), so memory stays bounded under a flood.
  * Each limit is { minute?, hour?, day? }; a route's own limits replace the defaults window by window.
  *
+ * Standing (12-11, openvibe-sdk/standing): a signed-in person's limits are multiplied by their standing's factor from
+ * their session token (`stn`: ×0.5 Limited after a sanction, ×1 New, ×2 Member, ×4 Regular, ×8 Trusted), so people who
+ * use OpenVibe a lot get more room everywhere and a sanctioned account gets less. Services, apps and addresses keep the
+ * base. `standing: false` turns it off for a limiter.
+ *
  * Shared counters (ADR-035): pass `store: createValkeyLimitStore(valkey)` and every process and host counts one
  * actor together (one atomic script per request: check every window, then count). If Valkey errors, that
  * request is counted by this process's own counters instead, so a Valkey outage never opens the gates nor
@@ -24,6 +29,15 @@
  */
 
 const WINDOWS = { minute: 60, hour: 3600, day: 86400 };
+const { levelOf, factorOf } = require('./standing');
+
+/** The multiplier for this request's caller: the person's standing, 1 for a service, an app or an address. */
+function standingFactor(req, who) {
+    if (typeof who === 'string' && /^(svc|app|ip):/.test(who)) return 1;
+    const level = levelOf(req);
+    return level == null ? 1 : factorOf(level);
+}
+const scaled = (windows, f) => (f === 1 ? windows : windows.map(([w, max]) => [w, max === 0 ? 0 : Math.max(1, Math.floor(max * f))]));
 
 function defaultActor(req) {
     const p = req.principal;
@@ -49,9 +63,10 @@ function problem(res, retryAfter, detail) {
  * @param {number} [opts.maxActors] counters kept (default 50 000)
  * @param {() => number} [opts.now] clock in ms (tests)
  * @param {(e: {actor, name, window, limit}) => void} [opts.onLimited] called on every refusal (metrics, logs)
+ * @param {boolean} [opts.standing] scale a signed-in person's limits by their standing (default true)
  * @returns {((name: string, limits?: object) => Function) & { stats(): object, reset(): void }}
  */
-function createActorLimiter({ limits = { minute: 120 }, actor = defaultActor, maxActors = 50000, now = () => Date.now(), onLimited = null, store = null, log = console } = {}) {
+function createActorLimiter({ limits = { minute: 120 }, actor = defaultActor, maxActors = 50000, now = () => Date.now(), onLimited = null, store = null, log = console, standing = true } = {}) {
     for (const w of Object.keys(limits)) if (!WINDOWS[w]) throw new Error(`limits: unknown window ${w}`);
     const counters = new Map();   // `${name}|${actor}` -> { [window]: { start, count } }
     const stats = { allowed: 0, limited: 0, actors: 0 };
@@ -79,25 +94,26 @@ function createActorLimiter({ limits = { minute: 120 }, actor = defaultActor, ma
         return function actorLimit(req, res, next) {
             const who = actor(req);
             if (who == null) return next();
+            const mine = standing ? scaled(windows, standingFactor(req, who)) : windows;
             if (store) {
                 const t = Math.floor(now() / 1000);
-                return store.hit(name, who, windows.map(([w, max]) => [w, max, WINDOWS[w]]), t).then((r) => {
+                return store.hit(name, who, mine.map(([w, max]) => [w, max, WINDOWS[w]]), t).then((r) => {
                     if (r && r.limited) return refuse(res, who, r);
                     stats.allowed++;
                     return next();
                 }, (err) => {
                     stats.storeErrors = (stats.storeErrors || 0) + 1;
                     if (stats.storeErrors === 1 || stats.storeErrors % 100 === 0) log.warn(`[limits] shared store failed (${err.message}); counting in this process`);
-                    return local(req, res, next, who);
+                    return local(req, res, next, who, mine);
                 });
             }
-            return local(req, res, next, who);
+            return local(req, res, next, who, mine);
         };
-        function local(req, res, next, who) {
+        function local(req, res, next, who, mine) {
             const t = Math.floor(now() / 1000);
             const c = touch(`${name}|${who}`);
             let worst = null;
-            for (const [w, max] of windows) {
+            for (const [w, max] of mine) {
                 const start = Math.floor(t / WINDOWS[w]) * WINDOWS[w];
                 if (!c[w] || c[w].start !== start) c[w] = { start, count: 0 };
                 if (c[w].count >= max) {
@@ -106,7 +122,7 @@ function createActorLimiter({ limits = { minute: 120 }, actor = defaultActor, ma
                 }
             }
             if (worst) return refuse(res, who, worst);
-            for (const [w] of windows) c[w].count++;
+            for (const [w] of mine) c[w].count++;
             stats.allowed++;
             return next();
         }

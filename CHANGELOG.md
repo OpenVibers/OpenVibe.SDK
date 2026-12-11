@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.204.0 — 2026-12-11
+
+- **`openvibe-sdk/standing`: limits that grow with a person's standing, the same on every site.** The owner (12-11):
+  "a modular shared feature unified across sites … give them higher limits … if they're a more active user … more
+  OpenCoins, or they have Vibes, or they go live on openvibe.live … and also other abuse prevention". OpenVibe.Network
+  signs one level into every session token (`stn`): 0 Limited (×0.5, a ban or a sanction in 90 days), 1 New (×1),
+  2 Member (×2), 3 Regular (×4), 4 Trusted (×8). `levelOf(req | claims)`, `factorOf(level)`, `scale(base, level,
+  { min, max })`, `describe(level)`, `LEVELS`. Nobody signed in, a service and an app have no standing (the base).
+- **`openvibe-sdk/limits` scales a signed-in person's limits by their standing** (`standing: false` turns it off for
+  a limiter). Services, apps and addresses keep the base; a token from before standing counts as New (×1).
+
 ## 0.203.0 — 2026-12-11
 
 - **`openvibe-sdk/report`: every site's traffic from code (`report.traffic`).** The owner (12-11): "a more
