@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.207.0 — 2026-12-12
+
+- **Space deploys of any size, in pieces** (`openvibe-sdk/space`, `bin/openvibe-space.js`). Cloudflare in front of
+  openvibe.space refuses a request body over 100 MB, so PowerChat's 125 MiB preview never arrived. New:
+  `space.deploys.deployFiles(site, files, opts)` sends the file list (path, sha256, size), then only the files Space
+  does not store yet: small ones together, medium ones whole, large ones in numbered parts (each with its sha256),
+  four requests at once, each at most 64 MiB and retried on its own; then finish, waiting out a 202 while Space stores
+  it. `onProgress` reports hashing, checking, sending (bytes, speed over 8 s, ETA), publishing and done. A stop leaves
+  `upload_id` on the error; `resume: 'upl_…'` continues from what arrived. Node: `deployDirectory(site, dir)` and
+  `deployArchive(site, buffer)` (folders and tar/tar.gz read a piece at a time; hidden, linked and special files that
+  Space would refuse are left out and reported through `onSkip`; an archive's shared top folder holding index.html is
+  taken off). `uploadArchive` and `uploadFiles` switch to pieces by themselves past 90 MiB. Step by step:
+  `space.uploads.begin/get/putFile/putPart/putBatch/finish/cancel`.
+- **`openvibe-space` CLI**: `openvibe-space deploy <folder|archive> --site sit_… [--activate|--preview] [--resume upl_…]`
+  and `openvibe-space status upl_…`. Signs in with `OPENVIBE_TOKEN`, or `OV_CLIENT_ID` + `OV_CLIENT_SECRET` (tokens
+  minted and refreshed as the deploy runs, so a long one outlives a 5-minute token), or `--env-file`. Prints progress
+  with speed and time left, and the resume command when it stops.
+
 ## 0.206.0 — 2026-12-12
 
 - **`svg.sanitize` writes the root's namespace once.** It wrote its own `xmlns` and also kept the drawing's (every model's
