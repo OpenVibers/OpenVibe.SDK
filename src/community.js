@@ -23,7 +23,11 @@ const { paginate, offsetPager } = require('./core/paginate');
 
 const enc = encodeURIComponent;
 
-function actingHeaders({ actingSubject, origin, sourceRef, staff } = {}) {
+// An address a service forwards for the person it calls for (forwardedFor): IPv4 or IPv6 characters only, so a header
+// can never carry anything else.
+const FORWARDED_RE = /^[0-9A-Fa-f:.]{2,45}$/;
+
+function actingHeaders({ actingSubject, origin, sourceRef, staff, forwardedFor } = {}) {
     const h = {};
     if (origin !== undefined && origin !== null) {
         if (origin !== 'ai' && origin !== 'user') throw new TypeError('origin must be "ai" or "user"');
@@ -35,12 +39,20 @@ function actingHeaders({ actingSubject, origin, sourceRef, staff } = {}) {
     }
     if (sourceRef) h['X-OV-Source-Ref'] = typeof sourceRef === 'string' ? sourceRef : JSON.stringify(sourceRef);
     if (staff) h['X-OV-Staff'] = '1';
+    // 0.209.0 (12-12): a service calling for a visitor forwards their address, so Community's per-address limits count
+    // people and not the service (Live's comments client did this by hand; moving the sites' comment clients onto the
+    // SDK, plan 10r b, needs it here).
+    if (forwardedFor) {
+        const ip = String(forwardedFor).trim();
+        if (!FORWARDED_RE.test(ip)) throw new TypeError('forwardedFor must be an IP address');
+        h['X-Forwarded-For'] = ip;
+    }
     return h;
 }
 
 function createCommunityClient(client, defaults = {}) {
     const { baseUrl } = defaults;
-    const pick = (o) => ({ actingSubject: o.actingSubject, origin: o.origin, sourceRef: o.sourceRef, staff: o.staff });
+    const pick = (o) => ({ actingSubject: o.actingSubject, origin: o.origin, sourceRef: o.sourceRef, staff: o.staff, forwardedFor: o.forwardedFor });
     const base = pick(defaults);
 
     function call(opts, perCall = {}) {

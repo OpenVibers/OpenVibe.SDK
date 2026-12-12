@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.209.0 — 2026-12-12
+
+- **`openvibe-sdk/community`: `forwardedFor`** beside `actingSubject`, `origin`, `sourceRef` and `staff`: a service calling
+  Community for a visitor forwards their IP address as `X-Forwarded-For`, so Community's per-address limits count people
+  and not the service. Only an address passes (IPv4 or IPv6 characters, at most 45). The sites' own comment clients
+  (Live, MediaHub, Deals, Blog, Wiki, Reviews, News) can move onto `comments.*` with it (openvibe plan 10r b; the owner,
+  12-12: "always use shared systems"). Types in `types/community.d.ts`.
+
 ## 0.208.0 — 2026-12-12
 
 - **`openvibe-sdk/confirmations`**: the person's one-time confirmations on OpenVibe.Network (12-12, the owner: "a one

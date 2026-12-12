@@ -60,6 +60,14 @@ run([
         assert.throws(() => actingHeaders({ actingSubject: '42' }), TypeError);
         assert.throws(() => actingHeaders({ origin: 'bot' }), TypeError);
         assert.deepEqual(actingHeaders({ actingSubject: USR, origin: 'user' }), { 'X-OV-Origin': 'user', 'X-OV-Subject': USR });
+        // 0.209.0: a service forwards the visitor's address; only an address passes.
+        assert.deepEqual(actingHeaders({ forwardedFor: '203.0.113.7' }), { 'X-Forwarded-For': '203.0.113.7' });
+        assert.deepEqual(actingHeaders({ forwardedFor: '2001:db8::1' }), { 'X-Forwarded-For': '2001:db8::1' });
+        assert.throws(() => actingHeaders({ forwardedFor: '1.2.3.4\r\nX-Evil: 1' }), TypeError);
+        assert.throws(() => actingHeaders({ forwardedFor: 'example.com' }), TypeError);
+        await base.comments.get('cth_x', {}, { actingSubject: USR, forwardedFor: '198.51.100.4' });
+        const fwd = srv.requests[srv.requests.length - 1];
+        assert.deepEqual([hdr(fwd, 'X-Forwarded-For'), hdr(fwd, 'X-OV-Subject')], ['198.51.100.4', USR], 'per call, beside the person');
         await srv.close();
     }],
 
