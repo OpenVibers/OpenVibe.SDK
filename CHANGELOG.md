@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.206.0 — 2026-12-12
+
+- **`svg.sanitize` writes the root's namespace once.** It wrote its own `xmlns` and also kept the drawing's (every model's
+  answer names it), so the root carried the attribute twice: not XML, and no browser drew the result. All 120 of Live's
+  item pictures (drawn through OpenVibe.Design's vector maker) showed as broken images in the wallet's Your items. The
+  drawing's own `xmlns` is dropped; the test checks one namespace and no attribute twice on the root.
+
 ## 0.205.0 — 2026-12-11
 
 - **`ov.cam` opens again.** Cam #295 (12-11) changed `cam-kit.js`; the SDK pinned the old sha384, so the browser refused

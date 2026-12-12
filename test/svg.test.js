@@ -43,4 +43,14 @@ const box = path.bbox(p.segments);
 assert.ok(box.x2 >= 16.9 && box.x2 <= 17.1, `the arc's extent is measured (${box.x2})`);
 assert.match(path.toData(p.segments), /^M2 2/);
 for (const bad of ['', 'M0 0 L', 'hello']) assert.equal(path.parse(bad).ok, false, `refused: ${JSON.stringify(bad)}`);
-console.log('svg: drawings rebuilt from the allowlist, hostile ones refused, path data read absolute');
+// A drawing that names its namespace (every model's answer does) comes out with it once: a root with the attribute
+// twice is not XML, and no browser drew it (12-12: all 120 of Live's item pictures).
+{
+    const named = sanitize('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg"><rect width="128" height="128" fill="#16a34a"/></svg>');
+    assert.ok(named.ok, JSON.stringify(named));
+    assert.strictEqual((named.svg.match(/xmlns=/g) || []).length, 1, `one xmlns (${named.svg.slice(0, 120)})`);
+    const root = /^<svg([^>]*)>/.exec(named.svg)[1];
+    const names = [...root.matchAll(/\s([a-zA-Z:-]+)=/g)].map((m) => m[1]);
+    assert.strictEqual(new Set(names).size, names.length, `no attribute twice on the root (${root})`);
+}
+console.log('svg: drawings rebuilt from the allowlist, hostile ones refused, path data read absolute, one namespace');

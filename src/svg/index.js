@@ -253,7 +253,9 @@ function sanitize(markup) {
     for (const a of root[1].matchAll(ATTR)) {
         const key = a[1].toLowerCase();
         const value = a[3] !== undefined ? a[3] : (a[4] !== undefined ? a[4] : a[5]);
-        if (key === 'viewbox') continue;
+        // The root's namespace is written once, below; the drawing's own xmlns was kept as well (0.80-0.205), and a root
+        // with the attribute twice is not XML: no browser drew those SVGs (12-12: every Live item's picture, broken).
+        if (key === 'viewbox' || key === 'xmlns') continue;
         if (key === 'style') {
             const style = safeStyle(value);
             if (!style.ok) return fail(style.why);
