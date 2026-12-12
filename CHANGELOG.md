@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.207.1 — 2026-12-12
+
+- **A large Space deploy rides out a dropped read while it publishes** (`openvibe-sdk/space`): after finish answers 202,
+  the upload is read until it is done, and a read that fails on the way (a dropped connection, a resolver hiccup, a 5xx
+  or 429) is tried again for up to two minutes instead of failing the deploy (0.207.0's first 160 MB deploy through
+  Cloudflare stopped on one while Space went on and published it). A deploy that finished while waiting answers
+  `activated` and `preview` from Space's own record (it said "ready (not active)" for a deploy made live), without the
+  deploy's whole file list.
+- **`openvibe-space` reads `OV_SCOPES` as well as `OV_SCOPE`** (the PowerChat credential file names it that way).
+
 ## 0.207.0 — 2026-12-12
 
 - **Space deploys of any size, in pieces** (`openvibe-sdk/space`, `bin/openvibe-space.js`). Cloudflare in front of

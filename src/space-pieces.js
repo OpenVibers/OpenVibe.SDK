@@ -205,7 +205,7 @@ function createPieces(call, sitePath) {
                         throw Object.assign(new Error(f.message || f.code), { code: f.code, status: f.status, deploy_id: f.deploy_id || null });
                     }
                     await new Promise((ok) => setTimeout(ok, Math.min(5000, 1000 + wait * 500)));
-                    r = await api.status(id, { signal });
+                    r = await readWhilePublishing(id, signal);
                 }
                 if (typeof onProgress === 'function') onProgress({ phase: 'done', done: meter.done, total: meter.done, files: sources.length, sent_files: sentFiles });
                 return { ...r, upload_id: id, sent_bytes: sentBytes, sent_files: sentFiles };
@@ -217,9 +217,30 @@ function createPieces(call, sitePath) {
         }
     }
 
+    /**
+     * While Space stores a large deploy (a 202 from finish), its upload is read until it is done. A read that fails on
+     * the way (a dropped connection, a resolver hiccup: 0.207.0's first 160 MB deploy through Cloudflare stopped on one)
+     * is tried again for up to two minutes; the deploy goes on at Space either way.
+     */
+    async function readWhilePublishing(id, signal) {
+        const until = Date.now() + 120000;
+        for (let n = 0; ; n++) {
+            try {
+                return await api.status(id, { signal });
+            } catch (err) {
+                const passing = !err || err.code === 'sdk.network_error' || err.code === 'sdk.timeout' || err.code === 'sdk.deadline_exceeded' || (err.status >= 500) || err.status === 429;
+                if (!passing || Date.now() > until || (signal && signal.aborted)) throw err;
+                await new Promise((ok) => setTimeout(ok, Math.min(10000, 1000 * 2 ** Math.min(n, 3))));
+            }
+        }
+    }
+
+    /** A deploy that finished while we waited: Space's own record of it, live or not. */
     async function finished(id, upload, { sentBytes = 0, sentFiles = 0 } = {}) {
-        const d = await call({ path: `/api/v1/deploys/${encodeURIComponent(upload.deploy_id)}` });
-        return { ...d, upload_id: id, sent_bytes: sentBytes, sent_files: sentFiles };
+        const d = await call({ path: `/api/v1/deploys/${encodeURIComponent(upload.deploy_id)}`, retries: 4 });
+        const dep = d && d.deploy ? d.deploy : {};
+        const { files, ...deploy } = dep;      // the file list can be 50,000 rows: the answer keeps the summary
+        return { deploy, activated: Boolean(dep.active), preview: dep.source === 'preview', upload_id: id, sent_bytes: sentBytes, sent_files: sentFiles };
     }
 
     /** What is still missing -> request tasks: small files batched, larger ones whole, the largest in parts. */
