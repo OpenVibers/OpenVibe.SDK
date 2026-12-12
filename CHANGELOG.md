@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.208.0 — 2026-12-12
+
+- **`openvibe-sdk/confirmations`**: the person's one-time confirmations on OpenVibe.Network (12-12, the owner: "a one
+  time confirmation … saves to your account and local device … modular and reusable across sites and sdk/api enabled …
+  for all sorts of things"; the browser side is openvibe-shared's ov-gate.js 4.418.0). `list()`, `has(kind, { version })`,
+  `confirm(kind, { site, version })`, `withdraw(kind)` over GET/PUT/DELETE `/api/v1/me/confirmations[/:kind]`. `adult` is
+  the account's own 18+ flag (the one OpenVibe.AI reads); any other kind (`flashing`, `graphic`, `quest.rules`) is
+  checked before a request is made. The person's own token. Types in `types/confirmations.d.ts`; ESM `esm/confirmations.mjs`.
+
 ## 0.207.1 — 2026-12-12
 
 - **A large Space deploy rides out a dropped read while it publishes** (`openvibe-sdk/space`): after finish answers 202,
