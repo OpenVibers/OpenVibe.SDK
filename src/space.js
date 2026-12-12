@@ -6,6 +6,8 @@
  *
  *   const space = createSpaceClient(createClient({ tokenProvider }));                // e.g. an app's client-credentials token
  *   const { deploy } = await space.deploys.uploadArchive(siteId, fs.readFileSync('site.tar.gz'), { activate: true });
+ *   // Any size (12-12: Cloudflare refuses a request over 100 MB): the list first, then only what Space lacks, in pieces.
+ *   const r = await space.deploys.deployDirectory(siteId, 'dist', { activate: true, onProgress: (p) => … });
  *   await space.deploys.uploadFiles(siteId, [{ path: 'index.html', data: html }, { path: 'css/site.css', data: css }]);
  *   await space.sites.config.set(siteId, { spa: true, headers: { 'X-Frame-Options': 'DENY' } });
  *   await space.deploys.rollback(siteId, { deploy_id: previousDeployId });
@@ -19,7 +21,11 @@
  * Errors are OpenVibeError: project.not_found (also for a project the principal is not in), site.not_found,
  * deploy.not_found, environment.sandbox_token, quota.exceeded, …
  */
+const { createPieces } = require('./space-pieces');
+
 const enc = encodeURIComponent;
+/** Above this a single request would not pass Cloudflare (100 MB): uploadArchive/uploadFiles switch to pieces. */
+const ONE_REQUEST_MAX = 90 * 1024 * 1024;
 
 function createSpaceClient(client, { baseUrl } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createSpaceClient: pass an openvibe-sdk/core client');
@@ -34,6 +40,11 @@ function createSpaceClient(client, { baseUrl } = {}) {
     const site = (s, rest = '') => `/api/v1/sites/${id('site', s)}${rest}`;
     const deploy = (d, rest = '') => `/api/v1/deploys/${id('deploy', d)}${rest}`;
     const flag = (v) => (v ? '1' : undefined);
+    const pieces = createPieces(call, site);
+    const sizeOf = (x) => (x == null ? 0 : typeof Blob !== 'undefined' && x instanceof Blob ? x.size : typeof x === 'string' ? x.length : x.byteLength || x.length || 0);
+    /** Node only (folders and archives on disk); required on first use so a bundle never pulls fs in. */
+    // eslint-disable-next-line global-require
+    const files = () => require('./space-files');
 
     /** A tar or tar.gz archive as the request body. */
     const archiveBody = (archive, gzip) => {
@@ -81,12 +92,16 @@ function createSpaceClient(client, { baseUrl } = {}) {
             get: (d, { signal } = {}) => call({ path: deploy(d), signal }),
             log: (d, { signal } = {}) => call({ path: deploy(d, '/log'), signal }),
             /** Upload a tar.gz (gzip: false for a plain tar) → { deploy, activated, preview, url }. */
-            uploadArchive: (s, archive, { activate, preview, root, gzip = true, signal } = {}) => once({
+            uploadArchive: (s, archive, { activate, preview, root, gzip = true, signal, onProgress } = {}) => (sizeOf(archive) > ONE_REQUEST_MAX && !root && typeof Buffer !== 'undefined' && (Buffer.isBuffer(archive) || archive instanceof Uint8Array)
+                ? pieces.deployFiles(s, files().filesFromArchive(archive), { activate, preview, signal, onProgress })
+                : once({
                 method: 'POST', path: site(s, '/deploys'), query: { activate: flag(activate), preview: flag(preview), root }, ...archiveBody(archive, gzip), signal,
-            }),
+            })),
             /** Upload files, each { path: 'css/site.css', data, type? } (the path in the site is the part's filename). */
-            uploadFiles: (s, files, { activate, preview, root, signal } = {}) => {
-                if (!Array.isArray(files) || !files.length) throw new TypeError('space.deploys.uploadFiles: at least one { path, data }');
+            uploadFiles: (s, list, { activate, preview, root, signal, onProgress } = {}) => {
+                if (!Array.isArray(list) || !list.length) throw new TypeError('space.deploys.uploadFiles: at least one { path, data }');
+                if (!root && list.reduce((n, f) => n + sizeOf(f && f.data), 0) > ONE_REQUEST_MAX) return pieces.deployFiles(s, list, { activate, preview, signal, onProgress });
+                const files = list;
                 const form = new FormData();
                 for (const f of files) {
                     if (!f || typeof f.path !== 'string' || !f.path || f.data == null) throw new TypeError('space.deploys.uploadFiles: each file is { path, data, type? }');
@@ -99,12 +114,33 @@ function createSpaceClient(client, { baseUrl } = {}) {
             uploadSourceBuild: (s, archive, { ref, commit_sha: sha, gzip = true, signal } = {}) => once({
                 method: 'POST', path: site(s, '/source/deploys'), query: { ref, commit_sha: sha }, ...archiveBody(archive, gzip), signal,
             }),
+            /**
+             * Any size, sending only what changed (12-12): the file list, then the files Space lacks (small ones together,
+             * large ones in parts, several at once, each request at most 64 MiB), then finish. files: [{ path, data }] or
+             * [{ path, size, sha256, read(start, end) }]. opts: activate, preview, concurrency, partBytes, resume ('upl_…'),
+             * signal, onProgress({ phase, done, total, speed, eta }). A failure carries upload_id: pass it as resume.
+             */
+            deployFiles: (s, list, opts) => pieces.deployFiles(s, list, opts),
+            /** Node: a folder on disk (hidden files, links and special files left out; onSkip(path, why) hears them). */
+            deployDirectory: async (s, dir, { includeHidden, onSkip, ...opts } = {}) => pieces.deployFiles(s, await files().filesFromDirectory(dir, { includeHidden, onSkip }), opts),
+            /** Node: a tar or tar.gz archive (a Buffer), sent in pieces whatever its size. */
+            deployArchive: (s, archive, { includeHidden, onSkip, ...opts } = {}) => pieces.deployFiles(s, files().filesFromArchive(archive, { includeHidden, onSkip }), opts),
             /** Make it the live deploy (one atomic switch); expected_active guards a race. */
             activate: (d, { expected_active: expected, signal } = {}) => call({ method: 'POST', path: deploy(d, '/activate'), json: expected === undefined ? {} : { expected_active: expected }, idempotent: true, signal }),
             /** Back to an earlier ready deploy (deploy_id, else the previous one). */
             rollback: (s, { deploy_id: to, expected_active: expected, signal } = {}) => call({ method: 'POST', path: site(s, '/rollback'), json: { deploy_id: to, expected_active: expected }, idempotent: true, signal }),
             /** Delete a deploy that is not active (maintainer). */
             remove: (d, { signal } = {}) => call({ method: 'DELETE', path: deploy(d), signal }),
+        },
+        /** A deploy in pieces, step by step (deploys.deployFiles drives these). */
+        uploads: {
+            begin: pieces.begin,
+            get: pieces.status,
+            putFile: pieces.putFile,
+            putPart: pieces.putPart,
+            putBatch: pieces.putBatch,
+            finish: pieces.finish,
+            cancel: pieces.cancel,
         },
         domains: {
             list: (s, { signal } = {}) => call({ path: site(s, '/domains'), signal }),
