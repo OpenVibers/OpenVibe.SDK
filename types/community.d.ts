@@ -7,6 +7,8 @@ export interface ActingOptions {
     origin?: 'ai' | 'user';
     sourceRef?: EntityRef | string;
     staff?: boolean;
+    /** The visitor's IP address a service calls for (X-Forwarded-For), so per-address limits count people. 0.209.0. */
+    forwardedFor?: string;
 }
 export type CallOptions = ActingOptions & { signal?: AbortSignal };
 
