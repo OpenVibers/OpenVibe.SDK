@@ -13,7 +13,7 @@
  * Sign-in, one of:
  *   OPENVIBE_TOKEN                          a Network access token for audience openvibe.space
  *   OV_CLIENT_ID + OV_CLIENT_SECRET         a client-credentials app (tokens are minted and refreshed as needed;
- *     [OV_SCOPE, OV_NETWORK_URL]            OV_SCOPE defaults to space.deploy.create)
+ *     [OV_SCOPE or OV_SCOPES, OV_NETWORK_URL]  the scope defaults to space.deploy.create)
  *   --env-file <file>                       reads those variables from a KEY=value file (mode 600)
  * OPENVIBE_SPACE_URL points elsewhere (tests). Exit status: 0 deployed, 1 failed (the upload id is printed), 2 bad usage.
  */
@@ -73,7 +73,7 @@ function client(env) {
     else if (env.OV_CLIENT_ID && env.OV_CLIENT_SECRET) {
         opts.tokenProvider = createServiceTokenClient({
             network: env.OV_NETWORK_URL || undefined, clientId: env.OV_CLIENT_ID, clientSecret: env.OV_CLIENT_SECRET,
-            audience: env.OV_AUDIENCE || 'openvibe.space', scope: env.OV_SCOPE || 'space.deploy.create',
+            audience: env.OV_AUDIENCE || 'openvibe.space', scope: env.OV_SCOPE || env.OV_SCOPES || 'space.deploy.create',
         });
     } else return null;
     return createSpaceClient(createClient(opts), { baseUrl: base });

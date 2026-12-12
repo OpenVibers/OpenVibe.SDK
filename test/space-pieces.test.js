@@ -20,7 +20,7 @@ const MiB = 1048576;
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 function fakeSpace() {
-    const st = { known: new Set(), uploads: new Map(), stored: new Map(), deploys: new Map(), calls: [], failOnce: new Set(), finishPending: 1, seq: 0 };
+    const st = { known: new Set(), uploads: new Map(), stored: new Map(), deploys: new Map(), calls: [], failOnce: new Set(), dropOnce: new Set(), finishPending: 1, seq: 0 };
     const problem = (res, status, code, extra = {}) => { res.writeHead(status, { 'content-type': 'application/problem+json' }); res.end(JSON.stringify({ status, code, detail: code, ...extra })); };
     const json = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     const view = (u) => {
@@ -36,7 +36,7 @@ function fakeSpace() {
     const publish = (u) => {
         const id = `dpl_${++st.seq}`;
         for (const r of u.required) { st.known.add(r.sha256); st.stored.set(r.sha256, u.files.get(r.sha256)); }
-        st.deploys.set(id, { id, file_count: u.list.length });
+        st.deploys.set(id, { id, file_count: u.list.length, active: Boolean(u.activate), source: 'files', files: u.list });
         u.state = 'done'; u.deploy_id = id;
         return id;
     };
@@ -49,6 +49,7 @@ function fakeSpace() {
             st.calls.push(`${req.method} ${url.pathname}`);
             if (req.headers.authorization !== 'Bearer t0k') return problem(res, 401, 'auth.required');
             const key = `${req.method} ${url.pathname}`;
+            if (st.drops && st.drops[key] > 0) { st.drops[key]--; req.socket.destroy(); return; }
             if (st.failOnce.has(key)) { st.failOnce.delete(key); return problem(res, 503, 'upload.busy'); }
             let m;
             if (req.method === 'POST' && (m = /^\/api\/v1\/sites\/([^/]+)\/deploys$/.exec(url.pathname))) {
@@ -150,6 +151,7 @@ const check = (name, fn) => checks.push([name, fn]);
 
     check('deployFiles sends the list, then small files together, medium ones whole, large ones in parts, and publishes', async () => {
         f.st.failOnce.add('PUT /api/v1/uploads/upl_1/files/' + sha(big) + '/parts/2');
+        f.st.drops = { 'GET /api/v1/uploads/upl_1': 4 };     // 0.207.1: reads dropped while Space publishes (past the core's own 2 retries)
         const seen = [];
         const r = await space.deploys.deployFiles('sit_1', files, { activate: true, partBytes: 5 * MiB, onProgress: (p) => seen.push(p) });
         assert.ok(r.deploy && r.deploy.id, JSON.stringify(r));
@@ -160,7 +162,9 @@ const check = (name, fn) => checks.push([name, fn]);
         const puts = f.st.calls.filter((c) => c.startsWith('PUT'));
         assert.strictEqual(puts.filter((c) => c.includes('/parts/')).length, 4, '3 parts, one sent twice after a 503');
         assert.strictEqual(f.st.calls.filter((c) => c === 'POST /api/v1/uploads/upl_1/files').length, 1, '41 small files went in one request');
-        assert.ok(f.st.calls.includes('GET /api/v1/uploads/upl_1'), 'a 202 finish is followed by reading the upload');
+        assert.ok(f.st.calls.filter((c) => c === 'GET /api/v1/uploads/upl_1').length >= 2, 'a 202 finish is followed by reading the upload, again after a dropped read');
+        assert.strictEqual(r.activated, true, 'a deploy made live while we waited says so');
+        assert.ok(!r.deploy.files, 'without its whole file list');
         const phases = [...new Set(seen.map((p) => p.phase))];
         assert.deepStrictEqual(phases, ['hashing', 'checking', 'sending', 'publishing', 'done']);
         const sending = seen.filter((p) => p.phase === 'sending' && p.done > 0);
