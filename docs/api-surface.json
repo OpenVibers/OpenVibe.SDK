@@ -1052,6 +1052,10 @@
     "micros": "function",
     "scale": "function"
   },
+  "openvibe-sdk/confirmations": {
+    "KIND_RE": "object",
+    "createConfirmationsClient": "function"
+  },
   "openvibe-sdk/consent": {
     "DEFAULT_TIMEOUT_MS": "number",
     "DEFAULT_TTL_MS": "number",
