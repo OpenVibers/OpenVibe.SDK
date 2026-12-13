@@ -53,6 +53,18 @@ function parse(argv) {
 }
 
 /** KEY=value lines (quotes and `export ` allowed); never printed. */
+/**
+ * Where this deploy can be seen. Space's `url` is the site's address, which serves the active deploy; a preview is served
+ * only at /preview/<deploy id>/ on that host, to the project's members (12-13, PowerChat: --preview printed the live address).
+ */
+function whereServed(r) {
+    if (!r || !r.url) return '';
+    if (r.activated || !r.preview) return r.url;
+    if (r.preview.url) return r.preview.url;
+    const id = r.preview.deploy_id || (r.deploy && r.deploy.id);
+    return id ? `${String(r.url).replace(/\/?$/, '/')}preview/${id}/` : r.url;
+}
+
 function readEnvFile(file) {
     const vars = {};
     for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
@@ -138,7 +150,7 @@ async function main(argv, env = process.env, out = process.stdout, err = process
         if (args.json) { out.write(`${JSON.stringify(r)}\n`); return 0; }
         const d = r.deploy || {};
         out.write(`${d.id || 'deployed'}: ${r.sent_files || 0} new file(s) sent (${size(r.sent_bytes || 0)}), ${list.length - (r.sent_files || 0)} already on Space`
-            + `${r.activated ? '; live' : r.preview ? '; preview' : '; ready (not active)'}${r.url ? ` at ${r.url}` : ''}\n`);
+            + `${r.activated ? '; live' : r.preview ? '; preview' : '; ready (not active)'}${whereServed(r) ? ` at ${whereServed(r)}` : ''}\n`);
         return 0;
     } catch (e) {
         if (tty) err.write('\r\x1b[2K');
