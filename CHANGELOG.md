@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.211.1 — 2026-12-13
+
+- `openvibe-space deploy --preview` prints the preview's own address (`https://<site>/preview/<deploy id>/`, served to
+  the project's members), not the site's address that still serves the active deploy (PowerChat, 12-13).
+
 ## 0.211.0 — 2026-12-13
 
 - `openvibe-sdk/community`: `comments.sections(id)` (a thread's reactions per section) and `comments.reactToSection(id,

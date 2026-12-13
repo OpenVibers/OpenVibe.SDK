@@ -58,9 +58,9 @@ function fakeSpace() {
                 for (const f of b.files) if (!/^[0-9a-f]{64}$/.test(f.sha256) || !Number.isSafeInteger(f.size)) return problem(res, 422, 'deploy.invalid_file');
                 const fresh = new Map();
                 for (const f of b.files) if (!st.known.has(f.sha256)) fresh.set(f.sha256, f.size);
-                if (!fresh.size) { const id = `dpl_${++st.seq}`; st.deploys.set(id, { id }); return json(res, 201, { deploy: { id }, activated: Boolean(b.activate), preview: false, url: 'https://s.openvibe.website/' }); }
+                if (!fresh.size) { const id = `dpl_${++st.seq}`; st.deploys.set(id, { id }); return json(res, 201, { deploy: { id }, activated: Boolean(b.activate && !b.preview), preview: b.preview ? { deploy_id: id, expires_at: '2026-12-20T00:00:00Z' } : null, url: 'https://s.openvibe.website/' }); }
                 const pb = Math.min(64 * MiB, Math.max(5 * MiB, Number(b.part_bytes) || 32 * MiB));
-                const u = { id: `upl_${++st.seq}`, state: 'open', part_bytes: pb, list: b.files, required: [...fresh].map(([s, n]) => ({ sha256: s, size: n })), files: new Map(), parts: new Map(), activate: b.activate };
+                const u = { id: `upl_${++st.seq}`, state: 'open', part_bytes: pb, list: b.files, required: [...fresh].map(([s, n]) => ({ sha256: s, size: n })), files: new Map(), parts: new Map(), activate: b.activate, preview: Boolean(b.preview) };
                 st.uploads.set(u.id, u);
                 return json(res, 202, { upload: view(u) });
             }
@@ -124,7 +124,7 @@ function fakeSpace() {
                     if (missing.length) return problem(res, 409, 'upload.incomplete', { missing });
                     if (st.finishPending > 0) { st.finishPending--; u.state = 'finishing'; setTimeout(() => publish(u), 50); return json(res, 202, { upload: { ...view(u), state: 'finishing' } }); }
                     const id = publish(u);
-                    return json(res, 201, { deploy: { id }, activated: Boolean(u.activate), preview: false, url: 'https://s.openvibe.website/' });
+                    return json(res, 201, { deploy: { id }, activated: Boolean(u.activate && !u.preview), preview: u.preview ? { deploy_id: id, expires_at: '2026-12-20T00:00:00Z' } : null, url: 'https://s.openvibe.website/' });
                 }
                 if (req.method === 'DELETE' && !rest) { u.state = 'cancelled'; return json(res, 200, { cancelled: true }); }
             }
@@ -244,6 +244,13 @@ const check = (name, fn) => checks.push([name, fn]);
         const code = await cli.main(['deploy', dir, '--site', 'sit_1', '--activate'], env, w(out), w(err));
         assert.strictEqual(code, 0, err.join(''));
         assert.match(out.join(''), /^dpl_\d+: 1 new file\(s\) sent .*; live/);
+        // 12-13, PowerChat: after --preview the CLI printed the live site's address; a preview is served at /preview/<id>/.
+        fs.writeFileSync(path.join(dir, 'index.html'), `<h1>preview ${Date.now()}</h1>`);
+        out.length = 0;
+        assert.strictEqual(await cli.main(['deploy', dir, '--site', 'sit_1', '--preview'], env, w(out), w(err)), 0, err.join(''));
+        const said = out.join('');
+        assert.match(said, /; preview at https:\/\/s\.openvibe\.website\/preview\/dpl_\d+\/\n$/, said);
+        assert.doesNotMatch(said, /; live/);
         assert.strictEqual(await cli.main(['deploy', dir], env, w(out), w(err)), 2, 'no --site');
         assert.strictEqual(await cli.main(['deploy', dir, '--site', 'sit_1'], {}, w(out), w(err)), 2, 'no sign-in');
         const envFile = path.join(dir, 'space.env');
