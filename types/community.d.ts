@@ -22,7 +22,9 @@ export interface CommentsApi {
     upload(ref: EntityRef, file: Blob | ArrayBuffer | ArrayBufferView, opts?: CallOptions & { filename?: string; mediaType?: string }): Promise<{ attachment: CommentAttachment }>;
     create(id: string, input: { message: string; parent_id?: number | string | null; anon_name?: string; attachments?: CommentAttachment[] }, opts?: CallOptions): Promise<{ comment: Comment }>;
     edit(commentId: number | string, input: { message: string }, opts?: CallOptions): Promise<{ comment: Comment }>;
+    one(commentId: number | string, opts?: CallOptions): Promise<{ comment: Comment; thread: Record<string, unknown> } | null>;
     delete(commentId: number | string, opts?: CallOptions): Promise<{ ok: true; id: number }>;
+    restore(commentId: number | string, opts?: CallOptions): Promise<{ comment: Comment }>;
     visibility(id: string, visibility: 'public' | 'hidden' | 'locked', opts?: CallOptions): Promise<{ thread: Record<string, unknown> }>;
 }
 
