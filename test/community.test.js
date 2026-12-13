@@ -111,6 +111,8 @@ run([
         await community.comments.edit(8, { message: 'edited' });
         await community.comments.one(8);
         await community.comments.restore(8);
+        await community.comments.sections('cth_test');
+        await community.comments.reactToSection('cth_test', { section_id: 'intro', value: 1 });
         assert.deepEqual(srv.requests.map((r) => `${r.method} ${r.url}`), [
             'POST /api/v1/comments/threads/resolve',
             'POST /api/v1/comments/attachments',
@@ -120,7 +122,11 @@ run([
             'PATCH /api/v1/comments/8',
             'GET /api/v1/comments/8',
             'POST /api/v1/comments/8/restore',
+            'GET /api/v1/comments/threads/cth_test/section-reactions',
+            'POST /api/v1/comments/threads/cth_test/section-reactions',
         ]);
+        assert.deepEqual(JSON.parse(srv.requests[9].body), { section_id: 'intro', value: 1 });
+        assert.ok(!srv.requests[9].headers['idempotency-key'], 'a reaction is never repeated');
         assert.ok(!srv.requests[7].headers['idempotency-key'], 'a restore is never repeated');
         const upload = srv.requests[1];
         assert.match(upload.headers['content-type'], /^multipart\/form-data/);

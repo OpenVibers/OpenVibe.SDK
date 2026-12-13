@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.211.0 — 2026-12-13
+
+- `openvibe-sdk/community`: `comments.sections(id)` (a thread's reactions per section) and `comments.reactToSection(id,
+  { section_id, value })` (the acting person's reaction, never repeated): Blog's thumbs on a post's sections, the last
+  comment calls a site made by hand (plan 10r(b)).
+
 ## 0.210.0 — 2026-12-12
 
 - `openvibe-sdk/community`: `comments.one(commentId)` (one comment with its thread, null when there is none) and
