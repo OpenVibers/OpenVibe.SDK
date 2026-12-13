@@ -109,6 +109,8 @@ run([
         await community.comments.get('cth_test', { parent: 7, after: 12, limit: 50 });
         await community.comments.create('cth_test', { message: 'reply', parent_id: 7 });
         await community.comments.edit(8, { message: 'edited' });
+        await community.comments.one(8);
+        await community.comments.restore(8);
         assert.deepEqual(srv.requests.map((r) => `${r.method} ${r.url}`), [
             'POST /api/v1/comments/threads/resolve',
             'POST /api/v1/comments/attachments',
@@ -116,7 +118,10 @@ run([
             'GET /api/v1/comments/threads/cth_test?parent=7&after=12&limit=50',
             'POST /api/v1/comments/threads/cth_test/comments',
             'PATCH /api/v1/comments/8',
+            'GET /api/v1/comments/8',
+            'POST /api/v1/comments/8/restore',
         ]);
+        assert.ok(!srv.requests[7].headers['idempotency-key'], 'a restore is never repeated');
         const upload = srv.requests[1];
         assert.match(upload.headers['content-type'], /^multipart\/form-data/);
         assert.match(upload.body.toString('latin1'), /name="ref"/);

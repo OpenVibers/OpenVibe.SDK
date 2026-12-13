@@ -150,8 +150,12 @@ function createCommunityClient(client, defaults = {}) {
         },
         /** Add a comment or reply; replies to replies are filed under their first comment. */
         create: (id, input, o = {}) => call({ method: 'POST', path: `/api/v1/comments/threads/${enc(id)}/comments`, json: input, ...once }, o),
+        /** One comment with its thread (and the thread's ref), or null when there is no such visible comment. */
+        one: (commentId, o = {}) => orNull(call({ path: `/api/v1/comments/${enc(commentId)}` }, o)),
         edit: (commentId, input, o = {}) => call({ method: 'PATCH', path: `/api/v1/comments/${enc(commentId)}`, json: input }, o),
         delete: (commentId, o = {}) => call({ method: 'DELETE', path: `/api/v1/comments/${enc(commentId)}` }, o),
+        /** Undo the acting person's own delete, inside Community's two minutes. */
+        restore: (commentId, o = {}) => call({ method: 'POST', path: `/api/v1/comments/${enc(commentId)}/restore`, ...once }, o),
         visibility: (id, visibility, o = {}) => call({ method: 'PUT', path: `/api/v1/comments/threads/${enc(id)}/visibility`, json: { visibility } }, o),
     };
 

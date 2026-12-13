@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.210.0 — 2026-12-12
+
+- `openvibe-sdk/community`: `comments.one(commentId)` (one comment with its thread, null when there is none) and
+  `comments.restore(commentId)` (undo the acting person's delete, never repeated), the two calls Live's comments client
+  still made by hand; with them a site's comment threads go through the SDK alone (plan 10r(b)).
+
 ## 0.209.0 — 2026-12-12
 
 - **`openvibe-sdk/community`: `forwardedFor`** beside `actingSubject`, `origin`, `sourceRef` and `staff`: a service calling
