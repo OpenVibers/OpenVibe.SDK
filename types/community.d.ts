@@ -25,6 +25,8 @@ export interface CommentsApi {
     one(commentId: number | string, opts?: CallOptions): Promise<{ comment: Comment; thread: Record<string, unknown> } | null>;
     delete(commentId: number | string, opts?: CallOptions): Promise<{ ok: true; id: number }>;
     restore(commentId: number | string, opts?: CallOptions): Promise<{ comment: Comment }>;
+    sections(id: string, opts?: CallOptions): Promise<{ sections: Record<string, { up: number; down: number }> }>;
+    reactToSection(id: string, input: { section_id: string; value: number | string }, opts?: CallOptions): Promise<Record<string, unknown>>;
     visibility(id: string, visibility: 'public' | 'hidden' | 'locked', opts?: CallOptions): Promise<{ thread: Record<string, unknown> }>;
 }
 
