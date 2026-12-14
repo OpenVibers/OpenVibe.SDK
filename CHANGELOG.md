@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.212.0 — 2026-12-13
+
+- `ai.images` (AI's images, adjustable): `generate({ task, prompt, size, n, maxCostUsd })` draws a picture for a named job
+  (`image.generate` by default), whose model order (free first, best first or the owner's order), most a picture, day
+  budget and size come from Exchange's Images page; `overview()`, `budget({ dailyUsd, monthlyUsd })`,
+  `model({ provider, model, on, pricePerPictureUsd })` and `policy(task, { prefer, maxUsdPerPicture, budgetUsdPerDay, size })`
+  are the owner's reads and writes.
+- `exchange.generateImage({ prompt, task, model, size, n, maxCostUsd, idempotencyKey })`: a picture through
+  `/v1/images/generations`, the job named.
+
 ## 0.211.1 — 2026-12-13
 
 - `openvibe-space deploy --preview` prints the preview's own address (`https://<site>/preview/<deploy id>/`, served to
