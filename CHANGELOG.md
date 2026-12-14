@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.213.0 — 2026-12-13
+
+- `ai.credits` (AI's plan credits): `list()` answers each monthly API credit an account gets with a plan (Claude Max,
+  ChatGPT Pro): used this cycle, left, today's spend against today's pace (the router prefers a provider with credit while
+  today is under it) and the next grant; `set({ provider, monthlyUsd, resetsDay, label, sourceUrl, status })` records or
+  changes one.
+
 ## 0.212.0 — 2026-12-13
 
 - `ai.images` (AI's images, adjustable): `generate({ task, prompt, size, n, maxCostUsd })` draws a picture for a named job

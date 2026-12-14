@@ -137,6 +137,16 @@ function createAiClient(client, defaults = {}) {
      *   const { run } = await ai.images.generate({ task: 'live.rundown.cover', prompt: 'a goose on a lake' });
      *   run.output.images[0].b64   // run.usage.cost_usd is the picture's price
      */
+    /**
+     * Plan credits (AI 12-13): the monthly API credit an account gets with a plan (Claude Max, ChatGPT Pro). list() answers
+     * each one's use this cycle, what is left, today's spend against today's pace (the router prefers a provider with credit
+     * while today is under it) and the next grant; set() records or changes one (status 'disabled' stops it).
+     */
+    const credits = {
+        list: (o = {}) => call({ path: '/api/v1/admin/console/credits' }, o),
+        set: ({ provider, monthlyUsd, resetsDay = 1, label = null, sourceUrl = null, status = 'active' } = {}, o = {}) => call({ method: 'POST', path: '/api/v1/admin/console/credits',
+            json: { provider_key: provider, monthly_usd: monthlyUsd, resets_day: resetsDay, label, source_url: sourceUrl, status }, idempotencyKey: false }, o),
+    };
     const images = {
         /** { task = 'image.generate', prompt, size ('1344x768'), n (1-4), maxCostUsd }; o: { wait (ms, default 120000), idempotencyKey, onBehalfOf } */
         generate: ({ task = 'image.generate', prompt, size, n, maxCostUsd } = {}, o = {}) => run(task, {
@@ -227,7 +237,7 @@ function createAiClient(client, defaults = {}) {
     };
 
     const metrics = require('./ai-metrics').createMetricsClient(call);
-    const api = { tasks, creations, choices, run, turn, admin, images, runs, batches, files, metrics, decide, decideModels, TERMINAL, CLASSES };
+    const api = { tasks, creations, choices, run, turn, admin, images, credits, runs, batches, files, metrics, decide, decideModels, TERMINAL, CLASSES };
     // Direct operations: a run of workflow ai.<op> with the input as the body, waited for by AI.
     for (const op of OPS) {
         api[op] = (input = {}, o = {}) => call({ method: 'POST', path: `/api/v1/${op}`, query: waitQuery(o),
