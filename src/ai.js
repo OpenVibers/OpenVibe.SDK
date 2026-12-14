@@ -130,6 +130,36 @@ function createAiClient(client, defaults = {}) {
     /** A typed file-capable turn through the ai.complete workflow; output_file stores the answer in Media. */
     const turn = (input, o = {}) => runs.create('ai.complete', input, o);
     const admin = { defaults: (value, o = {}) => call({ path: '/api/v1/admin/task-defaults', ...(value === undefined ? {} : { method: 'PUT', json: value, idempotencyKey: false }) }, o) };
+    /**
+     * Images (AI 12-13, "images, adjustable"): a picture for a named job, whose model order (free first, best first or the
+     * owner's order), most a picture, day budget and size are set on Exchange's Images page; OpenVibe's own pictures stay
+     * inside the images-wide day budget. The owner reads every job, model and budget, and sets the budget and a model.
+     *   const { run } = await ai.images.generate({ task: 'live.rundown.cover', prompt: 'a goose on a lake' });
+     *   run.output.images[0].b64   // run.usage.cost_usd is the picture's price
+     */
+    const images = {
+        /** { task = 'image.generate', prompt, size ('1344x768'), n (1-4), maxCostUsd }; o: { wait (ms, default 120000), idempotencyKey, onBehalfOf } */
+        generate: ({ task = 'image.generate', prompt, size, n, maxCostUsd } = {}, o = {}) => run(task, {
+            prompt, ...(size ? { size } : {}), ...(n ? { n } : {}), ...(maxCostUsd != null ? { max_cost_usd: maxCostUsd } : {}),
+        }, { wait: 120000, ...o }),
+        /** The owner's Images view: { budget, tasks, models, recent, prefer }. */
+        overview: (o = {}) => call({ path: '/api/v1/admin/console/images' }, o),
+        /** The images-wide budget of OpenVibe's own pictures; null for no limit. */
+        budget: ({ dailyUsd = null, monthlyUsd = null } = {}, o = {}) => call({ method: 'POST', path: '/api/v1/admin/console/images/budget',
+            json: { daily_usd: dailyUsd, monthly_usd: monthlyUsd }, idempotencyKey: false }, o),
+        /** One image model's switch and price per picture (a model needs a price before it is turned on). */
+        model: ({ provider, model, on, pricePerPictureUsd } = {}, o = {}) => call({ method: 'POST', path: '/api/v1/admin/console/images/models',
+            json: { provider, model, ...(on !== undefined ? { on } : {}), ...(pricePerPictureUsd !== undefined ? { price_per_picture_usd: pricePerPictureUsd } : {}) }, idempotencyKey: false }, o),
+        /** A job's policy: { prefer: 'free' | 'quality' | 'order', maxUsdPerPicture, budgetUsdPerDay, size }, kept with the rest of its default. */
+        async policy(task, { prefer, maxUsdPerPicture, budgetUsdPerDay, size } = {}, o = {}) {
+            const all = await admin.defaults(undefined, o);
+            const auto = { model: 'openvibe/auto', source: 'openvibe' };
+            const current = (all && all.defaults && all.defaults[task]) || { signed_out: auto, signed_in: auto, fallbacks: [] };
+            const value = { ...current, ...(prefer !== undefined ? { prefer } : {}), ...(maxUsdPerPicture !== undefined ? { max_cost_usd: maxUsdPerPicture } : {}),
+                ...(budgetUsdPerDay !== undefined ? { budget_usd_per_day: budgetUsdPerDay } : {}), ...(size !== undefined ? { size } : {}) };
+            return admin.defaults({ defaults: [{ task, value }] }, o);
+        },
+    };
 
     const batches = {
         /** The prompts of a batch (a string, or { prompt, model }); o: { model, deadlineHours, idempotencyKey } → { batch } */
@@ -197,7 +227,7 @@ function createAiClient(client, defaults = {}) {
     };
 
     const metrics = require('./ai-metrics').createMetricsClient(call);
-    const api = { tasks, creations, choices, run, turn, admin, runs, batches, files, metrics, decide, decideModels, TERMINAL, CLASSES };
+    const api = { tasks, creations, choices, run, turn, admin, images, runs, batches, files, metrics, decide, decideModels, TERMINAL, CLASSES };
     // Direct operations: a run of workflow ai.<op> with the input as the body, waited for by AI.
     for (const op of OPS) {
         api[op] = (input = {}, o = {}) => call({ method: 'POST', path: `/api/v1/${op}`, query: waitQuery(o),

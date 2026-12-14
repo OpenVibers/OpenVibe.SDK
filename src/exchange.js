@@ -625,6 +625,16 @@ function createExchangeClient({
         },
         search,
         images: (q, opts = {}) => { const { signal, ...query } = opts; return jsonCall('POST', '/v1/search/images', { json: { ...query, q }, signal }); },
+        /**
+         * A picture (the OpenAI shape, /v1/images/generations). A `task` names the job, so its model order, most a picture,
+         * size and budgets from Exchange's Images page apply (12-13); `model` asks for one model instead.
+         *   const { data } = await exchange.generateImage({ prompt: 'a goose on a lake', task: 'image.generate', size: '1024x1024' });
+         */
+        generateImage: ({ prompt, task, model, size, n, maxCostUsd, idempotencyKey } = {}, { signal } = {}) => {
+            if (typeof prompt !== 'string' || !prompt.trim()) throw new TypeError('generateImage: prompt is required');
+            return jsonCall('POST', '/v1/images/generations', { signal, ...(idempotencyKey ? { headers: { 'Idempotency-Key': String(idempotencyKey) } } : {}),
+                json: { prompt, response_format: 'b64_json', ...(task ? { task } : {}), ...(model ? { model } : {}), ...(size ? { size } : {}), ...(n ? { n } : {}), ...(maxCostUsd != null ? { max_cost_usd: maxCostUsd } : {}) } });
+        },
         fetch: (url, { signal } = {}) => jsonCall('POST', '/v1/fetch', { json: { url }, signal }),
         arena: {
             /** Start a blind comparison round using the caller's prompt and pair. */
