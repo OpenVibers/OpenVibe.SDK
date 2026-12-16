@@ -134,10 +134,11 @@ const SVG = 'anon_9f2c1e7a4b';
 
     // aggregate: Media's aggregate read with scope, id, days, real and the optional filters.
     {
-        const fetchImpl = fakeFetch(() => ({ body: { scope: 'creator', id: 'usr_x', days: 7, from: '2026-12-10', to: '2026-12-16', real: true, rows: [], totals: { views: 5 }, daily: [] } }));
+        const fetchImpl = fakeFetch(() => ({ body: { scope: 'creator', id: 'usr_x', days: 7, from: '2026-12-10', to: '2026-12-16', real: true, rows: [], totals: { views: 5 }, daily: [],
+            hours: [{ hour: '2026-12-16T14', views: 3, engaged: 1 }], people: { total: 5, new: 4, returning: 1 } } }));
         const out = await aggregate({
             scope: 'creator', id: 'usr_x', days: 7, real: true, token: 'svctoken',
-            creator: 'usr_x', limit: 20, offset_days: 7, by_day: true, by_agent: true, fetchImpl,
+            creator: 'usr_x', limit: 20, offset_days: 7, by_day: true, by_agent: true, by_hour: true, people: true, fetchImpl,
         });
         assert.strictEqual(fetchImpl.calls.length, 1);
         const u = new URL(fetchImpl.calls[0].url);
@@ -151,8 +152,17 @@ const SVG = 'anon_9f2c1e7a4b';
         assert.strictEqual(u.searchParams.get('offset_days'), '7');
         assert.strictEqual(u.searchParams.get('by_day'), '1');
         assert.strictEqual(u.searchParams.get('by_agent'), '1', 'which crawlers looked reaches Media');
+        assert.strictEqual(u.searchParams.get('by_hour'), '1', 'views by hour reaches Media');
+        assert.strictEqual(u.searchParams.get('people'), '1', 'new vs returning people reaches Media');
         assert.strictEqual(fetchImpl.calls[0].headers.Authorization, 'Bearer svctoken');
         assert.strictEqual(out.totals.views, 5);
+        assert.deepStrictEqual(out.hours, [{ hour: '2026-12-16T14', views: 3, engaged: 1 }]);
+        assert.deepStrictEqual(out.people, { total: 5, new: 4, returning: 1 });
+        const plain = fakeFetch(() => ({ body: { scope: 'item', id: null, days: 7, from: '2026-12-10', to: '2026-12-16', real: false, rows: [], totals: { views: 1 } } }));
+        await aggregate({ scope: 'item', fetchImpl: plain });
+        const plainUrl = new URL(plain.calls[0].url);
+        assert.strictEqual(plainUrl.searchParams.get('by_hour'), null, 'not asked unless asked');
+        assert.strictEqual(plainUrl.searchParams.get('people'), null, 'not asked unless asked');
         await assert.rejects(() => aggregate({ scope: 'world', fetchImpl }), /scope is item, creator or site/);
         await assert.rejects(() => aggregate({ scope: 'creator', days: 0, fetchImpl }), /days is 1–365/);
         await assert.rejects(() => aggregate({ scope: 'creator', limit: 0, fetchImpl }), /limit is 1–500/);
