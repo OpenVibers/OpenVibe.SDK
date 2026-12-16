@@ -165,10 +165,11 @@ async function counts(refs, { token, real = false, fetchImpl = globalThis.fetch,
 /**
  * Read Media's aggregate at GET /api/v1/views/aggregate: per item, creator or site over `days`, with `real: true`
  * and a token (a service, an admin, or the creator for their own scope) for the real numbers. `creator`, `service`,
- * `kind`, `item_id`, `limit`, `offset_days` and `by_day` are Media's aggregate filters.
+ * `kind`, `item_id`, `limit`, `offset_days`, `by_day` and `by_agent` are Media's aggregate filters (`by_agent`: which
+ * crawlers looked, `bots: [{ agent, views }]`, in real answers for one item or one creator only).
  */
 async function aggregate(options = {}) {
-    const { scope, id, days, real = false, token, creator, service, kind, item_id, limit, offset_days, by_day = false,
+    const { scope, id, days, real = false, token, creator, service, kind, item_id, limit, offset_days, by_day = false, by_agent = false,
         fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = options;
     const s = scope == null ? 'item' : String(scope);
     if (!['item', 'creator', 'site'].includes(s)) throw new TypeError('views.aggregate: scope is item, creator or site');
@@ -196,6 +197,7 @@ async function aggregate(options = {}) {
         q.set('offset_days', String(n));
     }
     if (by_day) q.set('by_day', '1');
+    if (by_agent) q.set('by_agent', '1');
     const base = trimSlash(baseUrl || MEDIA_URL);
     return await requestJson({ fetchImpl, url: `${base}/api/v1/views/aggregate?${q.toString()}`, token, signal });
 }
