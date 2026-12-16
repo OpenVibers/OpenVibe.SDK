@@ -598,12 +598,19 @@
     },
     "views": {
       "object": [
+        "COUNTS_BATCH",
+        "DAYS",
         "HOWS",
         "MAX_BATCH",
         "MEDIA_URL",
+        "REPORT_URL",
+        "aggregate",
+        "counts",
         "createViewsClient",
         "eventOf",
-        "refOf"
+        "refOf",
+        "report",
+        "track"
       ]
     },
     "vip": {
@@ -1951,12 +1958,23 @@
     "createVideoClient": "function"
   },
   "openvibe-sdk/views": {
+    "COUNTS_BATCH": "number",
+    "DAYS": "array",
     "HOWS": "array",
     "MAX_BATCH": "number",
     "MEDIA_URL": "string",
+    "REPORT_URL": "string",
+    "aggregate": "function",
+    "counts": "function",
     "createViewsClient": "function",
     "eventOf": "function",
-    "refOf": "function"
+    "refOf": "function",
+    "report": {
+      "object": [
+        "me"
+      ]
+    },
+    "track": "function"
   },
   "openvibe-sdk/vip": {
     "createVipCache": "function",
