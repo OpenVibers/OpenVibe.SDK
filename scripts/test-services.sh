@@ -99,6 +99,31 @@ INI
   port_open 56379 || { echo "test-services: Valkey did not start (see $D/valkey.log)" >&2; exit 1; }
 }
 
+# A pulled image can fail transiently (Docker Hub auth/rate limits on shared runners). Retry before designing the
+# runner around a one-off pull failure; each attempt removes a half-created container.
+pull_retry() {
+  local image=$1 attempt
+  docker image inspect "$image" >/dev/null 2>&1 && return 0
+  for attempt in 1 2 3; do
+    if docker pull "$image" >/dev/null 2>&1; then return 0; fi
+    [ "$attempt" -lt 3 ] && sleep $((attempt * 5))
+  done
+  echo "test-services: cannot pull $image (registry auth, rate limit, or network)" >&2
+  return 1
+}
+run_retry() {
+  local name=$1 attempt
+  shift
+  docker rm -f -v "$name" >/dev/null 2>&1 || true
+  for attempt in 1 2 3; do
+    if docker run -d --name "$name" "$@" >/dev/null; then return 0; fi
+    docker rm -f -v "$name" >/dev/null 2>&1 || true
+    [ "$attempt" -lt 3 ] && sleep $((attempt * 5))
+  done
+  echo "test-services: cannot start $name" >&2
+  return 1
+}
+
 local_down() {
   local D="$LOCAL_DIR" pgctl
   [ -d "$D" ] || return 0
@@ -132,24 +157,29 @@ up)
   # docker has written its last line (SIGPIPE), and the script then rebuilt a running container (2026-11-20).
   running=$(docker ps --format '{{.Names}}')
   if ! printf '%s\n' "$running" | grep -x ovsdk-pg >/dev/null; then
-    docker rm -f -v ovsdk-pg >/dev/null 2>&1 || true
-    docker run -d --name ovsdk-pg --network $NET -p 127.0.0.1:55432:5432 \
+    pull_retry postgres:18-alpine
+    run_retry ovsdk-pg --network $NET -p 127.0.0.1:55432:5432 \
       --shm-size=1g \
       -e POSTGRES_USER=ov -e POSTGRES_PASSWORD=$PW -e POSTGRES_DB=ovtest -e POSTGRES_HOST_AUTH_METHOD=scram-sha-256 -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
-      postgres:18-alpine -c max_connections=200 >/dev/null
+      postgres:18-alpine -c max_connections=200
   fi
   if ! printf '%s\n' "$running" | grep -x ovsdk-pgbouncer >/dev/null; then
-    docker rm -f -v ovsdk-pgbouncer >/dev/null 2>&1 || true
-    docker run -d --name ovsdk-pgbouncer --network $NET -p 127.0.0.1:56432:5432 \
+    pull_retry edoburu/pgbouncer:latest
+    run_retry ovsdk-pgbouncer --network $NET -p 127.0.0.1:56432:5432 \
       -e DATABASE_URL="postgres://ov:$PW@ovsdk-pg:5432/ovtest" -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 -e MAX_CLIENT_CONN=500 -e DEFAULT_POOL_SIZE=10 \
       -e MAX_DB_CONNECTIONS=120 -e SERVER_IDLE_TIMEOUT=5 \
-      edoburu/pgbouncer:latest >/dev/null
+      edoburu/pgbouncer:latest
   fi
   if ! docker ps --format '{{.Names}}' | grep -qx ovsdk-valkey; then
-    docker rm -f -v ovsdk-valkey >/dev/null 2>&1 || true
-    docker run -d --name ovsdk-valkey --network $NET -p 127.0.0.1:56379:6379 valkey/valkey:9-alpine >/dev/null
+    pull_retry valkey/valkey:9-alpine
+    run_retry ovsdk-valkey --network $NET -p 127.0.0.1:56379:6379 valkey/valkey:9-alpine
   fi
-  for i in $(seq 1 60); do docker exec ovsdk-pg pg_isready -U ov -d ovtest >/dev/null 2>&1 && break; sleep 0.5; done
+  ready=0
+  for i in $(seq 1 60); do
+    if docker exec ovsdk-pg pg_isready -U ov -d ovtest >/dev/null 2>&1; then ready=1; break; fi
+    sleep 0.5
+  done
+  [ "$ready" = 1 ] || { echo "test-services: PostgreSQL did not become ready" >&2; exit 1; }
   echo "export OV_TEST_PG_URL=postgres://ov:$PW@127.0.0.1:56432/ovtest"
   echo "export OV_TEST_PG_DIRECT_URL=postgres://ov:$PW@127.0.0.1:55432/ovtest"
   echo "export OV_TEST_VALKEY_URL=redis://127.0.0.1:56379/0"
