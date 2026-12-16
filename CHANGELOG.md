@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.215.0 — 2026-12-16
+
+- `views.aggregate({ by_agent: true })` asks Media which crawlers looked: a real answer for one item or one creator
+  gains `bots: [{ agent, views }]`, most first (OpenVibe.Media #636). Types: `by_agent` and `ViewAggregate.bots`.
+  OpenVibe.Report's creator pages read it through the SDK.
+
 ## 0.214.0 — 2026-12-16
 
 - **`views`** (the owner, 12-16: two view counts like YouTube, "sdk and API enabled and universal and reusable by

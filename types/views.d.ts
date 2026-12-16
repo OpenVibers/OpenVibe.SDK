@@ -103,6 +103,8 @@ export interface ViewAggregate {
     rows: ViewAggregateRow[];
     totals: ViewAggregateTotals;
     daily?: ViewAggregateDay[];
+    /** With `by_agent`: crawlers by name, most first (at most 20); real answers only. */
+    bots?: { agent: string; views: number }[];
 }
 
 export interface ViewReportMe {
@@ -158,6 +160,8 @@ export interface AggregateOptions extends ViewRequestOptions {
     limit?: number;
     offset_days?: number;
     by_day?: boolean;
+    /** Which crawlers looked: adds `bots` to a real answer for one item or one creator. */
+    by_agent?: boolean;
 }
 
 export interface ReportMeOptions extends ViewRequestOptions {

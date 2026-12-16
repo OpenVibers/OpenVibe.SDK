@@ -137,7 +137,7 @@ const SVG = 'anon_9f2c1e7a4b';
         const fetchImpl = fakeFetch(() => ({ body: { scope: 'creator', id: 'usr_x', days: 7, from: '2026-12-10', to: '2026-12-16', real: true, rows: [], totals: { views: 5 }, daily: [] } }));
         const out = await aggregate({
             scope: 'creator', id: 'usr_x', days: 7, real: true, token: 'svctoken',
-            creator: 'usr_x', limit: 20, offset_days: 7, by_day: true, fetchImpl,
+            creator: 'usr_x', limit: 20, offset_days: 7, by_day: true, by_agent: true, fetchImpl,
         });
         assert.strictEqual(fetchImpl.calls.length, 1);
         const u = new URL(fetchImpl.calls[0].url);
@@ -150,6 +150,7 @@ const SVG = 'anon_9f2c1e7a4b';
         assert.strictEqual(u.searchParams.get('limit'), '20');
         assert.strictEqual(u.searchParams.get('offset_days'), '7');
         assert.strictEqual(u.searchParams.get('by_day'), '1');
+        assert.strictEqual(u.searchParams.get('by_agent'), '1', 'which crawlers looked reaches Media');
         assert.strictEqual(fetchImpl.calls[0].headers.Authorization, 'Bearer svctoken');
         assert.strictEqual(out.totals.views, 5);
         await assert.rejects(() => aggregate({ scope: 'world', fetchImpl }), /scope is item, creator or site/);
