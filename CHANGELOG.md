@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.216.0 — 2026-12-16
+
+- `scripts/test-services.sh up` retries Docker image pulls and container starts three times (5 and 10 s backoff),
+  removes a half-created container between attempts, and exits non-zero with a plain message when PostgreSQL never
+  becomes ready (#324). On 12-16 a transient `postgres:18-alpine` pull failure ("authentication required") made CI's
+  PostgreSQL job fail on six repos, every test reporting "store pg needs OV_TEST_PG_URL".
+
 ## 0.215.0 — 2026-12-16
 
 - `views.aggregate({ by_agent: true })` asks Media which crawlers looked: a real answer for one item or one creator
