@@ -10,48 +10,187 @@ export interface ViewRef {
     creator?: string;
 }
 
+export type ViewHow = 'impression' | 'preview' | 'open' | 'watch' | 'live' | 'bot';
+
 export interface ViewEvent {
     ref: ViewRef;
-    /** preview: a silent preview in the feed; watch: a watch page; live: a live stream being watched now. */
-    how: 'preview' | 'watch' | 'live';
-    /** Cumulative seconds watched in this session for this item. A retry sends the same number. */
+    how: ViewHow;
+    /** Cumulative seconds for the session and item; a retry sends the same number. */
     seconds: number;
+    /** A real start or replay (play, live, watch). */
+    start?: boolean;
     /** The item's length when known: engaged comes at min(30, of_seconds / 3) for a watch. */
     of_seconds?: number;
     /** The anonymous session id a signed-out viewer keeps (8–128 characters); a signed-in viewer sends a token instead. */
     session?: string;
+    /** A crawler's name for how: 'bot' (a first-party service only). */
+    agent?: string;
 }
 
 export interface ViewResult {
     accepted: boolean;
     counted: boolean;
     engaged: boolean;
+    public?: boolean;
     reason?: string;
+}
+
+export interface ViewRealCounts {
+    impressions: number;
+    previews: number;
+    opens: number;
+    plays: number;
+    bot_views: number;
+    watched: number;
+    people: number;
+    engaged: number;
+    completed: number;
+    watch_seconds: number;
+    avg_watch_seconds: number | null;
+    click_through: number | null;
+    real_share: number | null;
+    bot_share: number | null;
+    completion: number | null;
+    by_site?: Array<{ site: string; views: number; watched?: number }>;
 }
 
 export interface ViewCounts {
     views: number;
-    engaged: number;
-    previews: number;
-    /** Preview views divided by all views, 0–1; null before the item has a view. */
-    preview_share: number | null;
-    /** The most live watchers seen at once (how = live); null when it was never watched live. */
     peak_concurrent: number | null;
+    real?: ViewRealCounts;
 }
+
+export interface ViewAggregateTotals {
+    views: number;
+    peak_concurrent: number | null;
+    impressions?: number;
+    previews?: number;
+    opens?: number;
+    plays?: number;
+    bot_views?: number;
+    watched?: number;
+    people?: number;
+    engaged?: number;
+    completed?: number;
+    watch_seconds?: number;
+    avg_watch_seconds?: number | null;
+    click_through?: number | null;
+    real_share?: number | null;
+    bot_share?: number | null;
+    completion?: number | null;
+}
+
+export interface ViewAggregateRow extends ViewAggregateTotals {
+    id: string;
+    service?: string;
+    kind?: string;
+    item_id?: string;
+    site?: string | null;
+    creator?: string | null;
+}
+
+export interface ViewAggregateDay extends ViewAggregateTotals {
+    day: string;
+}
+
+export interface ViewAggregate {
+    scope: 'item' | 'creator' | 'site';
+    id: string | null;
+    days: number;
+    from: string;
+    to: string;
+    real: boolean;
+    rows: ViewAggregateRow[];
+    totals: ViewAggregateTotals;
+    daily?: ViewAggregateDay[];
+}
+
+export interface ViewReportMe {
+    subject: string;
+    days: number;
+    from: string;
+    to: string;
+    totals: ViewAggregateTotals;
+    previous: { from: string; to: string; totals: ViewAggregateTotals };
+    change_pct: Record<string, number | null>;
+    funnel: Array<{
+        stage: 'impressions' | 'views' | 'watched' | 'engaged' | 'completed';
+        value: number | null;
+        rate_pct?: number | null;
+        previous?: number | null;
+        change_pct?: number | null;
+    }>;
+    by_site: Array<ViewAggregateRow & { share_pct: number | null }>;
+    by_day: ViewAggregateDay[];
+    top_items: ViewAggregateRow[];
+}
+
+export type ViewToken = string | (() => string | Promise<string>);
+
+export interface ViewRequestOptions {
+    token?: ViewToken;
+    fetchImpl?: typeof fetch;
+    baseUrl?: string;
+    signal?: AbortSignal;
+}
+
+export interface TrackOptions extends ViewRequestOptions {
+    /** The default session for events that carry none (a signed-out viewer's random page id). */
+    session?: string;
+    /** Fills in ref.service when a ref leaves it out (a server or community app's own service id). */
+    service?: string;
+}
+
+export interface CountsOptions extends ViewRequestOptions {
+    /** Ask for the real numbers too (the creator's, an admin's or a service token is needed). */
+    real?: boolean;
+}
+
+export interface AggregateOptions extends ViewRequestOptions {
+    scope: 'item' | 'creator' | 'site';
+    id?: string;
+    days?: number;
+    real?: boolean;
+    creator?: string;
+    service?: string;
+    kind?: string;
+    item_id?: string;
+    limit?: number;
+    offset_days?: number;
+    by_day?: boolean;
+}
+
+export interface ReportMeOptions extends ViewRequestOptions {
+    days?: 7 | 30 | 90;
+}
+
+/** Record view events at POST /api/v1/views; more than 20 are split into calls of 20. */
+export function track(events: ViewEvent | ViewEvent[], options?: TrackOptions): Promise<{ results: ViewResult[] }>;
+/** Read Media's counts for one ref or a list; more than 50 are split into calls of 50. */
+export function counts(refs: ViewRef | ViewRef[], options?: CountsOptions): Promise<{ counts: Record<string, ViewCounts> }>;
+/** Read Media's aggregate: per item, creator or site over days. */
+export function aggregate(options: AggregateOptions): Promise<ViewAggregate>;
+export const report: {
+    /** The signed-in creator's own numbers from OpenVibe.Report (GET /api/v1/views/me). */
+    me(options?: ReportMeOptions): Promise<ViewReportMe>;
+};
 
 export interface ViewsClient {
     /** Record one event or up to 20 at once (a signed-in viewer's token, or an anonymous session id). */
-    record(events: ViewEvent | ViewEvent[], options?: { signal?: AbortSignal }): Promise<{ results: ViewResult[]; counts?: ViewCounts }>;
+    record(events: ViewEvent | ViewEvent[], options?: { signal?: AbortSignal }): Promise<{ results: ViewResult[] }>;
     /** One item's numbers. */
     counts(ref: ViewRef, options?: { signal?: AbortSignal }): Promise<{ ref: ViewRef; counts: ViewCounts }>;
 }
 
 export function createViewsClient(client: OpenVibeClient, options?: { baseUrl?: string }): ViewsClient;
 export const MEDIA_URL: string;
+export const REPORT_URL: string;
 export const MAX_BATCH: number;
-export const HOWS: Array<'preview' | 'watch' | 'live'>;
+export const COUNTS_BATCH: number;
+export const DAYS: number[];
+export const HOWS: ViewHow[];
 
 /** Validate and normalize one ref (throws a TypeError on a bad service, kind or id). */
 export function refOf(ref: ViewRef): ViewRef;
-/** Validate and normalize one event (throws a TypeError on a bad how, seconds or session). */
+/** Validate and normalize one event (throws a TypeError on a bad how, seconds, agent or session). */
 export function eventOf(event: ViewEvent): ViewEvent;

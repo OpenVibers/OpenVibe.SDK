@@ -1,30 +1,39 @@
 'use strict';
 
 /**
- * openvibe-sdk/views — one view API for every content kind.
+ * openvibe-sdk/views — OpenVibe.Media's view store and OpenVibe.Report's views, for Node and the browser.
  *
- *   const views = createViewsClient(client);
- *   await views.record({ ref: { service: 'media', kind: 'vod', id: '42' }, how: 'preview', seconds: 2, session });
- *   await views.record([ … up to 20 events … ]);
- *   const counts = await views.counts({ service: 'media', kind: 'vod', id: '42' });
- *   // → { ref, counts: { views, engaged, previews, preview_share, peak_concurrent } }
+ * Two counts (12-16, the owner: "two viewer counts kinda like YouTube … Only show real view counts to the creators
+ * and admins"): `views` is the public number (an impression, preview, open, play or replay, or a bot); `real` (people,
+ * watched, engaged, completed, watch time, by site) is the creator's, an admin's or a first-party service's.
  *
- * OpenVibe.Media owns the numbers for every kind (a Media VOD or clip, a Live recording or stream, a Feed item):
- * POST /api/v1/views is public and CORS *, dedupes one view per person or anonymous session per item per 30 minutes,
- * counts a preview from 1 second and engagement at 30 seconds or a third of the length (60 seconds of a live stream),
- * and never stores an IP address or a user agent. `seconds` is cumulative for the session and item: a retry sends the
- * same number, playback sends a larger one, and neither counts the item twice.
+ * The module exports track, counts, aggregate and report:
+ *   await track(events, { token, session });                   POST /api/v1/views (splits 20 at a time)
+ *   await counts(refs, { token, real: true });                 GET  /api/v1/views/counts?refs=… (splits 50 at a time)
+ *   await aggregate({ scope: 'creator', id, days: 7, real: true, token });   GET /api/v1/views/aggregate
+ *   await report.me({ token, days: 30 });                      GET  /api/v1/views/me on OpenVibe.Report
  *
- * A signed-in viewer sends their Network token on the client and no session; a signed-out viewer keeps an opaque
- * `session` id of their own. The write is not retried for you: a retry is safe (same session, same item), but this
- * client leaves the decision to the caller, like the other beacon-shaped writes.
+ * A server or a community app reporting views of its own items puts its app id in `ref.service` (for example
+ * `community`; `service` in the options fills it in when a ref leaves it out). A signed-in viewer sends their Network
+ * token as `token`; a signed-out viewer's page keeps a random `session` id (8–128 characters of letters, digits,
+ * `. _ ~ -`) and sends it with its events. `fetchImpl` (default globalThis.fetch) lets a server or a test pass its own
+ * fetch. Browser-safe: no Node modules.
+ *
+ * The older createViewsClient(client) (an openvibe-sdk/core client) stays for existing callers: record() posts up to
+ * 20 events and counts(ref) reads one item's counts.
  */
+const { OpenVibeError } = require('./core/errors');
+
 const MEDIA_URL = 'https://openvibe.media';
+const REPORT_URL = 'https://openvibe.report';
 const MAX_BATCH = 20;
-const HOWS = ['preview', 'watch', 'live'];
+const COUNTS_BATCH = 50;
+const DAYS = [7, 30, 90];
+const HOWS = ['impression', 'preview', 'open', 'watch', 'live', 'bot'];
 const SERVICE_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const KIND_RE = /^[a-z][a-z0-9_]{1,39}$/;
 const SESSION_RE = /^[A-Za-z0-9._~-]{8,128}$/;
+const AGENT_RE = /^[A-Za-z0-9 ._-]{1,40}$/;
 
 function refOf(ref) {
     if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw new TypeError('views: ref must be { service, kind, id }');
@@ -47,30 +56,171 @@ function refOf(ref) {
 }
 
 function eventOf(event) {
-    if (!event || typeof event !== 'object' || Array.isArray(event)) throw new TypeError('views.record: each event is an object');
+    if (!event || typeof event !== 'object' || Array.isArray(event)) throw new TypeError('views.track: each event is an object');
     const how = String(event.how || '');
-    if (!HOWS.includes(how)) throw new TypeError(`views.record: how is ${HOWS.join(', ')}`);
+    if (!HOWS.includes(how)) throw new TypeError(`views.track: how is ${HOWS.join(', ')}`);
     const seconds = Number(event.seconds);
-    if (!Number.isFinite(seconds) || seconds < 0 || seconds > 86400) throw new TypeError('views.record: seconds is 0–86400');
+    if (!Number.isFinite(seconds) || seconds < 0 || seconds > 86400) throw new TypeError('views.track: seconds is 0–86400');
     const out = { ref: refOf(event.ref), how, seconds };
+    if (event.start === true) out.start = true;
     if (event.of_seconds != null) {
         const of = Number(event.of_seconds);
-        if (!Number.isFinite(of) || of <= 0 || of > 86400) throw new TypeError('views.record: of_seconds is 1–86400');
+        if (!Number.isFinite(of) || of <= 0 || of > 86400) throw new TypeError('views.track: of_seconds is 1–86400');
         out.of_seconds = of;
     }
+    if (event.agent != null) {
+        const agent = String(event.agent);
+        if (!AGENT_RE.test(agent)) throw new TypeError('views.track: agent is 1–40 letters, digits, space, . _ or -');
+        out.agent = agent;
+    }
     if (event.session != null) {
-        if (!SESSION_RE.test(String(event.session))) throw new TypeError('views.record: session is 8–128 letters, digits, . _ ~ or -');
+        if (!SESSION_RE.test(String(event.session))) throw new TypeError('views.track: session is 8–128 letters, digits, . _ ~ or -');
         out.session = String(event.session);
     }
     return out;
 }
 
+const trimSlash = (s) => String(s || '').replace(/\/+$/, '');
+
+async function bearer(token) {
+    const t = typeof token === 'function' ? await token() : token;
+    return t ? String(t) : null;
+}
+
+async function requestJson({ fetchImpl = globalThis.fetch, url, method = 'GET', token, body, signal }) {
+    if (typeof fetchImpl !== 'function') throw new TypeError('views: no fetch available; pass fetchImpl');
+    const headers = { Accept: 'application/json' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const t = await bearer(token);
+    if (t) headers.Authorization = `Bearer ${t}`;
+    let res;
+    try {
+        res = await fetchImpl(url, {
+            method, headers,
+            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+            ...(signal ? { signal } : {}),
+        });
+    } catch (err) {
+        if (err && (err.name === 'AbortError' || err.code === 20)) {
+            throw new OpenVibeError({ code: 'sdk.aborted', message: `${method} ${url}: aborted`, cause: err });
+        }
+        throw new OpenVibeError({ code: 'sdk.network_error', message: `${method} ${url.split('?')[0]}: ${err && err.message ? err.message : 'network error'}`, cause: err });
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw OpenVibeError.fromResponse({ status: res.status, body: data, method, url });
+    if (data == null || typeof data !== 'object') {
+        throw new OpenVibeError({ code: 'sdk.bad_response', status: res.status, message: `${method} ${url.split('?')[0]}: bad response` });
+    }
+    return data;
+}
+
+/**
+ * Record view events at POST /api/v1/views. Up to 20 events a call; more are split in order into calls of 20 and the
+ * answers' `results` are joined. `session` is the default session for events that carry none; `service` fills in
+ * `ref.service` when a ref leaves it out. `token` is the signed-in person's (or a service's) Network token.
+ */
+async function track(events, { token, session, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, service, signal } = {}) {
+    const list = Array.isArray(events) ? events : [events];
+    if (!list.length) throw new TypeError('views.track: send at least one event');
+    if (session != null && !SESSION_RE.test(String(session))) throw new TypeError('views.track: session is 8–128 letters, digits, . _ ~ or -');
+    const normalized = list.map((raw) => {
+        const input = service && raw && typeof raw === 'object' && raw.ref && !raw.ref.service
+            ? { ...raw, ref: { ...raw.ref, service } } : raw;
+        const ev = eventOf(input);
+        if (!ev.session && session != null) ev.session = String(session);
+        return ev;
+    });
+    const base = trimSlash(baseUrl || MEDIA_URL);
+    const results = [];
+    for (let i = 0; i < normalized.length; i += MAX_BATCH) {
+        const answer = await requestJson({
+            fetchImpl, url: `${base}/api/v1/views`, method: 'POST', token, signal,
+            body: { events: normalized.slice(i, i + MAX_BATCH) },
+        });
+        if (Array.isArray(answer.results)) results.push(...answer.results);
+    }
+    return { results };
+}
+
+/**
+ * Read counts at GET /api/v1/views/counts?refs=<JSON>. One ref or an array; more than 50 are split into calls of 50
+ * and their `counts` joined. With `real: true` and a token (the creator's, an admin's or a service token) each count
+ * carries `real` as well as the public `views`.
+ */
+async function counts(refs, { token, real = false, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = {}) {
+    const list = (Array.isArray(refs) ? refs : [refs]).map(refOf);
+    if (!list.length) return { counts: {} };
+    const base = trimSlash(baseUrl || MEDIA_URL);
+    const out = {};
+    for (let i = 0; i < list.length; i += COUNTS_BATCH) {
+        const q = new URLSearchParams();
+        q.set('refs', JSON.stringify(list.slice(i, i + COUNTS_BATCH)));
+        if (real) q.set('real', '1');
+        const answer = await requestJson({ fetchImpl, url: `${base}/api/v1/views/counts?${q.toString()}`, token, signal });
+        if (answer.counts && typeof answer.counts === 'object') Object.assign(out, answer.counts);
+    }
+    return { counts: out };
+}
+
+/**
+ * Read Media's aggregate at GET /api/v1/views/aggregate: per item, creator or site over `days`, with `real: true`
+ * and a token (a service, an admin, or the creator for their own scope) for the real numbers. `creator`, `service`,
+ * `kind`, `item_id`, `limit`, `offset_days` and `by_day` are Media's aggregate filters.
+ */
+async function aggregate(options = {}) {
+    const { scope, id, days, real = false, token, creator, service, kind, item_id, limit, offset_days, by_day = false,
+        fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = options;
+    const s = scope == null ? 'item' : String(scope);
+    if (!['item', 'creator', 'site'].includes(s)) throw new TypeError('views.aggregate: scope is item, creator or site');
+    const q = new URLSearchParams();
+    q.set('scope', s);
+    if (id != null && id !== '') q.set('id', String(id));
+    if (days != null) {
+        const d = Number(days);
+        if (!Number.isInteger(d) || d < 1 || d > 365) throw new TypeError('views.aggregate: days is 1–365');
+        q.set('days', String(d));
+    }
+    if (real) q.set('real', '1');
+    if (creator != null && creator !== '') q.set('creator', String(creator));
+    if (service != null && service !== '') q.set('service', String(service));
+    if (kind != null && kind !== '') q.set('kind', String(kind));
+    if (item_id != null && item_id !== '') q.set('item_id', String(item_id));
+    if (limit != null) {
+        const n = Number(limit);
+        if (!Number.isInteger(n) || n < 1 || n > 500) throw new TypeError('views.aggregate: limit is 1–500');
+        q.set('limit', String(n));
+    }
+    if (offset_days != null) {
+        const n = Number(offset_days);
+        if (!Number.isInteger(n) || n < 0) throw new TypeError('views.aggregate: offset_days is 0 or more');
+        q.set('offset_days', String(n));
+    }
+    if (by_day) q.set('by_day', '1');
+    const base = trimSlash(baseUrl || MEDIA_URL);
+    return await requestJson({ fetchImpl, url: `${base}/api/v1/views/aggregate?${q.toString()}`, token, signal });
+}
+
+/** OpenVibe.Report's views routes: `report.me({ token, days })` reads the signed-in creator's own numbers. */
+const report = {
+    async me({ token, days, fetchImpl = globalThis.fetch, baseUrl = REPORT_URL, signal } = {}) {
+        const q = new URLSearchParams();
+        if (days != null) {
+            const d = Number(days);
+            if (!DAYS.includes(d)) throw new TypeError(`views.report.me: days is one of ${DAYS.join(', ')}`);
+            q.set('days', String(d));
+        }
+        const base = trimSlash(baseUrl || REPORT_URL);
+        const suffix = q.toString() ? `?${q.toString()}` : '';
+        return await requestJson({ fetchImpl, url: `${base}/api/v1/views/me${suffix}`, token, signal });
+    },
+};
+
 function createViewsClient(client, { baseUrl = MEDIA_URL } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createViewsClient: pass an openvibe-sdk/core client');
-    const base = String(baseUrl || MEDIA_URL).replace(/\/+$/, '');
+    const base = trimSlash(baseUrl || MEDIA_URL);
     return {
         /**
-         * Record one event or up to 20 at once. → { results: [{ accepted, counted, engaged, reason? }], counts? }
+         * Record one event or up to 20 at once. → { results: [{ accepted, counted, engaged, public, reason? }] }
          * `session` is required by the service for a signed-out viewer; a signed-in viewer sends their token instead.
          */
         record(events, { signal } = {}) {
@@ -82,7 +232,7 @@ function createViewsClient(client, { baseUrl = MEDIA_URL } = {}) {
                 json: { events: list.map(eventOf) }, signal, service: 'media',
             });
         },
-        /** One item's numbers: views, engaged viewers, preview views, the feed-preview share and live peak concurrent. */
+        /** One item's counts: the public views and live peak (and the real numbers with a real token, Media's rules). */
         counts(ref, { signal } = {}) {
             const r = refOf(ref);
             return client.json({
@@ -93,4 +243,7 @@ function createViewsClient(client, { baseUrl = MEDIA_URL } = {}) {
     };
 }
 
-module.exports = { createViewsClient, refOf, eventOf, MEDIA_URL, MAX_BATCH, HOWS };
+module.exports = {
+    createViewsClient, track, counts, aggregate, report,
+    refOf, eventOf, MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH, DAYS, HOWS,
+};

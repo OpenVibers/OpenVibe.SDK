@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.214.0 — 2026-12-16
+
+- **`views`** (the owner, 12-16: two view counts like YouTube, "sdk and API enabled and universal and reusable by
+  community"). It is the client for OpenVibe.Media's view store, for Node and the browser.
+  - `track(events, { token, session })` posts views, up to 20 a call and split when more. Servers and community apps
+    record views of their own items under their app id.
+  - `counts(refs, { token, real })` reads the public views, and the real numbers for the creator, an admin or a service.
+  - `aggregate({ scope, id, days, real, token })` reads the aggregates.
+  - `report.me({ token, days })` reads the creator's own numbers from OpenVibe.Report.
+  - Types and `docs/views.md`. From OpenVibe.SDK #320.
+
 ## 0.213.0 — 2026-12-13
 
 - `ai.credits` (AI's plan credits): `list()` answers each monthly API credit an account gets with a plan (Claude Max,

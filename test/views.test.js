@@ -1,31 +1,195 @@
 'use strict';
+// openvibe-sdk/views (12-16): the two-count view client for Node and the browser — track (splits 20 a call), counts
+// (refs, real; splits 50 a call), aggregate and report.me — with a fake fetch; the older createViewsClient still works.
 const assert = require('assert');
-const { createViewsClient, eventOf, refOf } = require('../src/views');
+const {
+    createViewsClient, track, counts, aggregate, report, eventOf, refOf,
+    MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH, DAYS, HOWS,
+} = require('../src/views');
+
+function fakeFetch(responder) {
+    const calls = [];
+    const fn = async (url, init = {}) => {
+        const call = {
+            url: String(url),
+            method: init.method || 'GET',
+            headers: init.headers || {},
+            body: init.body ? JSON.parse(init.body) : null,
+            signal: init.signal,
+        };
+        calls.push(call);
+        const out = responder ? await responder(call) : { status: 200, body: {} };
+        if (out && out.throw) throw out.throw;
+        const status = out && out.status != null ? out.status : 200;
+        return { ok: status >= 200 && status < 300, status, json: async () => (out && 'body' in out ? out.body : {}) };
+    };
+    fn.calls = calls;
+    return fn;
+}
+
+const SVG = 'anon_9f2c1e7a4b';
 
 (async () => {
-    const calls = [];
-    const client = { json: async (input) => { calls.push(input); return { results: [{ accepted: true, counted: true, engaged: false }] }; } };
-    const views = createViewsClient(client, { baseUrl: 'https://media.test/' });
+    assert.strictEqual(MEDIA_URL, 'https://openvibe.media');
+    assert.strictEqual(REPORT_URL, 'https://openvibe.report');
+    assert.strictEqual(MAX_BATCH, 20);
+    assert.strictEqual(COUNTS_BATCH, 50);
+    assert.deepStrictEqual(DAYS, [7, 30, 90]);
+    assert.ok(HOWS.includes('impression') && HOWS.includes('open') && HOWS.includes('watch'));
 
-    await views.record({ ref: { service: 'media', kind: 'vod', id: 42 }, how: 'preview', seconds: 2, session: 'anon_9f2c1e7a4b' });
-    assert.deepStrictEqual(calls[0], {
-        baseUrl: 'https://media.test', path: '/api/v1/views', method: 'POST', service: 'media', signal: undefined,
-        json: { events: [{ ref: { service: 'media', kind: 'vod', id: '42' }, how: 'preview', seconds: 2, session: 'anon_9f2c1e7a4b' }] },
-    });
+    // The older createViewsClient(client) stays for existing callers.
+    {
+        const calls = [];
+        const client = { json: async (input) => { calls.push(input); return { results: [{ accepted: true, counted: true, engaged: false }] }; } };
+        const views = createViewsClient(client, { baseUrl: 'https://media.test/' });
+        await views.record({ ref: { service: 'media', kind: 'vod', id: 42 }, how: 'preview', seconds: 2, session: SVG });
+        assert.deepStrictEqual(calls[0], {
+            baseUrl: 'https://media.test', path: '/api/v1/views', method: 'POST', service: 'media', signal: undefined,
+            json: { events: [{ ref: { service: 'media', kind: 'vod', id: '42' }, how: 'preview', seconds: 2, session: SVG }] },
+        });
+        await views.record([
+            { ref: { service: 'live', kind: 'stream', id: '7', site: 'network', creator: 'maticus' }, how: 'live', seconds: 61 },
+            { ref: { service: 'media', kind: 'clip', id: '3' }, how: 'watch', seconds: 30, of_seconds: 90 },
+        ]);
+        assert.strictEqual(calls[1].json.events.length, 2);
+        assert.strictEqual(calls[1].json.events[0].ref.site, 'network');
+        await views.counts({ service: 'media', kind: 'vod', id: 42 });
+        assert.deepStrictEqual(calls[2].query, { service: 'media', kind: 'vod', id: '42' });
+        assert.throws(() => views.record(Array.from({ length: 21 }, () => ({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'preview', seconds: 2 }))), /at most 20/);
+    }
 
-    await views.record([
-        { ref: { service: 'live', kind: 'stream', id: '7', site: 'network', creator: 'maticus' }, how: 'live', seconds: 61 },
-        { ref: { service: 'media', kind: 'clip', id: '3' }, how: 'watch', seconds: 30, of_seconds: 90 },
-    ]);
-    assert.strictEqual(calls[1].json.events.length, 2);
-    assert.strictEqual(calls[1].json.events[0].ref.site, 'network');
-
-    await views.counts({ service: 'media', kind: 'vod', id: 42 });
-    assert.deepStrictEqual(calls[2].query, { service: 'media', kind: 'vod', id: '42' });
-
-    assert.throws(() => views.record(Array.from({ length: 21 }, () => ({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'preview', seconds: 2 }))), /at most 20/);
+    // eventOf and refOf validate the new fields.
+    assert.deepStrictEqual(
+        eventOf({ ref: { service: 'live', kind: 'stream', id: 7 }, how: 'watch', seconds: 4, start: true, of_seconds: 42 }),
+        { ref: { service: 'live', kind: 'stream', id: '7' }, how: 'watch', seconds: 4, start: true, of_seconds: 42 },
+    );
+    assert.deepStrictEqual(
+        eventOf({ ref: { service: 'network', kind: 'feed', id: 'p1' }, how: 'bot', seconds: 0, agent: 'GPTBot' }),
+        { ref: { service: 'network', kind: 'feed', id: 'p1' }, how: 'bot', seconds: 0, agent: 'GPTBot' },
+    );
     assert.throws(() => eventOf({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'scroll', seconds: 2 }), /how is/);
     assert.throws(() => refOf({ service: 'Media', kind: 'clip', id: '1' }), /service is a service id/);
     assert.throws(() => eventOf({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'watch', seconds: 1, session: 'short' }), /session is/);
-    console.log('views: record batches and counts a ref with the documented shapes');
+    assert.throws(() => eventOf({ ref: { service: 'network', kind: 'feed', id: '1' }, how: 'bot', seconds: 0, agent: 'a/b' }), /agent is/);
+
+    // track: 45 events become 3 POSTs of 20, 20 and 5; the token, default session and service go on each.
+    {
+        const fetchImpl = fakeFetch((call) => ({
+            body: { results: call.body.events.map((e, i) => ({ accepted: true, counted: false, engaged: false, public: true, n: e.ref.id })) },
+        }));
+        const events = Array.from({ length: 45 }, (_, i) => ({ ref: { kind: 'post', id: String(i) }, how: 'impression', seconds: 1 }));
+        const out = await track(events, { token: 'testtoken', session: SVG, service: 'community', fetchImpl });
+        assert.strictEqual(fetchImpl.calls.length, 3);
+        assert.deepStrictEqual(fetchImpl.calls.map((c) => c.body.events.length), [20, 20, 5]);
+        for (const call of fetchImpl.calls) {
+            assert.strictEqual(call.url, 'https://openvibe.media/api/v1/views');
+            assert.strictEqual(call.method, 'POST');
+            assert.strictEqual(call.headers.Authorization, 'Bearer testtoken');
+            assert.strictEqual(call.headers['Content-Type'], 'application/json');
+            for (const e of call.body.events) {
+                assert.strictEqual(e.session, SVG);
+                assert.strictEqual(e.ref.service, 'community');
+            }
+        }
+        assert.strictEqual(out.results.length, 45);
+        assert.strictEqual(out.results[44].n, '44');
+
+        const fetch2 = fakeFetch(() => ({ body: { results: [{ accepted: true, counted: false, engaged: false }] } }));
+        await track({ ref: { service: 'community', kind: 'post', id: '1' }, how: 'open', seconds: 0 }, { fetchImpl: fetch2 });
+        assert.strictEqual(fetch2.calls[0].headers.Authorization, undefined);
+        assert.strictEqual(fetch2.calls[0].body.events[0].session, undefined);
+        await assert.rejects(() => track([], { fetchImpl }), /at least one event/);
+    }
+
+    // counts: refs array, real=1 with the token, more than 50 split into calls of 50, merged by key.
+    {
+        const fetchImpl = fakeFetch((call) => {
+            const refs = JSON.parse(new URL(call.url).searchParams.get('refs'));
+            return { body: { counts: Object.fromEntries(refs.map((r) => [`${r.service}:${r.kind}:${r.id}`, { views: Number(r.id), peak_concurrent: null }])) } };
+        });
+        const refs = Array.from({ length: 51 }, (_, i) => ({ service: 'media', kind: 'vod', id: String(i) }));
+        const out = await counts(refs, { token: 'svctoken', real: true, fetchImpl });
+        assert.strictEqual(fetchImpl.calls.length, 2);
+        const q0 = new URL(fetchImpl.calls[0].url);
+        assert.strictEqual(q0.origin + q0.pathname, 'https://openvibe.media/api/v1/views/counts');
+        assert.strictEqual(JSON.parse(q0.searchParams.get('refs')).length, 50);
+        assert.strictEqual(q0.searchParams.get('real'), '1');
+        assert.strictEqual(fetchImpl.calls[0].headers.Authorization, 'Bearer svctoken');
+        assert.strictEqual(JSON.parse(new URL(fetchImpl.calls[1].url).searchParams.get('refs')).length, 1);
+        assert.strictEqual(Object.keys(out.counts).length, 51);
+        assert.deepStrictEqual(out.counts['media:vod:0'], { views: 0, peak_concurrent: null });
+
+        const fetch3 = fakeFetch((call) => {
+            const refs = JSON.parse(new URL(call.url).searchParams.get('refs'));
+            return { body: { counts: { [`${refs[0].service}:${refs[0].kind}:${refs[0].id}`]: { views: 3, peak_concurrent: null } } } };
+        });
+        const one = await counts({ service: 'media', kind: 'clip', id: '9' }, { fetchImpl: fetch3 });
+        assert.strictEqual(new URL(fetch3.calls[0].url).searchParams.get('real'), null);
+        assert.strictEqual(fetch3.calls[0].headers.Authorization, undefined);
+        assert.deepStrictEqual(one.counts, { 'media:clip:9': { views: 3, peak_concurrent: null } });
+        const empty = await counts([], { fetchImpl: fetch3 });
+        assert.deepStrictEqual(empty, { counts: {} });
+        assert.strictEqual(fetch3.calls.length, 1);
+    }
+
+    // aggregate: Media's aggregate read with scope, id, days, real and the optional filters.
+    {
+        const fetchImpl = fakeFetch(() => ({ body: { scope: 'creator', id: 'usr_x', days: 7, from: '2026-12-10', to: '2026-12-16', real: true, rows: [], totals: { views: 5 }, daily: [] } }));
+        const out = await aggregate({
+            scope: 'creator', id: 'usr_x', days: 7, real: true, token: 'svctoken',
+            creator: 'usr_x', limit: 20, offset_days: 7, by_day: true, fetchImpl,
+        });
+        assert.strictEqual(fetchImpl.calls.length, 1);
+        const u = new URL(fetchImpl.calls[0].url);
+        assert.strictEqual(u.origin + u.pathname, 'https://openvibe.media/api/v1/views/aggregate');
+        assert.strictEqual(u.searchParams.get('scope'), 'creator');
+        assert.strictEqual(u.searchParams.get('id'), 'usr_x');
+        assert.strictEqual(u.searchParams.get('days'), '7');
+        assert.strictEqual(u.searchParams.get('real'), '1');
+        assert.strictEqual(u.searchParams.get('creator'), 'usr_x');
+        assert.strictEqual(u.searchParams.get('limit'), '20');
+        assert.strictEqual(u.searchParams.get('offset_days'), '7');
+        assert.strictEqual(u.searchParams.get('by_day'), '1');
+        assert.strictEqual(fetchImpl.calls[0].headers.Authorization, 'Bearer svctoken');
+        assert.strictEqual(out.totals.views, 5);
+        await assert.rejects(() => aggregate({ scope: 'world', fetchImpl }), /scope is item, creator or site/);
+        await assert.rejects(() => aggregate({ scope: 'creator', days: 0, fetchImpl }), /days is 1–365/);
+        await assert.rejects(() => aggregate({ scope: 'creator', limit: 0, fetchImpl }), /limit is 1–500/);
+    }
+
+    // report.me: Report's /api/v1/views/me with the person's token and 7, 30 or 90 days.
+    {
+        const fetchImpl = fakeFetch(() => ({ body: { subject: 'usr_x', days: 30, from: '2026-11-17', to: '2026-12-16', totals: { views: 10 }, previous: { from: '2026-10-18', to: '2026-11-16', totals: { views: 8 } }, change_pct: { views: 25 }, funnel: [], by_site: [], by_day: [], top_items: [] } }));
+        const out = await report.me({ token: 'testtoken', days: 30, fetchImpl });
+        assert.strictEqual(fetchImpl.calls[0].url, 'https://openvibe.report/api/v1/views/me?days=30');
+        assert.strictEqual(fetchImpl.calls[0].headers.Authorization, 'Bearer testtoken');
+        assert.strictEqual(out.change_pct.views, 25);
+        await report.me({ token: 'testtoken', fetchImpl });
+        assert.strictEqual(fetchImpl.calls[1].url, 'https://openvibe.report/api/v1/views/me');
+        await assert.rejects(() => report.me({ token: 'testtoken', days: 14, fetchImpl }), /days is one of 7, 30, 90/);
+        const custom = fakeFetch(() => ({ body: { subject: 'usr_x' } }));
+        await report.me({ token: () => 'fntoken', baseUrl: 'https://report.test/', fetchImpl: custom });
+        assert.strictEqual(custom.calls[0].url, 'https://report.test/api/v1/views/me');
+        assert.strictEqual(custom.calls[0].headers.Authorization, 'Bearer fntoken');
+    }
+
+    // Errors are OpenVibeError: a problem+json carries status, code and detail; a network failure is sdk.network_error.
+    {
+        const down = fakeFetch(() => ({ status: 400, body: { status: 400, code: 'views.refs', detail: 'refs is an array of at most 50 refs' } }));
+        await assert.rejects(() => counts({ service: 'media', kind: 'clip', id: '1' }, { fetchImpl: down }), (err) => {
+            assert.strictEqual(err.name, 'OpenVibeError');
+            assert.strictEqual(err.status, 400);
+            assert.strictEqual(err.code, 'views.refs');
+            assert.match(err.detail, /at most 50/);
+            return true;
+        });
+        const broken = fakeFetch(() => ({ throw: new Error('connect ECONNREFUSED') }));
+        await assert.rejects(() => track({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'preview', seconds: 1 }, { fetchImpl: broken }), (err) => {
+            assert.strictEqual(err.name, 'OpenVibeError');
+            assert.strictEqual(err.code, 'sdk.network_error');
+            return true;
+        });
+    }
+
+    console.log('views: track splits 20, counts reads refs with real, aggregate reads Media and report.me reads Report');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
