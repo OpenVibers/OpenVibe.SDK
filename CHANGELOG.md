@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.217.0 — 2026-12-16
+
+- `views.aggregate({ by_hour, people })` forwards Media's two new aggregate filters (Media #641): `by_hour` answers
+  `hours: [{ hour, views, engaged }]` for the last 48 UTC hours, zero hours included; `people` answers
+  `people: { total, new, returning }` for the window, or `{ total, hidden: true }` below 5 people. "returning" means
+  first seen earlier within the 30 days Media remembers a viewer. Real answers only, one item or one creator (#326).
+
 ## 0.216.0 — 2026-12-16
 
 - `scripts/test-services.sh up` retries Docker image pulls and container starts three times (5 and 10 s backoff),
