@@ -37,8 +37,13 @@ export type ResolveInput = ({ subjectId: string; userId?: undefined } | { userId
 export type ResolveResult =
     | { resolved: true; notification: Record<string, unknown> }
     | { resolved: false; reason: 'not_found' | 'unknown_subject' };
-/** Mute one key or type for the token's person (call on a client carrying their access token). */
-export interface MuteInput { key?: string; type?: string }
+/** Mute one key (within its service) or type for the person. `userToken` is that person's own
+ * access token (required when the client carries a service token; a principal-shaped token is
+ * refused client-side). */
+export interface MuteInput { key?: string; type?: string; service?: string; userToken?: string }
+
+/** Arguments of mcpCall('notifications_mute', args): typed dispatch, token enforced. */
+export interface MuteToolArgs { operation: 'mute' | 'unmute'; key?: string; type?: string; service?: string; user_token: string }
 
 /** An MCP tool descriptor (openvibe-sdk/mcp list results carry these). */
 export interface McpTool {
@@ -56,5 +61,7 @@ export interface NotificationsClient {
     mute(input: MuteInput): Promise<Record<string, unknown>>;
     unmute(input: MuteInput): Promise<Record<string, unknown>>;
     mcpTools: McpTool[];
+    /** Callable MCP dispatch: notifications_upsert / notifications_resolve / notifications_mute by name. */
+    mcpCall(name: string, args?: Record<string, unknown>): Promise<unknown>;
 }
 export declare function createNotificationsClient(client: OpenVibeClient, opts?: { baseUrl?: string }): NotificationsClient;

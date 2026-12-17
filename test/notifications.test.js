@@ -78,6 +78,28 @@ run([
         await assert.rejects(asPerson.mute({}), TypeError);
         assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['notifications_upsert', 'notifications_resolve', 'notifications_mute']);
         assert.equal(notifications.mcpTools, MCP_TOOLS);
+
+        // Callable MCP dispatch (M28 review): listed through the SDK's own MCP shapes, then called
+        // for real against the stubbed Network — typed mute/unmute, user token enforced client-side.
+        const mcp = require('../src/mcp');
+        const listed = mcp.listResult('tools', notifications.mcpTools);
+        assert.deepEqual(listed.tools.map((tool) => tool.name), ['notifications_upsert', 'notifications_resolve', 'notifications_mute']);
+        const muteTool = listed.tools.find((tool) => tool.name === 'notifications_mute');
+        assert.deepEqual(muteTool.inputSchema.required, ['operation', 'user_token']);
+        assert.deepEqual(muteTool.inputSchema.properties.operation.enum, ['mute', 'unmute']);
+        const viaMcp = await notifications.mcpCall('notifications_mute', { operation: 'mute', key: 'fresh:key', service: 'live', user_token: 'usr-token' });
+        assert.deepEqual(viaMcp, { ok: true, mute: { key: 'fresh:key', service: 'live' } });
+        await notifications.mcpCall('notifications_unmute' in {} ? 'x' : 'notifications_mute', { operation: 'unmute', type: 'STREAM_NO_SOUND', user_token: 'usr-token' });
+        assert.ok(srv.requests.some((r) => r.url === '/api/notifications/unmute'));
+        await notifications.mcpCall('notifications_resolve', { subject_id: ANA, key: 'fresh:key' });
+        await assert.rejects(notifications.mcpCall('notifications_mute', { operation: 'mute', key: 'fresh:key' }), (err) => err.code === 'notifications.user_token_required', 'no user token, no mute');
+        await assert.rejects(notifications.mcpCall('notifications_mute', { operation: 'maybe', key: 'fresh:key', user_token: 'usr-token' }), (err) => err.code === 'notifications.tool_args');
+        const svcJwt = ['h', Buffer.from(JSON.stringify({ sub: 'svc:live', actor_type: 'service' })).toString('base64url'), 's'].join('.');
+        const beforeSvc = srv.requests.length;
+        await assert.rejects(notifications.mcpCall('notifications_mute', { operation: 'mute', key: 'fresh:key', user_token: svcJwt }), (err) => err.code === 'notifications.user_token_required', 'a service-shaped token is refused before any call');
+        assert.equal(srv.requests.length, beforeSvc, 'the refused mute never reached Network');
+        await assert.rejects(asPerson.mute({ key: 'fresh:key', userToken: svcJwt }), (err) => err.code === 'notifications.user_token_required');
+        await assert.rejects(notifications.mcpCall('notifications_nope', {}), (err) => err.code === 'notifications.tool_unknown');
         await srv.close();
     }],
 
