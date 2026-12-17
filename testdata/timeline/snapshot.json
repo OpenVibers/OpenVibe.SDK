@@ -1,0 +1,45 @@
+{
+  "stream": 3222,
+  "started_at": "2026-12-17T09:00:00Z",
+  "snapshot_at": "2026-12-17T09:20:00Z",
+  "revision": 3,
+  "live_edge_at": "2026-12-17T09:20:00Z",
+  "ranges": [
+    {
+      "from": "2026-12-17T09:00:00Z",
+      "to": "2026-12-17T09:10:00Z",
+      "sources": [
+        "archive"
+      ]
+    },
+    {
+      "from": "2026-12-17T09:11:00Z",
+      "to": "2026-12-17T09:20:00Z",
+      "sources": [
+        "ram",
+        "disk"
+      ]
+    }
+  ],
+  "gaps": [
+    {
+      "from": "2026-12-17T09:10:00Z",
+      "to": "2026-12-17T09:11:00Z",
+      "reason": "restart"
+    }
+  ],
+  "markers": [
+    {
+      "id": "marker-1",
+      "at": "2026-12-17T09:10:00Z",
+      "kind": "restart"
+    }
+  ],
+  "hls": {
+    "url": "https://openvibe.media/v1/timelines/3222/hls.m3u8"
+  },
+  "thumbnails": {
+    "vtt_url": "https://openvibe.media/v1/timelines/3222/thumbnails.vtt",
+    "interval_seconds": 10
+  }
+}

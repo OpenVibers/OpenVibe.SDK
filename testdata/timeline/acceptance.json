@@ -1,0 +1,16 @@
+{
+  "stream": 3222,
+  "from": "2026-12-17T09:12:00Z",
+  "to": "2026-12-17T09:12:20Z",
+  "actual": null,
+  "clip": {
+    "id": 22,
+    "app_id": "live",
+    "title": "Clip",
+    "status": "processing",
+    "visibility": "private",
+    "is_public": false,
+    "playback_url": "",
+    "created_at": "2026-12-17 09:21:00"
+  }
+}

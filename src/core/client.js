@@ -16,6 +16,7 @@ const { OpenVibeError } = require('./errors');
 const { startSpan, contextFromHeaders } = require('./trace');
 const { newIdempotencyKey, randomHex } = require('./ids');
 const { satisfies } = require('./semver');
+const { createTimelineClient } = require('../timeline');
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
 /** Contract releases this SDK version was built and tested against. */
@@ -155,9 +156,9 @@ function build(cfg, shared, ctx) {
         return u;
     }
 
-    async function tokenFor(service, audience) {
+    async function tokenFor(context) {
         if (cfg.token != null) return cfg.token;
-        if (cfg.getToken) return (await cfg.getToken({ service, audience })) || null;
+        if (cfg.getToken) return (await cfg.getToken({ ...context })) || null;
         return null;
     }
 
@@ -181,8 +182,8 @@ function build(cfg, shared, ctx) {
 
     /**
      * request({ service | baseUrl | url, path, method, query, json | form | urlencoded | body,
-     *           headers, token, auth, audience, idempotencyKey, idempotent, retries, timeoutMs,
-     *           deadlineMs, signal, traceparent, requestId, responseType })
+     *           headers, token, auth, audience, scope, idempotencyKey, idempotent, retries, timeoutMs,
+     *           deadlineMs, signal, traceparent, requestId, responseType, redirect })
      *   -> { status, headers, data, requestId, traceId, traceparent, attempts }
      *
      * responseType 'response' (streams, downloads): a 2xx resolves with `data` and `response` set
@@ -204,6 +205,7 @@ function build(cfg, shared, ctx) {
         const deadline = Date.now() + (opts.deadlineMs ?? cfg.deadlineMs);
         const service = opts.service;
         const audience = opts.audience || (service ? audienceOf(service) : undefined);
+        const credential = { service, audience, ...(opts.scope === undefined ? {} : { scope: opts.scope }) };
         const meta = { method, url, requestId, traceId: span.traceId };
 
         let attempt = 0;
@@ -217,7 +219,7 @@ function build(cfg, shared, ctx) {
             headers.set('X-OpenVibe-Request-Id', requestId);
             if (idem) headers.set('Idempotency-Key', idem);
             if (opts.auth !== false && !headers.has('authorization')) {
-                const t = opts.token !== undefined ? opts.token : await tokenFor(service, audience);
+                const t = opts.token !== undefined ? opts.token : await tokenFor(credential);
                 if (t) headers.set('Authorization', `Bearer ${t}`);
             }
             const body = encodeBody(opts, headers);
@@ -226,7 +228,7 @@ function build(cfg, shared, ctx) {
 
             let out;
             try {
-                out = await attemptOnce(cfg.fetch, url, { method, headers, body, credentials: opts.credentials ?? cfg.credentials, signal: opts.signal, responseType: opts.responseType }, Math.min(timeoutMs, remaining), meta);
+                out = await attemptOnce(cfg.fetch, url, { method, headers, body, credentials: opts.credentials ?? cfg.credentials, signal: opts.signal, responseType: opts.responseType, redirect: opts.redirect }, Math.min(timeoutMs, remaining), meta);
             } catch (err) {
                 if (err.code === 'sdk.aborted' || !canRetry || attempt >= retries) throw err;
                 const wait = backoff(attempt + 1);
@@ -238,7 +240,7 @@ function build(cfg, shared, ctx) {
             const { res, data } = out;
             if (res.status === 401 && !reauthed && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
                 reauthed = true;     // a rejected token was never acted on: refresh it and try once more
-                await cfg.invalidateToken({ service, audience });
+                await cfg.invalidateToken({ ...credential });
                 continue;
             }
             const retryable = RETRY_STATUS.has(res.status);
@@ -269,6 +271,8 @@ function build(cfg, shared, ctx) {
         url: buildUrl,
         audienceOf,
         traceparent: currentTraceparent,
+        /** Bind the Media timeline API to one Live stream. */
+        timeline: (stream) => createTimelineClient(client, stream),
         /** A client that continues an incoming request's trace ({ traceparent, requestId, headers }). */
         withContext(c = {}) {
             const next = { ...ctx };
@@ -301,7 +305,7 @@ function encodeBody(opts, headers) {
 }
 
 /** One fetch with its own timeout, covering the body read too. */
-async function attemptOnce(fetchImpl, url, { method, headers, body, credentials, signal, responseType }, ms, meta) {
+async function attemptOnce(fetchImpl, url, { method, headers, body, credentials, signal, responseType, redirect }, ms, meta) {
     const ctrl = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, ms);
@@ -314,6 +318,7 @@ async function attemptOnce(fetchImpl, url, { method, headers, body, credentials,
     try {
         const init = { method, headers, body, signal: ctrl.signal };
         if (credentials) init.credentials = credentials;
+        if (redirect !== undefined) init.redirect = redirect;
         const res = await fetchImpl(url, init);
         if (responseType === 'response' && res.ok) {
             keepSignal = true;       // the caller reads the body later: its signal must still cancel it

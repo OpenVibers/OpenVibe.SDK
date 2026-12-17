@@ -12,6 +12,7 @@ export * as friends from './friends';
 export * as events from './events';
 export * as realtime from './realtime';
 export * as media from './media';
+export * as timeline from './timeline';
 export * as cam from './cam';
 export * as mediaUpload from './media-upload';
 export * as ui from './ui';

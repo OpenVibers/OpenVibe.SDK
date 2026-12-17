@@ -17,6 +17,7 @@ module.exports = {
     friends: require('./src/friends'),
     realtime: require('./src/realtime'),
     media: require('./src/media'),
+    timeline: require('./src/timeline'),
     composer: require('./src/composer'),
     cam: require('./src/cam'),
     mediaUpload: require('./src/media-upload'),

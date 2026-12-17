@@ -1,4 +1,5 @@
 import type { Problem } from './contracts';
+import type { TimelineClient } from './timeline';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -76,6 +77,10 @@ export interface RequestOptions {
     credentials?: RequestCredentials;
     /** 'response': a 2xx resolves with the raw fetch Response (body unread) as `data` and `response`. */
     responseType?: 'json' | 'text' | 'arrayBuffer' | 'response';
+    /** Send only to this URL when manual, instead of following Fetch redirects. */
+    redirect?: RequestRedirect;
+    /** Ask the credential provider for these capabilities; the service still authorizes the call. */
+    scope?: TokenContext['scope'];
 }
 
 export interface ClientResponse<T = any> {
@@ -107,6 +112,8 @@ export interface Discovery {
 export interface OpenVibeClient {
     request<T = any>(opts: RequestOptions): Promise<ClientResponse<T>>;
     json<T = any>(opts: RequestOptions): Promise<T>;
+    /** Bind the Media timeline API to one Live stream, continuing this client's auth and trace. */
+    timeline(stream: number | string): TimelineClient;
     discover(opts?: { force?: boolean }): Promise<Discovery>;
     discovery(): Discovery | null;
     origin(service: string): Promise<string>;

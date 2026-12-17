@@ -99,6 +99,12 @@
       "import": "./esm/media.mjs",
       "default": "./src/media.js"
     },
+    "./timeline": {
+      "types": "./types/timeline.d.ts",
+      "browser": "./src/timeline.js",
+      "import": "./esm/timeline.mjs",
+      "default": "./src/timeline.js"
+    },
     "./composer": {
       "types": "./types/composer.d.ts",
       "import": "./esm/composer.mjs",
