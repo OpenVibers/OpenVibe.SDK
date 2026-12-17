@@ -128,6 +128,15 @@ function createChatClient(client, defaults = {}) {
             list: (o = {}) => call({ path: '/api/dm/conversations' }, o),
             /** A 1:1 conversation is reused; more ids make a group ({ name }). */
             create: (userIds, extra = {}, o = {}) => call({ method: 'POST', path: '/api/dm/conversations', json: { user_ids: userIds, ...extra }, ...once }, o),
+            /** Durable participant selectors; do not retry by username when Chat cannot resolve an ID. */
+            createForSubjects(subjectIds, extra = {}, o = {}) {
+                if (!Array.isArray(subjectIds) || !subjectIds.length || !subjectIds.every(id => typeof id === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(id))) {
+                    throw new TypeError('Network user subjects required');
+                }
+                if (Object.keys(extra).some(k => k !== 'name')) throw new TypeError('no mixed participant selectors');
+                const json = { subject_ids: [...new Set(subjectIds)], ...(extra.name !== undefined ? { name: extra.name } : {}) };
+                return call({ method: 'POST', path: '/api/dm/conversations', json, ...once }, o);
+            },
             get: (id, o = {}) => orNull(call({ path: conv(id) }, o)),
             /** query: limit, before */
             messages: (id, query = {}, o = {}) => call({ path: `${conv(id)}/messages`, query }, o),

@@ -1,4 +1,5 @@
 'use strict';
+const { displayUsername } = require('../usernames');
 /**
  * openvibe-sdk/sso: a site's sign-in with OpenVibe.Network (the OAuth2 client session layer every product site used to
  * copy: Blog, Coupons, Deals, Host, News, Trade). One call gives the routes, the middleware and offline verification.
@@ -158,6 +159,7 @@ function fedcmNonceMatches(token, nonce) {
 function claimsToUser(claims) {
     if (!claims) return null;
     const { iat, exp, aud, iss, nbf, jti, ...user } = claims;   // eslint-disable-line no-unused-vars
+    if ('display_name' in user) user.display_name = displayUsername(user.username, user.display_name);
     return user;
 }
 
@@ -433,7 +435,7 @@ function createSsoClient(opts = {}) {
                 const data = await tokenGrant({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: token });
                 if (!data.access_token) throw Object.assign(new Error('no token'), { status: 401, error: 'invalid_grant' });
                 setSession(res, data.access_token, data.refresh_token);
-                return res.json({ ok: true, user: data.user || claimsToUser(await verify(data.access_token)) });
+                return res.json({ ok: true, user: claimsToUser(data.user || await verify(data.access_token)) });
             } catch (err) {
                 if (err.status && err.status < 500) return res.status(401).json({ error: err.error || 'invalid_grant', error_description: err.error_description || err.message });
                 log.error(`[${site} auth] FedCM exchange failed: ${err.message}`);
@@ -475,7 +477,7 @@ function createSsoClient(opts = {}) {
                 if (!tokens || typeof tokens.access_token !== 'string') throw new Error('Network issued no session');
                 setSession(res, tokens.access_token, tokens.refresh_token);
                 res.clearCookie(PASSKEY_BIND_COOKIE, { path: '/' });
-                return res.json({ ok: true, user: tokens.user || claimsToUser(await verify(tokens.access_token)) });
+                return res.json({ ok: true, user: claimsToUser(tokens.user || await verify(tokens.access_token)) });
             } catch (err) {
                 res.clearCookie(PASSKEY_BIND_COOKIE, { path: '/' });
                 if (err.status && err.status < 500) return res.status(401).json({ error: err.error || 'invalid_grant', error_description: err.error_description || 'Passkey sign-in failed' });

@@ -305,6 +305,7 @@
       "object": [
         "createAccountEmailsClient",
         "createIdentityClient",
+        "createUsernameConsumer",
         "createViewerClient"
       ]
     },
@@ -589,6 +590,14 @@
     "userCard": {
       "object": [
         "createUserCardClient"
+      ]
+    },
+    "usernames": {
+      "object": [
+        "createUsernameClient",
+        "displayUsername",
+        "normalizeUsername",
+        "profilePath"
       ]
     },
     "video": {
@@ -1364,6 +1373,7 @@
   "openvibe-sdk/identity": {
     "createAccountEmailsClient": "function",
     "createIdentityClient": "function",
+    "createUsernameConsumer": "function",
     "createViewerClient": "function"
   },
   "openvibe-sdk/insights": {
@@ -1944,6 +1954,12 @@
   },
   "openvibe-sdk/user-card": {
     "createUserCardClient": "function"
+  },
+  "openvibe-sdk/usernames": {
+    "createUsernameClient": "function",
+    "displayUsername": "function",
+    "normalizeUsername": "function",
+    "profilePath": "function"
   },
   "openvibe-sdk/valkey": {
     "createValkey": "function"

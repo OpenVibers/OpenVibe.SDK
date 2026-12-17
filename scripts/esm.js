@@ -12,6 +12,7 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const ENTRIES = {
+    'usernames.mjs': '../src/usernames.js',
     'user-card.mjs': '../src/user-card.js',
     'agent-sheet.mjs': '../src/agent-sheet.js',
     'wallet.mjs': '../src/wallet.js',

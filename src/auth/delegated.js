@@ -1,4 +1,5 @@
 'use strict';
+const { displayUsername } = require('../usernames');
 /**
  * Delegated person tokens (0.187.0, 2026-11-18): something the person allowed (an Apps-page key, Codes or Actor acting
  * for them) using that person's account at a few named OpenVibe services, for a few minutes, never as staff.
@@ -42,7 +43,7 @@ function delegatedClaims({ user, by, services, scope = 'read', ttlSec = 600, iss
         id: user.id != null ? user.id : undefined,
         subject_id: user.subject_id || undefined,
         username: user.username || undefined,
-        display_name: user.display_name || user.username || undefined,
+        display_name: displayUsername(user.username, user.display_name) || undefined,
         avatar_url: user.avatar_url || undefined,
         role: 'user',
         typ: DELEGATED_TYP,

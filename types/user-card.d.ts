@@ -2,6 +2,9 @@ import type { OpenVibeClient } from './core';
 /** An omitted field is hidden or unavailable, never an implied zero/offline state. */
 export interface UserCard {
     username: string;
+    /** Public profiles only. Never infer a hidden subject from a handle. */
+    subject?: string;
+    identity_version?: number;
     profile_url: string;
     display_name?: string;
     avatar_url?: string;

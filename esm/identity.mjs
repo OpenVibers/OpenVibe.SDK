@@ -2,6 +2,6 @@
 import cjs from '../src/identity.js';
 
 export const {
-    createIdentityClient, createAccountEmailsClient, createViewerClient,
+    createUsernameConsumer, createIdentityClient, createAccountEmailsClient, createViewerClient,
 } = cjs;
 export default cjs;
