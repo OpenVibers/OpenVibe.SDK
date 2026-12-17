@@ -20,9 +20,11 @@
  * comes back with a Location to DELETE when done. Errors are OpenVibeError (status, code); WHIP errors carry Live's
  * code (invalid_stream_key, slot_not_found, …).
  */
+const { OpenVibeError } = require('./core/errors');
 const enc = encodeURIComponent;
 const USERNAME_RE = /^[A-Za-z0-9_]{1,32}$/;
 const FEEDS = { content: '/api/content/feed', moments: '/api/content/moments' };
+const AUTO_TITLE_VERSION = 'x-openvibe-auto-title';
 
 function createLiveClient(client, { baseUrl } = {}) {
     if (!client || typeof client.json !== 'function' || typeof client.request !== 'function') throw new TypeError('createLiveClient: pass an openvibe-sdk/core client');
@@ -40,6 +42,16 @@ function createLiveClient(client, { baseUrl } = {}) {
         return String(v);
     };
     const origin = async () => (baseUrl ? String(baseUrl).replace(/\/+$/, '') : await client.origin('live'));
+    const autoTitlePath = (slotId) => `/api/streams/managed/${id(slotId, 'a slot id')}/auto-title`;
+    const titleState = ({ data, headers }) => {
+        if (headers.get(AUTO_TITLE_VERSION) === '2' && data && typeof data.enabled === 'boolean'
+            && (data.mode === null || typeof data.mode === 'string') && Array.isArray(data.history)
+            && ['seed_title', 'keyword', 'next_check_at', 'last_signal'].every((key) => Object.hasOwn(data, key))) return data;
+        throw new OpenVibeError({ code: 'live.auto_title_v2_unavailable', message: 'Live did not return managed auto-title v2 state' });
+    };
+    const getAutoTitle = (slotId, { signal } = {}) => client.request({
+        ...at, path: autoTitlePath(slotId), headers: { 'Cache-Control': 'no-cache' }, signal,
+    }).then(titleState);
 
     const streams = {
         /** Everyone live now, with external viewer totals. */
@@ -84,6 +96,20 @@ function createLiveClient(client, { baseUrl } = {}) {
          * streamer's own (Live does not know their time zone); title is what is typed now. A few a minute (429 says wait).
          */
         titleIdeas: (slotId, { weekday, hour, title } = {}, { signal } = {}) => call({ method: 'POST', path: `/api/streams/managed/${id(slotId, 'a slot id')}/title-ideas`, json: { weekday, hour, title }, signal }),
+        /** Owner-only suggestions grounded in the slot's recent titles, style, optional keyword and live context. */
+        titleSuggestions: (slotId, { keyword, limit = 8, signal } = {}) => call({ path: `/api/streams/managed/${id(slotId, 'a slot id')}/title-suggestions`, query: { keyword, limit }, retries: 0, signal }),
+        /** The slot's owner-only auto-title state and recent title history. */
+        getAutoTitle,
+        /** Update the owner-only policy. Live owns scheduling and whether a triggering signal is fresh. */
+        setAutoTitle: async (slotId, { enabled, mode, seed_title, keyword, instructions }, { signal } = {}) => {
+            // Legacy Live used the same URL but ignored mode and would still honor enabled; don't send the write
+            // without a fresh v2 verdict. Do not use this operation across a fleet with legacy and v2 nodes mixed.
+            await getAutoTitle(slotId, { signal });
+            return titleState(await client.request({
+                ...at, method: 'PUT', path: autoTitlePath(slotId), json: { enabled, mode, seed_title, keyword, instructions },
+                idempotencyKey: false, retries: 0, headers: { [AUTO_TITLE_VERSION]: '2' }, signal,
+            }));
+        },
     };
 
     /** Go live from a slot → { stream, endpoint }. opts: title, category, tags, is_nsfw. */

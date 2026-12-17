@@ -4,17 +4,48 @@
 // absolute Location out, Live's JSON error code on a refusal, and the client's own token never sent to /whip.
 const assert = require('assert');
 const http = require('http');
-const { createClient } = require('../src/core');
-const { createLiveClient } = require('../src/live');
+const { createClient } = require('openvibe-sdk/core');
+const { createLiveClient } = require('openvibe-sdk/live');
 
 (async () => {
+    assert.strictEqual((await import('openvibe-sdk/live')).createLiveClient, createLiveClient);
     const seen = [];
+    const suggestions = [{ title: 'Robot walk & sunset', why: 'Matches the requested keyword', source: 'keyword' }];
+    const titleState = {
+        enabled: false, mode: 'auto', seed_title: null, keyword: null, next_check_at: null, last_signal: null,
+        history: [{ title: 'An earlier title', source: 'recent_day', at: '2026-06-18T18:50:15.040Z', reason: null }],
+    };
+    const titleSettings = { enabled: true, mode: 'lock', seed_title: 'Evening robot walk', keyword: null, instructions: 'Keep it short.' };
     const server = http.createServer((req, res) => {
         let body = '';
         req.on('data', (c) => { body += c; });
         req.on('end', () => {
-            seen.push({ method: req.method, url: req.url, auth: req.headers.authorization || null, type: req.headers['content-type'] || null, idem: req.headers['idempotency-key'] || null, body });
-            const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+            seen.push({ method: req.method, url: req.url, auth: req.headers.authorization || null, type: req.headers['content-type'] || null, idem: req.headers['idempotency-key'] || null, titleVersion: req.headers['x-openvibe-auto-title'] || null, cache: req.headers['cache-control'] || null, body });
+            const json = (status, obj, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(obj)); };
+            const titleUrl = new URL(req.url, 'http://fixture.invalid');
+            const titleRoute = /^\/api\/streams\/managed\/(\d+)\/(title-suggestions|auto-title)$/.exec(titleUrl.pathname);
+            if (titleRoute) {
+                if (req.headers.authorization !== 'Bearer person-token') return json(401, { code: 'auth.required' });
+                const [, slotId, operation] = titleRoute;
+                if (slotId === '9') return json(403, { code: 'live.not_your_slot' });
+                if (operation === 'title-suggestions') {
+                    if (slotId === '10') return json(503, { code: 'live.title_unavailable' });
+                    return json(200, { suggestions });
+                }
+                // Older Live's same path ignored the new mode. A markerless or partially upgraded node must
+                // never receive a write, even if its data happens to resemble v2.
+                if (slotId === '7') return json(200, { enabled: false, every_minutes: 10, instructions: '', history: [] });
+                if (slotId === '8') return json(200, titleState);
+                if (slotId === '13') return json(200, { enabled: false, mode: 'auto' }, { 'X-OpenVibe-Auto-Title': '2' });
+                const v2 = { 'X-OpenVibe-Auto-Title': '2' };
+                if (req.method === 'GET') {
+                    if (slotId === '12') return json(200, { ...titleState, mode: 'future', last_signal: { kind: 'other', at: null } }, v2);
+                    return json(200, titleState, v2);
+                }
+                if (slotId === '11') return json(503, { code: 'live.title_unavailable' }, v2);
+                if (slotId === '14') return json(200, { enabled: true, every_minutes: 10, history: [] }); // deployment changed after readiness
+                return json(200, { ...titleState, enabled: true, mode: 'lock', seed_title: titleSettings.seed_title }, v2);
+            }
             if (req.url.startsWith('/whip/')) {
                 if (req.method === 'DELETE') { res.writeHead(200); return res.end(); }
                 if (req.url === '/whip/bad-key') { res.writeHead(401, { 'Content-Type': 'application/json', 'X-WHIP-ERROR': 'invalid_stream_key' }); return res.end(JSON.stringify({ error: 'Stream key not recognised', code: 'invalid_stream_key' })); }
@@ -31,7 +62,8 @@ const { createLiveClient } = require('../src/live');
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${server.address().port}`;
-    const client = createClient({ baseUrls: { live: base }, token: 'person-token', retries: 2 });
+    const audiences = [];
+    const client = createClient({ baseUrls: { live: base }, getToken: async (request) => { audiences.push(request); return 'person-token'; }, retries: 2 });
     const live = createLiveClient(client);
     const last = () => seen[seen.length - 1];
 
@@ -78,6 +110,50 @@ const { createLiveClient } = require('../src/live');
         assert.deepStrictEqual(JSON.parse(seen[6].body), { weekday: 'Sunday', hour: 21, title: 'Night walk' });
         assert.deepStrictEqual(JSON.parse(seen[7].body), { title: 'Live now', managed_stream_id: 5 });
         assert.ok(seen.filter((s) => s.method !== 'GET').every((s) => !s.idem), 'writes carry no idempotency key and are never retried');
+
+        // Owner-only managed titles. Assert the normal SDK/core path, not a direct client.json mock.
+        seen.length = 0;
+        assert.deepStrictEqual(await live.slots.titleSuggestions(5), { suggestions });
+        assert.deepStrictEqual(await live.slots.titleSuggestions('5', { keyword: 'Robot & sunset? 🌇', limit: 6 }), { suggestions });
+        assert.deepStrictEqual(await live.slots.getAutoTitle(5), titleState);
+        const saved = await live.slots.setAutoTitle(5, { ...titleSettings, ignored: 'not a wire field' });
+        assert.deepStrictEqual(saved, { ...titleState, enabled: true, mode: 'lock', seed_title: titleSettings.seed_title });
+        assert.deepStrictEqual(seen.map((s) => [s.method, s.url]), [
+            ['GET', '/api/streams/managed/5/title-suggestions?limit=8'],
+            ['GET', '/api/streams/managed/5/title-suggestions?keyword=Robot+%26+sunset%3F+%F0%9F%8C%87&limit=6'],
+            ['GET', '/api/streams/managed/5/auto-title'],
+            ['GET', '/api/streams/managed/5/auto-title'],
+            ['PUT', '/api/streams/managed/5/auto-title'],
+        ]);
+        assert.ok(seen.every((s) => s.auth === 'Bearer person-token' && s.idem === null));
+        assert.ok(audiences.every((a) => a.service === 'live' && a.audience === 'openvibe.live'));
+        assert.strictEqual(seen[3].cache, 'no-cache');
+        assert.strictEqual(last().titleVersion, '2');
+        assert.deepStrictEqual(JSON.parse(last().body), titleSettings);
+
+        // Authorization, capabilities, deployment change and errors remain explicit; no legacy/public fallback.
+        seen.length = 0;
+        for (const slotId of [7, 8, 13]) {
+            await assert.rejects(live.slots.setAutoTitle(slotId, titleSettings), { code: 'live.auto_title_v2_unavailable' });
+        }
+        await assert.rejects(live.slots.setAutoTitle(9, titleSettings), { status: 403, code: 'live.not_your_slot' });
+        assert.deepStrictEqual(seen.map((s) => s.method), ['GET', 'GET', 'GET', 'GET'], 'no PUT on old/dark/malformed/denied readiness');
+        const unknown = await live.slots.getAutoTitle(12);
+        assert.strictEqual(unknown.mode, 'future');
+        assert.deepStrictEqual(unknown.last_signal, { kind: 'other', at: null });
+        await assert.rejects(live.slots.titleSuggestions(10), { status: 503, code: 'live.title_unavailable' });
+        assert.strictEqual(seen.filter((s) => s.url.includes('/10/title-suggestions')).length, 1, 'a failed suggestion is not repeated');
+        await assert.rejects(live.slots.setAutoTitle(11, titleSettings), { status: 503, code: 'live.title_unavailable' });
+        assert.strictEqual(seen.filter((s) => s.url.includes('/11/auto-title') && s.method === 'PUT').length, 1, 'a failed update is not repeated');
+        await assert.rejects(live.slots.setAutoTitle(14, titleSettings), { code: 'live.auto_title_v2_unavailable' }, 'no success claim if the release changed');
+        const guest = createLiveClient(createClient({ baseUrls: { live: base } }));
+        await assert.rejects(guest.slots.titleSuggestions(5), { status: 401, code: 'auth.required' });
+        assert.throws(() => live.slots.titleSuggestions('5/../../x'), /slot id/);
+        const cancel = new AbortController();
+        cancel.abort();
+        const beforeAbort = seen.length;
+        await assert.rejects(live.slots.setAutoTitle(5, titleSettings, { signal: cancel.signal }), { code: 'sdk.aborted' });
+        assert.strictEqual(seen.length, beforeAbort, 'aborted readiness did not send a request');
 
         // WHIP: the offer, the answer, the Location; the key as bearer only when given; never the client's token.
         seen.length = 0;

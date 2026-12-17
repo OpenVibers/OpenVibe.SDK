@@ -10,6 +10,25 @@ export interface SlotRequest {
 export interface GoLiveOptions { title?: string; category?: string; tags?: string[] | string; is_nsfw?: boolean; control_config_id?: number }
 export interface FeedOptions extends Opts { type?: string; sort?: 'new' | 'top'; window?: string; cursor?: string; limit?: number }
 export interface WhipSession { answer: string; location: string | null }
+export interface LiveTitleSuggestion { title: string; why: string; source: string }
+export interface LiveAutoTitleSettings {
+    enabled?: boolean;
+    mode?: 'auto' | 'lock';
+    seed_title?: string | null;
+    keyword?: string | null;
+    instructions?: string | null;
+}
+export interface LiveTitleHistoryEntry { title: string; source: string; at: string | null; reason: string | null }
+export interface LiveAutoTitleState {
+    enabled: boolean;
+    mode: string | null;
+    seed_title: string | null;
+    keyword: string | null;
+    next_check_at: string | null;
+    last_signal: unknown;
+    history: LiveTitleHistoryEntry[];
+    instructions?: string;
+}
 export interface LiveClient {
     streams: {
         list(opts?: Opts): Promise<LiveJson>;
@@ -35,6 +54,12 @@ export interface LiveClient {
         quality(slotId: number | string, settings: { resolution?: string; fps?: string; bitrate?: number; [k: string]: unknown }, opts?: Opts): Promise<LiveJson>;
         /** Three title ideas for the next stream (the Go live card's Suggest). */
         titleIdeas(slotId: number | string, input?: { weekday?: string; hour?: number; title?: string }, opts?: Opts): Promise<{ titles: string[] }>;
+        /** The owner's context-aware suggestions; limit defaults to eight. */
+        titleSuggestions(slotId: number | string, opts?: Opts & { keyword?: string; limit?: number }): Promise<{ suggestions: LiveTitleSuggestion[] }>;
+        /** Read the owner's state, including the next check and title history supplied by Live. */
+        getAutoTitle(slotId: number | string, opts?: Opts): Promise<LiveAutoTitleState>;
+        /** Update the owner's policy after a v2 compatibility check; returns the saved state. */
+        setAutoTitle(slotId: number | string, settings: LiveAutoTitleSettings, opts?: Opts): Promise<LiveAutoTitleState>;
     };
     /** Go live from a slot → { stream, endpoint }. */
     goLive(slotId: number | string, opts?: GoLiveOptions, extra?: Opts): Promise<{ stream: LiveJson; endpoint: LiveJson }>;

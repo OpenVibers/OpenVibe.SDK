@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Owner-authorized managed Live title suggestions and auto-title settings/history in `openvibe-sdk/live`.
+  The update checks v2 capability before touching the legacy URL; see [managed titles](docs/live-managed-titles.md).
+
 ## 0.218.0 — 2026-12-16
 
 - Network username status, guarded change and recovery, private snapshot consumer, canonical public resolution, immutable DM selectors and strict display spelling. Friend writes reject invalid selectors locally. See [rollout and compatibility](docs/usernames.md).
