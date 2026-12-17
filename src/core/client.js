@@ -271,8 +271,8 @@ function build(cfg, shared, ctx) {
         url: buildUrl,
         audienceOf,
         traceparent: currentTraceparent,
-        /** Bind the Media timeline API to one Live stream. */
-        timeline: (stream) => createTimelineClient(client, stream),
+        /** Bind the Media timeline API to one canonical Media object. */
+        timeline: (objectId) => createTimelineClient(client, objectId),
         /** A client that continues an incoming request's trace ({ traceparent, requestId, headers }). */
         withContext(c = {}) {
             const next = { ...ctx };

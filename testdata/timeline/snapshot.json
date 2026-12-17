@@ -1,5 +1,5 @@
 {
-  "stream": 3222,
+  "object_id": "med_01K9WC28KB3AXPVD0C9W3E7Y6F",
   "started_at": "2026-12-17T09:00:00Z",
   "snapshot_at": "2026-12-17T09:20:00Z",
   "revision": 3,
@@ -10,7 +10,9 @@
       "to": "2026-12-17T09:10:00Z",
       "sources": [
         "archive"
-      ]
+      ],
+      "from_ms": 0,
+      "to_ms": 600000
     },
     {
       "from": "2026-12-17T09:11:00Z",
@@ -18,28 +20,34 @@
       "sources": [
         "ram",
         "disk"
-      ]
+      ],
+      "from_ms": 660000,
+      "to_ms": 1200000
     }
   ],
   "gaps": [
     {
       "from": "2026-12-17T09:10:00Z",
       "to": "2026-12-17T09:11:00Z",
-      "reason": "restart"
+      "reason": "restart",
+      "from_ms": 600000,
+      "to_ms": 660000
     }
   ],
   "markers": [
     {
       "id": "marker-1",
       "at": "2026-12-17T09:10:00Z",
-      "kind": "restart"
+      "kind": "restart",
+      "at_ms": 600000
     }
   ],
   "hls": {
-    "url": "https://openvibe.media/v1/timelines/3222/hls.m3u8"
+    "url": "https://openvibe.media/v1/timelines/med_01K9WC28KB3AXPVD0C9W3E7Y6F/hls.m3u8"
   },
   "thumbnails": {
-    "vtt_url": "https://openvibe.media/v1/timelines/3222/thumbnails.vtt",
+    "vtt_url": "https://openvibe.media/v1/timelines/med_01K9WC28KB3AXPVD0C9W3E7Y6F/thumbs.vtt",
     "interval_seconds": 10
-  }
+  },
+  "live_edge_ms": 1200000
 }

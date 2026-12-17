@@ -60,8 +60,9 @@ run([
                     assert.equal(typeof bundle.jobs.createJobsClient, 'function');
                     assert.equal(typeof bundle.tools.createToolsClient, 'function');
                     assert.equal(typeof bundle.timeline.createTimelineClient, 'function');
-                    assert.equal(typeof client.timeline(3222).get, 'function');
-                    assert.equal(require('openvibe-sdk/timeline').createTimelineClient(client, 3222).stream, 3222);
+                    const objectId = 'med_01K9WC28KB3AXPVD0C9W3E7Y6F';
+                    assert.equal(typeof client.timeline(objectId).get, 'function');
+                    assert.equal(require('openvibe-sdk/timeline').createTimelineClient(client, objectId).objectId, objectId);
                     const { menuCard } = require('openvibe-sdk/menu');
                     const { createToolsClient } = require('openvibe-sdk/tools');
                     const tp = createMockPlatform({ tools: true });

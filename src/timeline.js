@@ -4,13 +4,13 @@ const { OpenVibeError } = require('./core/errors');
 
 const READ = 'media.timeline.read';
 const CREATE = 'media.timeline.clip.create';
+const MEDIA_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
 const UTC = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/;
 
-function id(value, name) {
-    const n = typeof value === 'string' && /^[1-9][0-9]{0,15}$/.test(value) && value.trim() === value
-        ? Number(value) : value;
-    if (!Number.isSafeInteger(n) || n <= 0) throw new TypeError(`${name} must be a positive safe integer`);
-    return n;
+const isObjectId = (value) => typeof value === 'string' && MEDIA_ID.exec(value)?.[0] === value;
+function objectId(value, name) {
+    if (!isObjectId(value)) throw new TypeError(`${name} must be a canonical Media object ID`);
+    return value;
 }
 
 function instant(value) {
@@ -22,16 +22,32 @@ function instant(value) {
 }
 
 function bounds(value) {
-    if (!value || typeof value !== 'object') return null;
-    const from = instant(value.from);
-    const to = instant(value.to);
-    return from < to ? { from, to } : null;
+    if (!record(value)) return null;
+    const utc = Object.hasOwn(value, 'from') || Object.hasOwn(value, 'to');
+    const elapsed = Object.hasOwn(value, 'from_ms') || Object.hasOwn(value, 'to_ms');
+    if (utc === elapsed) return null;
+    if (utc) {
+        const wire = { from: value.from, to: value.to };
+        const from = instant(wire.from);
+        const to = instant(wire.to);
+        return from < to ? { axis: 'utc', from, to, wire } : null;
+    }
+    const wire = { from_ms: value.from_ms, to_ms: value.to_ms };
+    const from = wire.from_ms;
+    const to = wire.to_ms;
+    return isOffset(from) && isOffset(to) && from < to ? { axis: 'elapsed', from, to, wire } : null;
 }
 
 const hasId = (n) => Number.isSafeInteger(n) && n > 0;
+const isOffset = (n) => Number.isSafeInteger(n) && n >= 0;
 const record = (v) => v && typeof v === 'object' && !Array.isArray(v);
 const dateOrNull = (v) => v === null || Number.isFinite(instant(v));
 const kind = (value) => String(value || '').split(';')[0].trim().toLowerCase();
+function validSpan(row) {
+    if (!record(row) || !isOffset(row.from_ms) || !isOffset(row.to_ms) || row.from_ms >= row.to_ms) return false;
+    if (!Object.hasOwn(row, 'from') && !Object.hasOwn(row, 'to')) return true;
+    return instant(row.from) < instant(row.to);
+}
 function httpsLink(value) {
     if (typeof value !== 'string' || !value.startsWith('https://')) return false;
     try {
@@ -53,11 +69,11 @@ function readJson(response, status, what) {
     return response.data;
 }
 
-/** One verified Live stream's Media timeline. Uses the caller's credentials and Media's authorization. */
-function createTimelineClient(client, stream) {
+/** One canonical object timeline. Resolve an application's legacy identifiers before calling. */
+function createTimelineClient(client, sourceId) {
     if (!client || typeof client.request !== 'function') throw new TypeError('createTimelineClient requires an OpenVibe client');
-    const streamId = id(stream, 'stream');
-    const timeline = `/v1/timelines/${streamId}`;
+    const source = objectId(sourceId, 'source');
+    const timeline = `/v1/timelines/${source}`;
     const call = (opts) => client.request({
         service: 'media', audience: 'openvibe.media', scope: READ, redirect: 'manual', ...opts,
     });
@@ -66,62 +82,75 @@ function createTimelineClient(client, stream) {
         const window = bounds(data);
         const actual = bounds(data.actual);
         const item = data.clip;
-        if (data.stream !== streamId || !window || !record(item) || item.app_id !== 'live' || !hasId(item.id)
+        if (data.object_id !== source || !isObjectId(data.clip_object_id) || data.clip_object_id === source
+            || !window || !record(item) || typeof item.app_id !== 'string' || !item.app_id || !hasId(item.id)
             || !['processing', 'ready', 'failed'].includes(item.status)
             || !['public', 'unlisted', 'private'].includes(item.visibility)
             || typeof item.title !== 'string' || typeof item.is_public !== 'boolean'
             || typeof item.playback_url !== 'string' || typeof item.created_at !== 'string'
-            || (item.stream_id != null && item.stream_id !== streamId)
-            || (expectedId !== undefined && expectedId !== item.id)
-            || (expectedWindow && (expectedWindow.from !== window.from || expectedWindow.to !== window.to))
+            || (expectedId !== undefined && expectedId !== data.clip_object_id)
+            || (expectedWindow && (expectedWindow.axis !== window.axis || expectedWindow.from !== window.from || expectedWindow.to !== window.to))
             || (!actual && (data.actual !== null || item.status === 'ready'))
-            || (actual && (actual.from < window.from || actual.to > window.to))) invalid(response, 'clip result');
+            || (actual && (actual.axis !== window.axis || actual.from < window.from || actual.to > window.to))) invalid(response, 'clip result');
         return data;
     }
-    async function getText(path, contentType, signal) {
-        const response = await call({ path, signal, responseType: 'text', headers: { Accept: contentType } });
+    const getText = (path, contentType, signal) => call({ path, signal, responseType: 'text', headers: { Accept: contentType } });
+    function readText(response, contentType) {
         if (response.status !== 200 || kind(response.headers.get('content-type')) !== contentType
             || typeof response.data !== 'string') invalid(response, 'text response');
         return response.data;
     }
     return Object.freeze({
-        stream: streamId,
+        objectId: source,
         async get({ signal } = {}) {
             const response = await call({ path: timeline, signal });
             const data = readJson(response, 200, 'snapshot');
-            if (data.stream !== streamId || !hasId(data.revision) || !dateOrNull(data.started_at)
+            if (data.object_id !== source || !hasId(data.revision) || !dateOrNull(data.started_at)
                 || !Number.isFinite(instant(data.snapshot_at)) || !dateOrNull(data.live_edge_at)
-                || !Array.isArray(data.ranges) || !Array.isArray(data.gaps) || !Array.isArray(data.markers)
+                || (data.live_edge_ms !== null && !isOffset(data.live_edge_ms))
+                || !Array.isArray(data.ranges) || !data.ranges.every(validSpan)
+                || !Array.isArray(data.gaps) || !data.gaps.every(validSpan)
+                || !Array.isArray(data.markers) || !data.markers.every((m) => record(m) && isOffset(m.at_ms)
+                    && (!Object.hasOwn(m, 'at') || Number.isFinite(instant(m.at))))
                 || (data.hls !== null && (!record(data.hls) || !httpsLink(data.hls.url)))
-                || (data.thumbnails !== null && (!record(data.thumbnails) || data.thumbnails.interval_seconds !== 10
+                || (data.thumbnails !== null && (!record(data.thumbnails) || !Number.isFinite(data.thumbnails.interval_seconds)
+                    || data.thumbnails.interval_seconds < 5 || data.thumbnails.interval_seconds > 10
                     || !httpsLink(data.thumbnails.vtt_url)))) invalid(response, 'snapshot');
             return data;
         },
-        hls({ signal } = {}) {
-            return getText(`${timeline}/hls.m3u8`, 'application/vnd.apple.mpegurl', signal);
+        async hls({ signal } = {}) {
+            const type = 'application/vnd.apple.mpegurl';
+            return readText(await getText(`${timeline}/hls.m3u8`, type, signal), type);
         },
-        thumbnails({ signal } = {}) {
-            return getText(`${timeline}/thumbnails.vtt`, 'text/vtt', signal);
+        async thumbnails({ signal } = {}) {
+            const response = await getText(`${timeline}/thumbs.vtt`, 'text/vtt', signal);
+            if (response.status === 202) {
+                const retryAfter = response.headers.get('retry-after');
+                const directives = String(response.headers.get('cache-control')).toLowerCase().split(',').map((word) => word.trim());
+                if (!retryAfter || (!/^\d+$/.test(retryAfter) && !Number.isFinite(Date.parse(retryAfter)))
+                    || !directives.includes('no-store')) invalid(response, 'pending thumbnails');
+                return { state: 'pending', retryAfter };
+            }
+            return { state: 'ready', text: readText(response, 'text/vtt') };
         },
         async createClip(range, { idempotencyKey, signal } = {}) {
-            const { from, to } = range || {};
-            const window = bounds({ from, to });
-            if (!window) throw new TypeError('clip needs ordered UTC from/to with up to three fractional digits and a Z suffix');
+            const window = bounds(range);
+            if (!window) throw new TypeError('clip needs one ordered pair: UTC from/to or elapsed from_ms/to_ms');
             if (typeof idempotencyKey !== 'string' || idempotencyKey.length < 8 || idempotencyKey.length > 200
                 || /[^\x21-\x7e]/.test(idempotencyKey)) throw new TypeError('clip needs an idempotency key of 8–200 printable non-space ASCII characters');
             const response = await call({
                 method: 'POST', path: '/v1/clips', scope: CREATE, idempotencyKey, signal,
-                json: { stream: streamId, from, to },
+                json: { object_id: source, ...window.wire },
             });
             const result = clip(response, 202, undefined, window);
-            const location = `/v1/clips/${result.clip.id}`;
+            const location = `/v1/clips/${result.clip_object_id}`;
             if (response.headers.get('location') !== location) invalid(response, 'clip Location');
             return { result, location };
         },
         async clipStatus(clipId, { signal } = {}) {
-            const n = id(clipId, 'clip');
-            const response = await call({ path: `/v1/clips/${n}`, signal });
-            return clip(response, 200, n);
+            const clipObject = objectId(clipId, 'clip');
+            const response = await call({ path: `/v1/clips/${clipObject}`, signal });
+            return clip(response, 200, clipObject);
         },
     });
 }

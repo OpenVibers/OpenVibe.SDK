@@ -4,38 +4,45 @@ import type { OpenVibeClient } from './core';
 /** RFC 3339 UTC with uppercase Z and zero to three fractional digits. */
 export type TimelineUtc = string;
 export type TimelineSource = 'ram' | 'disk' | 'archive';
-export interface TimelineWindow {
+export interface TimelineUtcWindow {
     from: TimelineUtc;
     to: TimelineUtc;
 }
-export interface TimelineRange extends TimelineWindow {
-    sources: TimelineSource[];
+export interface TimelineElapsedWindow {
+    from_ms: number;
+    to_ms: number;
 }
-export interface TimelineGap extends TimelineWindow {
-    reason: 'restart' | 'unavailable';
-}
+/** A clip uses exactly one coordinate axis. Snapshots can carry both when UTC is verified. */
+export type TimelineWindow =
+    | (TimelineUtcWindow & { from_ms?: never; to_ms?: never })
+    | (TimelineElapsedWindow & { from?: never; to?: never });
+export type TimelineSpan = TimelineElapsedWindow & (TimelineUtcWindow | { from?: never; to?: never });
+export type TimelineRange = TimelineSpan & { sources: TimelineSource[] };
+export type TimelineGap = TimelineSpan & { reason: 'restart' | 'unavailable' };
 export interface TimelineMarker {
     id: string;
-    at: TimelineUtc;
+    at_ms: number;
+    at?: TimelineUtc;
     kind: 'highlight' | 'chapter' | 'restart';
 }
 export interface TimelineSnapshot {
-    stream: number;
+    object_id: string;
     started_at: TimelineUtc | null;
     snapshot_at: TimelineUtc;
     revision: number;
     live_edge_at: TimelineUtc | null;
+    live_edge_ms: number | null;
     ranges: TimelineRange[];
     gaps: TimelineGap[];
     markers: TimelineMarker[];
     hls: { url: string } | null;
-    thumbnails: { vtt_url: string; interval_seconds: 10 } | null;
+    thumbnails: { vtt_url: string; interval_seconds: number } | null;
 }
 
-/** Media's existing clip representation, bound to the Live tenant for UTC clips. */
+/** Media's existing clip representation. The status route does not use this legacy numeric id. */
 export interface TimelineClip {
     id: number;
-    app_id: 'live';
+    app_id: string;
     title: string;
     status: 'processing' | 'ready' | 'failed';
     visibility: 'public' | 'unlisted' | 'private';
@@ -49,11 +56,12 @@ export interface TimelineClip {
     will_retry?: boolean;
     [key: string]: unknown;
 }
-export interface TimelineClipResult extends TimelineWindow {
-    stream: number;
+export type TimelineClipResult = TimelineWindow & {
+    object_id: string;
+    clip_object_id: string;
     actual: TimelineWindow | null;
     clip: TimelineClip;
-}
+};
 export interface TimelineClipAcceptance {
     result: TimelineClipResult;
     /** The checked location of the clip status, not its media bytes or a promise it is ready. */
@@ -64,13 +72,14 @@ export interface TimelineClipOptions extends TimelineReadOptions {
     /** An 8–200 character non-space printable ASCII key. Reuse it after an ambiguous failure. */
     idempotencyKey: string;
 }
+export type TimelineThumbnails = { state: 'ready'; text: string } | { state: 'pending'; retryAfter: string };
 export interface TimelineClient {
-    readonly stream: number;
+    readonly objectId: string;
     get(options?: TimelineReadOptions): Promise<TimelineSnapshot>;
     hls(options?: TimelineReadOptions): Promise<string>;
-    thumbnails(options?: TimelineReadOptions): Promise<string>;
+    thumbnails(options?: TimelineReadOptions): Promise<TimelineThumbnails>;
     createClip(range: TimelineWindow, options: TimelineClipOptions): Promise<TimelineClipAcceptance>;
-    clipStatus(clipId: number | string, options?: TimelineReadOptions): Promise<TimelineClipResult>;
+    clipStatus(clipObjectId: string, options?: TimelineReadOptions): Promise<TimelineClipResult>;
 }
 
-export declare function createTimelineClient(client: Pick<OpenVibeClient, 'request'>, stream: number | string): TimelineClient;
+export declare function createTimelineClient(client: Pick<OpenVibeClient, 'request'>, objectId: string): TimelineClient;

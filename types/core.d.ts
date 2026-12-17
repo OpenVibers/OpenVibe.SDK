@@ -112,8 +112,8 @@ export interface Discovery {
 export interface OpenVibeClient {
     request<T = any>(opts: RequestOptions): Promise<ClientResponse<T>>;
     json<T = any>(opts: RequestOptions): Promise<T>;
-    /** Bind the Media timeline API to one Live stream, continuing this client's auth and trace. */
-    timeline(stream: number | string): TimelineClient;
+    /** Bind the timeline API to one canonical Media object, continuing this client's auth and trace. */
+    timeline(objectId: string): TimelineClient;
     discover(opts?: { force?: boolean }): Promise<Discovery>;
     discovery(): Discovery | null;
     origin(service: string): Promise<string>;
