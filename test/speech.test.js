@@ -18,9 +18,9 @@ const client = {
                 data: new Uint8Array([82, 73, 70, 70]).buffer,
             };
         }
-        if (opts.path === '/v1/audio/captions') return { data: { object_id: opts.json.object_id, kind: 'descriptions', track: 'WEBVTT', segments: [] } };
-        if (opts.path === '/v1/audio/descriptions') return { data: { cues: [{ start: 0, end: 2, text: '[waves]' }], explicit_removed: 1 } };
-        if (opts.path === '/v1/audio/translate') return { data: { lang: opts.json.lang, segments: opts.json.segments, cached: false } };
+        if (opts.path === '/v1/audio/captions') return { data: { object_id: opts.json.object_id, lang: opts.json.lang || 'en', kind: opts.json.kind || 'captions', found: false, segments: [] } };
+        if (opts.path === '/v1/audio/descriptions') return { data: { object_id: opts.json.object_id, lang: opts.json.lang || 'en', cues: [{ start: 0, end: 2, kind: 'sound', sound: 'waves' }], scene: 'none' } };
+        if (opts.path === '/v1/audio/translate') return { data: { object_id: opts.json.object_id, lang: opts.json.lang, source_lang: opts.json.source_lang || 'auto', segments: opts.json.segments.map((s) => ({ ...s, translation: s.text })), runs: ['run_t'] } };
         throw new Error('unexpected path ' + opts.path);
     },
 };
@@ -51,18 +51,22 @@ const client = {
     // captions / describe / translate: object ids and segments pass through untouched; consent only when true
     const caps = await speech.captions('obj_9', { lang: 'DE' });
     assert.equal(caps.object_id, 'obj_9');
+    assert.equal(caps.found, false, 'no stored track yet says so plainly');
     const capCall = calls.find((c) => c.path === '/v1/audio/captions');
     assert.equal(capCall.json.lang, 'de');
 
-    const desc = await speech.describe('obj_9', [{ start: 0, end: 1, text: 'hi', extra: 'drop' }], { consent: true, events: [{ at: 0, label: 'waves' }] });
-    assert.equal(desc.cues[0].text, '[waves]');
+    const desc = await speech.describe('obj_9', { events: [{ start_sec: 0, end_sec: 2, label: 'Waves', confidence: 0.9 }], scene_notes: [{ start: 3, end: 5, text: 'a pier' }], duration: 60 }, { consent: true });
+    assert.equal(desc.cues[0].sound, 'waves');
     const descCall = calls.find((c) => c.path === '/v1/audio/descriptions');
     assert.equal(descCall.json.consent, true);
-    assert.equal(descCall.json.segments[0].extra, undefined);
+    assert.equal(descCall.json.duration, 60);
+    assert.equal(descCall.json.events[0].label, 'Waves');
 
-    const tr = await speech.translate('obj_9', 'FR', [{ start: 0, end: 1, text: 'hi' }]);
+    // Translate: start/end aliases fold to from/to, extras dropped, words untouched.
+    const tr = await speech.translate('obj_9', 'FR', [{ start: 0, end: 1, text: 'hi', extra: 'drop' }, { from: 2, to: 3, text: 'there', speaker: 'Ana' }]);
     assert.equal(tr.lang, 'fr');
     const trCall = calls.find((c) => c.path === '/v1/audio/translate');
+    assert.deepStrictEqual(trCall.json.segments, [{ from: 0, to: 1, text: 'hi' }, { from: 2, to: 3, text: 'there', speaker: 'Ana' }]);
     assert.equal(trCall.json.consent, undefined);
 
     // MCP: the tool list names the five operations; mcpCall dispatches by name

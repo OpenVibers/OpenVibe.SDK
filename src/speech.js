@@ -3,9 +3,9 @@
  *
  *   speech.transcribe(audio, opts)  ai.transcribe run (live.stt via the router) -> {text, language, segments}
  *   speech.tts(text, opts)           POST /v1/audio/speech          -> Buffer (audio bytes), or {buffer, contentType, voice} with meta
- *   speech.captions(objectId, opts)  POST /v1/audio/captions        -> {track | segments, ...} (descriptions track by default)
- *   speech.describe(objectId, segs)  POST /v1/audio/descriptions    -> {denied, cues, explicit_removed, needs_consent (present when denied)}
- *   speech.translate(objectId, lang) POST /v1/audio/translate       -> {denied, lang, segments, cached, needs_consent}
+ *   speech.captions(objectId, opts)  POST /v1/audio/captions        -> the stored track ({found:false} when none built yet)
+ *   speech.describe(objectId, in)    POST /v1/audio/descriptions    -> {cues, scene} (sound cues from classifier events; scene lines model-rewritten only with consent)
+ *   speech.translate(objectId, lang) POST /v1/audio/translate       -> {segments with translation, runs}
  *
  * Transcription goes through the standard run (`ai.transcribe`, cache none, the audio is
  * not kept), so it carries the usual capabilities, metering and cost controls. The other
@@ -42,20 +42,25 @@ function audioDataUrl(audio, mime) {
     throw new OpenVibeError({ code: 'speech.audio_invalid', message: 'audio must be a Buffer, Uint8Array, base64 string, or data: URL' });
 }
 
+// Translate segments as the route reads them ({from, to, text, speaker?} in seconds); start/end
+// aliases from transcribe output are folded in, everything else is dropped, words untouched.
 const segmentsOf = (value) => {
-    const list = Array.isArray(value) ? value : (value && (value.segments || value.cues)) || [];
-    return list.filter((s) => s && typeof s.text === 'string').map((s) => ({
-        ...(typeof s.start === 'number' ? { start: s.start } : {}),
-        ...(typeof s.end === 'number' ? { end: s.end } : {}),
-        text: String(s.text).slice(0, 10000),
-    }));
+    const list = Array.isArray(value) ? value : (value && value.segments) || [];
+    const out = [];
+    for (const s of list) {
+        if (!s || typeof s.text !== 'string') continue;
+        const from = Number(s.from ?? s.start), to = Number(s.to ?? s.end);
+        if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || from < 0) continue;
+        out.push({ from, to, text: s.text.slice(0, 2000), ...(typeof s.speaker === 'string' && s.speaker ? { speaker: s.speaker.slice(0, 80) } : {}) });
+    }
+    return out;
 };
 
 const MCP_TOOLS = [
     { name: 'speech_transcribe', description: 'Transcribe audio to text with timestamps and the detected (or pinned) language.', inputSchema: { type: 'object', properties: { audio_base64: { type: 'string' }, mime: { type: 'string' }, language: { type: 'string' } }, required: ['audio_base64'] } },
     { name: 'speech_tts', description: 'Synthesize speech from text. Returns audio bytes (base64) and the voice used.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, voice: { type: 'string' }, language: { type: 'string' }, speed: { type: 'number' } }, required: ['text'] } },
     { name: 'speech_captions', description: 'Read the captions or descriptions track for a Media object id.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, lang: { type: 'string' }, kind: { type: 'string', enum: ['captions', 'descriptions'] } }, required: ['object_id'] } },
-    { name: 'speech_describe', description: 'Build an audio-description track for a Media object from its segments and scene events. Needs the owner\u2019s consent.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, segments: { type: 'array' }, events: { type: 'array' }, consent: { type: 'boolean' } }, required: ['object_id'] } },
+    { name: 'speech_describe', description: 'Build an audio-description track for a Media object from classifier events and scene notes. The model rewrites scene notes only with consent.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, events: { type: 'array' }, scene_notes: { type: 'array' }, speech_spans: { type: 'array' }, duration: { type: 'number' }, consent: { type: 'boolean' } }, required: ['object_id'] } },
     { name: 'speech_translate', description: 'Translate a Media object\u2019s segments into a language, cached per object and language. Needs the owner\u2019s consent.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, lang: { type: 'string' }, segments: { type: 'array' }, consent: { type: 'boolean' } }, required: ['object_id', 'lang'] } },
 ];
 
@@ -128,15 +133,22 @@ function createSpeechClient(client, defaults = {}) {
             return data;
         },
 
-        /** Build descriptions for an object from caller segments + scene events. Consent-gated server-side. */
-        async describe(objectId, segments, opts = {}) {
-            if (!objectId) throw new OpenVibeError({ code: 'speech.object_required', message: 'describe(objectId, segments): an object id is required' });
+        /**
+         * Build descriptions for an object: grounded sound cues from the caller's classifier events
+         * ({start_sec, end_sec, label, confidence}) plus scene notes fitted into speech silences.
+         * The model rewrites scene notes only with consent:true; without it they pass through.
+         */
+        async describe(objectId, input = {}, opts = {}) {
+            if (!objectId) throw new OpenVibeError({ code: 'speech.object_required', message: 'describe(objectId, input): an object id is required' });
+            const src = input && typeof input === 'object' ? input : {};
             const { data } = await request('/v1/audio/descriptions', {
                 object_id: String(objectId),
-                segments: segmentsOf(segments),
-                ...(Array.isArray(opts.events) ? { events: opts.events } : {}),
-                ...(opts.consent ? { consent: true } : {}),
-                ...(opts.lang ? { lang: opts.lang } : {}),
+                ...(Array.isArray(src.events) ? { events: src.events } : {}),
+                ...(Array.isArray(src.scene_notes) ? { scene_notes: src.scene_notes } : {}),
+                ...(Array.isArray(src.speech_spans) ? { speech_spans: src.speech_spans } : {}),
+                ...(Number.isFinite(Number(src.duration)) && Number(src.duration) > 0 ? { duration: Number(src.duration) } : {}),
+                ...(opts.consent || src.consent ? { consent: true } : {}),
+                ...(opts.lang || src.lang ? { lang: String(opts.lang || src.lang).toLowerCase().slice(0, 20) } : {}),
             }, opts);
             return data;
         },
@@ -146,7 +158,8 @@ function createSpeechClient(client, defaults = {}) {
             if (!objectId || !lang) throw new OpenVibeError({ code: 'speech.object_required', message: 'translate(objectId, lang, segments): object id and language are required' });
             const { data } = await request('/v1/audio/translate', {
                 object_id: String(objectId),
-                lang: String(lang).toLowerCase().slice(0, 16),
+                lang: String(lang).toLowerCase().slice(0, 20),
+                ...(opts.source_lang ? { source_lang: String(opts.source_lang).toLowerCase().slice(0, 20) } : {}),
                 segments: segmentsOf(segments),
                 ...(opts.consent ? { consent: true } : {}),
             }, opts);
@@ -165,7 +178,7 @@ function createSpeechClient(client, defaults = {}) {
                     return { audio_base64: made.buffer.toString('base64'), content_type: made.contentType, voice: made.voice };
                 }
                 case 'speech_captions': return speech.captions(args.object_id, { lang: args.lang, kind: args.kind });
-                case 'speech_describe': return speech.describe(args.object_id, args.segments || [], { events: args.events, consent: args.consent, lang: args.lang });
+                case 'speech_describe': return speech.describe(args.object_id, { events: args.events, scene_notes: args.scene_notes, speech_spans: args.speech_spans, duration: args.duration }, { consent: args.consent, lang: args.lang });
                 case 'speech_translate': return speech.translate(args.object_id, args.lang, args.segments || [], { consent: args.consent });
                 default: throw new OpenVibeError({ code: 'speech.tool_unknown', message: `unknown speech tool: ${name}` });
             }
