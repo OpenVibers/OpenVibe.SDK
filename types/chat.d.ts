@@ -149,6 +149,7 @@ export interface ChatClient {
     };
     dms: {
         list(opts?: Opts): Promise<Json>;
+        createForSubjects(subjectIds: string[], extra?: { name?: string }, opts?: Opts): Promise<Json>;
         create(userIds: number[], extra?: { name?: string }, opts?: Opts): Promise<Json>;
         get(id: number | string, opts?: Opts): Promise<Json | null>;
         messages(id: number | string, query?: { limit?: number; before?: number }, opts?: Opts): Promise<Json>;

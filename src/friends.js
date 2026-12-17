@@ -17,13 +17,23 @@
  * The person's own calls need their own token (list, add, accept, remove); subjects() needs a service
  * token holding network.friends.read. Browser-safe.
  */
-const enc = encodeURIComponent;
+const { normalizeUsername, displayUsername } = require('./usernames');
 
 /** The path segment a call names: a usr_ subject or a username. */
 function who(subjectOrUsername) {
-    const s = String(subjectOrUsername == null ? '' : subjectOrUsername).trim();
-    if (!s) throw new TypeError('friends: pass a usr_ subject or a username');
-    return enc(s);
+    if (typeof subjectOrUsername === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subjectOrUsername)) return subjectOrUsername;
+    const key = normalizeUsername(subjectOrUsername);
+    if (!key) throw new TypeError('friends: pass a usr_ subject or a username');
+    return key;
+}
+
+function safeCircle(circle) {
+    const result = { ...circle };
+    for (const field of ['mutual', 'requests', 'asked']) {
+        if (Array.isArray(result[field])) result[field] = result[field].map(p =>
+            p && 'display_name' in p ? { ...p, display_name: displayUsername(p.username, p.display_name) } : p);
+    }
+    return result;
 }
 
 function createFriendsClient(client, { baseUrl } = {}) {
@@ -35,7 +45,7 @@ function createFriendsClient(client, { baseUrl } = {}) {
          * { subject, friends, mutual, requests, asked } — each person with a name, a picture and
          * whether they are on an OpenVibe site now.
          */
-        list: () => call({ path: '/api/v1/me/friends' }),
+        list: () => call({ path: '/api/v1/me/friends' }).then(safeCircle),
 
         /** Add someone (a usr_ subject or a username). 201 when it is new, 200 when it was already added. */
         add: (subjectOrUsername) => call({ method: 'PUT', path: `/api/v1/me/friends/${who(subjectOrUsername)}` }),

@@ -78,13 +78,13 @@ run([
         await srv.close();
     }],
 
-    ['a name with a space or a slash is encoded, never pasted into the path', async () => {
+    ['reject malformed selectors locally; canonicalize valid handles, not subjects', async () => {
         const srv = await friendsStub();
         const friends = createFriendsClient(createClient({ network: srv.url, token: 'user-jwt' }));
-        await friends.add('two words');
-        assert.equal(srv.requests.at(-1).url, '/api/v1/me/friends/two%20words');
-        await friends.add('a/b');
-        assert.equal(srv.requests.at(-1).url, '/api/v1/me/friends/a%2Fb');
+        for (const bad of ['two words', 'a/b', ' bob ', 'Kevin', '..', ['bob']]) assert.throws(() => friends.add(bad), TypeError);
+        assert.equal(srv.requests.length, 0);
+        await friends.add('BOB');
+        assert.equal(srv.requests.at(-1).url, '/api/v1/me/friends/bob');
         await srv.close();
     }],
 

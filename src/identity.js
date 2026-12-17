@@ -8,7 +8,18 @@
  *   GET  /internal/identity/resolve?subject_id=usr_…  |  ?system=live&type=user&id=123
  *   POST /internal/identity/resolve-batch { subject_ids } | { system, type, ids }   (<= 500 per call)
  */
-const { isOpenVibeError } = require('./core/errors');
+const { OpenVibeError, isOpenVibeError } = require('./core/errors');
+const { displayUsername } = require('./usernames');
+const { createUsernameConsumer } = require('./username-consumer');
+
+function projection(value, subjectId) {
+    if (value === null) return null;
+    if (!value?.subject?.id || (subjectId && value.subject.id !== subjectId)) {
+        throw new OpenVibeError({ code: 'sdk.bad_response', message: 'Network returned a mismatched subject' });
+    }
+    if (value.subject.type !== 'user' || !('display_name' in value)) return value;
+    return { ...value, display_name: displayUsername(value.username, value.display_name) };
+}
 
 /** Manage the authenticated person's private, verified email addresses on Network. */
 function createAccountEmailsClient({ networkUrl = 'https://openvibe.network', getToken, fetchImpl = globalThis.fetch } = {}) {
@@ -88,7 +99,7 @@ function createIdentityClient(client, { baseUrl } = {}) {
             : { system: input.system, type: input.type || 'user', id: input.id != null ? String(input.id) : undefined };
         if (!query.subject_id && !(query.system && query.id)) throw new TypeError('resolve: pass { subjectId } or { system, id }');
         try {
-            return await call({ path: '/internal/identity/resolve', query });
+            return projection(await call({ path: '/internal/identity/resolve', query }), input.subjectId);
         } catch (err) {
             if (isOpenVibeError(err) && err.status === 404 && err.code === 'identity.subject_not_found') return null;
             throw err;
@@ -109,7 +120,13 @@ function createIdentityClient(client, { baseUrl } = {}) {
             const chunk = unique.slice(i, i + BATCH);
             const json = input.subjectIds ? { subject_ids: chunk } : { system: input.system, type: input.type || 'user', ids: chunk };
             const out = await call({ method: 'POST', path: '/internal/identity/resolve-batch', json, idempotent: true });
-            Object.assign(results, out && out.results);
+            for (const id of chunk) {
+                if (!out?.results || !Object.hasOwn(out.results, id)) {
+                    throw new OpenVibeError({ code: 'sdk.bad_response', message: 'Incomplete Network identity batch' });
+                }
+                const value = projection(out.results[id], input.subjectIds ? id : null);
+                Object.defineProperty(results, id, { value, enumerable: true, configurable: true, writable: true });
+            }
         }
         return results;
     }
@@ -124,4 +141,4 @@ function createIdentityClient(client, { baseUrl } = {}) {
     return { resolve, resolveBatch, isEmailVerified };
 }
 
-module.exports = { createIdentityClient, createAccountEmailsClient, createViewerClient };
+module.exports = { createUsernameConsumer, createIdentityClient, createAccountEmailsClient, createViewerClient };

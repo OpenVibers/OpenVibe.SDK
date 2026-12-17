@@ -1,8 +1,11 @@
+import type { Db, Tx } from './db';
+import type { UsernameSnapshot } from './usernames';
 import type { OpenVibeClient, SubjectRef } from './core';
 
 export interface SubjectProjection {
     subject: SubjectRef;
     network_user_id?: number;
+    identity_version?: number;
     network_anon_id?: number;
     username: string;
     display_name: string;
@@ -63,3 +66,19 @@ export declare function createViewerClient(opts?: {
   getToken?: (() => string | null | undefined | Promise<string | null | undefined>) | null;
   fetchImpl?: typeof fetch;
 }): ViewerClient;
+
+export type UsernameProjectionResult = 'applied' | 'absent' | 'stale';
+export interface UsernameConsumer {
+    schema(): string;
+    deliver(raw: string | Uint8Array | ArrayBufferView, headers: Record<string, any> | Headers, secret: string): Promise<UsernameProjectionResult | 'duplicate'>;
+    reconcile(identity: Pick<IdentityClient, 'resolveBatch'>, subjectIds: string[]): Promise<Record<string, UsernameProjectionResult>>;
+}
+export declare function createUsernameConsumer(opts: {
+    db: Db;
+    consumer: string;
+    inboxTable?: string;
+    /** SELECT subject_id, identity_version ... FOR UPDATE, excluding tombstones. */
+    readForUpdate: (tx: Tx, subjectId: string) => Promise<Pick<UsernameSnapshot, 'subject_id' | 'identity_version'> | null>;
+    /** Persist the snapshot and any durable projection work in tx; return affected row count. */
+    save: (tx: Tx, snapshot: UsernameSnapshot) => Promise<number>;
+}): UsernameConsumer;

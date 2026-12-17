@@ -768,6 +768,11 @@
       "import": "./esm/levels.mjs",
       "default": "./src/levels.js"
     },
+    "./usernames": {
+      "types": "./types/usernames.d.ts",
+      "import": "./esm/usernames.mjs",
+      "default": "./src/usernames.js"
+    },
     "./user-card": {
       "types": "./types/user-card.d.ts",
       "import": "./esm/user-card.mjs",

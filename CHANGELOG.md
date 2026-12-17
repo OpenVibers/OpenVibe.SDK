@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Network username status, guarded change and recovery, private snapshot consumer, canonical public resolution, immutable DM selectors and strict display spelling. Friend writes reject invalid selectors locally. See [rollout and compatibility](docs/usernames.md).
+
 ## 0.217.0 — 2026-12-16
 
 - `views.aggregate({ by_hour, people })` forwards Media's two new aggregate filters (Media #641): `by_hour` answers

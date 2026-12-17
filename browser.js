@@ -45,6 +45,7 @@ module.exports = {
     projects: require('./src/projects'),
     geo: require('./src/geo'),
     history: require('./src/history'),
+    usernames: require('./src/usernames'),
     userCard: require('./src/user-card'),
     player: require('./src/player'),
     agentSheet: require('./src/agent-sheet'),

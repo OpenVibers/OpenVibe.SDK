@@ -1,3 +1,4 @@
+import * as usernames from './usernames';
 import * as userCard from './user-card';
 import * as player from './player';
 import * as agentSheet from './agent-sheet';
@@ -88,11 +89,13 @@ export * as locker from './locker';
 export * as trust from './trust';
 export * as levels from './levels';
 
+export * as usernames from './usernames';
 export * as userCard from './user-card';
 export * as player from './player';
 
 declare const sdk: typeof core & {
     createWalletClient: typeof createWalletClient;
+    usernames: typeof usernames;
     userCard: typeof userCard;
     player: typeof player;
     auth: typeof auth; registry: typeof registry; modules: typeof modules; realtime: typeof realtime;
