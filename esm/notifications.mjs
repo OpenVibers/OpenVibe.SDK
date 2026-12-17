@@ -2,6 +2,6 @@
 import cjs from '../src/notifications.js';
 
 export const {
-    createNotificationsClient,
+    createNotificationsClient, MCP_TOOLS,
 } = cjs;
 export default cjs;

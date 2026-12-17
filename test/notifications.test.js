@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { stubServer, send, run } = require('./helpers');
 const { createClient } = require('../src/core');
-const { createNotificationsClient } = require('../src/notifications');
+const { createNotificationsClient, MCP_TOOLS } = require('../src/notifications');
 
 const ANA = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPQ';
 const GONE = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPR';
@@ -35,6 +35,49 @@ run([
         assert.deepEqual(await notifications.push({ userId: 7, title: 'direct' }), { sent: true, skipped: false });
         assert.equal(srv.requests.length, before + 1, 'a user id skips the resolve');
         await assert.rejects(notifications.push({ title: 'nobody' }), TypeError);
+        await srv.close();
+    }],
+
+    ['upsert posts the key with the resolved user id and maps created/muted; resolve maps 404; mute posts as the person', async () => {
+        const srv = await stubServer((req, res, body) => {
+            if (req.url.startsWith('/internal/identity/resolve')) {
+                const subject = new URL(req.url, 'http://x').searchParams.get('subject_id');
+                if (subject === ANA) return send(res, 200, { subject: { type: 'user', id: ANA }, network_user_id: 5, username: 'ana' });
+                return send(res, 404, { type: 'about:blank', title: 'Not found', status: 404, code: 'identity.subject_not_found' });
+            }
+            if (req.url === '/internal/notifications/upsert') {
+                const b = JSON.parse(body.toString());
+                if (b.key === 'muted:key') return send(res, 200, { ok: true, skipped: 'muted', key: b.key });
+                return send(res, b.key === 'fresh:key' ? 201 : 200, { ok: true, created: b.key === 'fresh:key', notification: { id: 'n1', notif_key: b.key, count: b.key === 'fresh:key' ? 1 : 8, state: b.state || 'active' } });
+            }
+            if (req.url === '/internal/notifications/resolve') {
+                const b = JSON.parse(body.toString());
+                if (b.key === 'gone:key') return send(res, 404, { ok: false, error: 'not_found' });
+                return send(res, 200, { ok: true, notification: { id: 'n1', state: 'resolved' } });
+            }
+            if (req.url === '/api/notifications/mute' || req.url === '/api/notifications/unmute') return send(res, 200, { ok: true, mute: JSON.parse(body.toString()) });
+            return send(res, 404, {});
+        });
+        const notifications = createNotificationsClient(createClient({ baseUrls: { network: srv.url }, token: 'svc' }));
+        const created = await notifications.upsert({ subjectId: ANA, key: 'fresh:key', type: 'STREAM_NO_SOUND', title: 'No sound', actions: [{ label: 'Fix it', url: 'https://openvibe.live/settings' }] });
+        assert.deepEqual(created, { sent: true, created: true, notification: { id: 'n1', notif_key: 'fresh:key', count: 1, state: 'active' } });
+        const bumped = srv.requests.find((r) => r.url === '/internal/notifications/upsert');
+        assert.deepEqual(JSON.parse(bumped.body.toString()), { type: 'STREAM_NO_SOUND', title: 'No sound', actions: [{ label: 'Fix it', url: 'https://openvibe.live/settings' }], key: 'fresh:key', user_id: 5 });
+        assert.deepEqual(await notifications.upsert({ userId: 5, key: 'muted:key', title: 'x' }), { sent: false, reason: 'muted', key: 'muted:key' }, 'a key the person muted skips');
+        assert.deepEqual(await notifications.upsert({ subjectId: GONE, key: 'fresh:key', title: 'x' }), { sent: false, reason: 'unknown_subject' });
+        await assert.rejects(notifications.upsert({ subjectId: ANA, title: 'no key' }), TypeError);
+        assert.deepEqual(await notifications.resolve({ subjectId: ANA, key: 'fresh:key' }), { resolved: true, notification: { id: 'n1', state: 'resolved' } });
+        assert.deepEqual(await notifications.resolve({ userId: 5, key: 'gone:key' }), { resolved: false, reason: 'not_found' });
+        assert.deepEqual(await notifications.resolve({ subjectId: GONE, key: 'fresh:key' }), { resolved: false, reason: 'unknown_subject' });
+        const asPerson = createNotificationsClient(createClient({ baseUrls: { network: srv.url }, token: 'usr-token' }));
+        assert.deepEqual(await asPerson.mute({ key: 'fresh:key' }), { ok: true, mute: { key: 'fresh:key' } });
+        const muteReq = srv.requests.find((r) => r.url === '/api/notifications/mute');
+        assert.equal(muteReq.headers.authorization, 'Bearer usr-token', 'the mute rides the person token the client carries');
+        await asPerson.unmute({ type: 'STREAM_NO_SOUND' });
+        assert.ok(srv.requests.some((r) => r.url === '/api/notifications/unmute' && JSON.parse(r.body.toString()).type === 'STREAM_NO_SOUND'));
+        await assert.rejects(asPerson.mute({}), TypeError);
+        assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['notifications_upsert', 'notifications_resolve', 'notifications_mute']);
+        assert.equal(notifications.mcpTools, MCP_TOOLS);
         await srv.close();
     }],
 
