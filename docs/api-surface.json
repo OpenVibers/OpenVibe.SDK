@@ -516,6 +516,13 @@
         "createSpaceClient"
       ]
     },
+    "speech": {
+      "object": [
+        "MCP_TOOLS",
+        "MIME_BY_EXT",
+        "createSpeechClient"
+      ]
+    },
     "startSpan": "function",
     "telemetry": {
       "object": [
@@ -1799,6 +1806,23 @@
   },
   "openvibe-sdk/space": {
     "createSpaceClient": "function"
+  },
+  "openvibe-sdk/speech": {
+    "MCP_TOOLS": "array",
+    "MIME_BY_EXT": {
+      "object": [
+        "flac",
+        "m4a",
+        "mp3",
+        "mp4",
+        "ogg",
+        "opus",
+        "wav",
+        "wave",
+        "webm"
+      ]
+    },
+    "createSpeechClient": "function"
   },
   "openvibe-sdk/sso": {
     "COOKIES": {

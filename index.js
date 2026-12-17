@@ -43,6 +43,7 @@ module.exports = {
     chat: require('./src/chat'),
     chatApps: require('./src/chat-apps'),
     ai: require('./src/ai'),
+    speech: require('./src/speech'),
     credentials: require('./src/credentials'),
     jobs: require('./src/jobs'),
     agents: require('./src/agents'),

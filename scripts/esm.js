@@ -22,6 +22,7 @@ const ENTRIES = {
     'locker-server.mjs': '../src/locker/server.js',
     'locker-vectors.mjs': '../src/locker/vectors.js',
     'index.mjs': '../index.js',
+    'speech.mjs': '../src/speech.js',
     'core.mjs': '../src/core/index.js',
     'auth.mjs': '../src/auth/index.js',
     'auth-browser.mjs': '../src/auth/browser.js',

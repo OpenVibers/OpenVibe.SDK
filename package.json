@@ -795,6 +795,11 @@
       "browser": "./src/agent-sheet.js",
       "import": "./esm/agent-sheet.mjs",
       "default": "./src/agent-sheet.js"
+    },
+    "./speech": {
+      "types": "./types/speech.d.ts",
+      "import": "./esm/speech.mjs",
+      "default": "./src/speech.js"
     }
   },
   "bin": {
