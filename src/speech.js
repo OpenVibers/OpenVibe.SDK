@@ -2,7 +2,7 @@
  * Client for OpenVibe.AI speech routes (M26, speech map steps 3-7):
  *
  *   speech.transcribe(audio, opts)  ai.transcribe run (live.stt via the router) -> {text, language, segments}
- *   speech.tts(text, opts)           POST /v1/audio/speech          -> Buffer (audio bytes), or {buffer, contentType, voice} with meta
+ *   speech.tts(text, {voice})        POST /v1/audio/speech          -> Buffer (audio bytes), or {buffer, contentType, voice, runId} with meta
  *   speech.captions(objectId, opts)  POST /v1/audio/captions        -> the stored track ({found:false} when none built yet)
  *   speech.describe(objectId, in)    POST /v1/audio/descriptions    -> {cues, scene} (sound cues from classifier events; scene lines model-rewritten only with consent)
  *   speech.translate(objectId, lang) POST /v1/audio/translate       -> {segments with translation, runs}
@@ -97,15 +97,21 @@ function createSpeechClient(client, defaults = {}) {
             return (res && res.run && res.run.output !== undefined) ? res.run.output : (res && res.output !== undefined ? res.output : res);
         },
 
-        /** Synthesize speech. Resolves a Buffer of audio, or {buffer, contentType, voice} with {meta:true}. */
+        /**
+         * Synthesize speech through POST /v1/audio/speech (OpenAI shape: model + input + voice,
+         * all required by the route). Resolves a Buffer of audio, or {buffer, contentType, voice,
+         * runId} with {meta:true}. An unknown voice id is refused by AI (404), never substituted.
+         */
         async tts(text, opts = {}) {
             if (typeof text !== 'string' || !text.trim()) throw new OpenVibeError({ code: 'speech.text_required', message: 'tts(text): non-empty text is required' });
+            if (!opts.voice) throw new OpenVibeError({ code: 'speech.voice_required', message: 'tts(text, { voice }): a voice id is required (the route has no default voice)' });
             const { res, data } = await client.request({
                 service: 'ai', path: '/v1/audio/speech', method: 'POST',
                 json: {
-                    text: text.slice(0, 5000),
-                    ...(opts.voice ? { voice: opts.voice } : {}),
-                    ...(opts.language ? { language: String(opts.language).toLowerCase().slice(0, 8) } : {}),
+                    model: opts.model || 'tts-1',
+                    input: text.slice(0, 4096),
+                    voice: opts.voice,
+                    response_format: opts.format || 'mp3',
                     ...(opts.speed ? { speed: opts.speed } : {}),
                     ...(opts.on_behalf_of ? { on_behalf_of: opts.on_behalf_of } : {}),
                 },
@@ -118,7 +124,8 @@ function createSpeechClient(client, defaults = {}) {
             return {
                 buffer,
                 contentType: (res.headers.get('content-type') || '').split(';')[0].trim() || null,
-                voice: res.headers.get('x-ov-voice') || null,
+                voice: opts.voice,
+                runId: res.headers.get('x-openvibe-run-id') || null,
             };
         },
 

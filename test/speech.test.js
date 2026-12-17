@@ -14,7 +14,7 @@ const client = {
         calls.push({ via: 'request', ...opts });
         if (opts.path === '/v1/audio/speech') {
             return {
-                res: { headers: { get: (h) => (h === 'content-type' ? 'audio/mpeg' : h === 'x-ov-voice' ? 'voice-7' : null) } },
+                res: { headers: { get: (h) => (h === 'content-type' ? 'audio/mpeg' : h === 'x-openvibe-run-id' ? 'run_tts_1' : null) } },
                 data: new Uint8Array([82, 73, 70, 70]).buffer,
             };
         }
@@ -40,12 +40,15 @@ const client = {
     const plain = await speech.tts('hello', { voice: 'voice-7' });
     assert.ok(Buffer.isBuffer(plain));
     assert.equal(plain[0], 82);
-    const meta = await speech.tts('hello', { meta: true });
+    const meta = await speech.tts('hello', { voice: 'voice-7', meta: true });
     assert.equal(meta.contentType, 'audio/mpeg');
     assert.equal(meta.voice, 'voice-7');
     const ttsCall = calls.filter((c) => c.path === '/v1/audio/speech')[0];
     assert.equal(ttsCall.responseType, 'arrayBuffer');
-    assert.equal(ttsCall.json.text, 'hello');
+    assert.deepStrictEqual(ttsCall.json, { model: 'tts-1', input: 'hello', voice: 'voice-7', response_format: 'mp3' },
+        'the OpenAI shape the route actually reads (model + input + voice)');
+    assert.equal(meta.runId, 'run_tts_1');
+    await assert.rejects(() => speech.tts('hello'), /voice id is required/, 'no voice: refused client-side, the route has no default');
     await assert.rejects(() => speech.tts('   '), /non-empty/);
 
     // captions / describe / translate: object ids and segments pass through untouched; consent only when true
@@ -71,7 +74,7 @@ const client = {
 
     // MCP: the tool list names the five operations; mcpCall dispatches by name
     assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['speech_transcribe', 'speech_tts', 'speech_captions', 'speech_describe', 'speech_translate']);
-    const viaMcp = await speech.mcpCall('speech_tts', { text: 'hi' });
+    const viaMcp = await speech.mcpCall('speech_tts', { text: 'hi', voice: 'voice-7' });
     assert.equal(viaMcp.voice, 'voice-7');
     assert.ok(viaMcp.audio_base64.length > 0);
     await assert.rejects(() => speech.mcpCall('nope', {}), /unknown speech tool/);
