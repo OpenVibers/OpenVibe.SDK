@@ -18,6 +18,37 @@ export interface SpeechClient {
     describe(objectId: string, input?: DescribeInput, opts?: { consent?: boolean; lang?: string }): Promise<DescribeResult>;
     translate(objectId: string, lang: string, segments: SpeechSegment[] | { segments?: SpeechSegment[] }, opts?: { consent?: boolean; source_lang?: string }): Promise<TranslateResult>;
     mcpCall(name: string, args?: Record<string, unknown>): Promise<unknown>;
+    /** Open the live-caption stream (/v1/audio/stream): segments in, timed cues out. */
+    stream(opts: SpeechStreamOpts): SpeechStreamHandle;
+}
+
+/** One caption cue from the live stream. */
+export interface SpeechStreamCue { type: 'cue'; fromMs: number; toMs: number; text: string; final: boolean; engine: string; language: string | null }
+export interface SpeechStreamReady { type: 'ready'; engine: string; language: string | null; segmentMs: number; format: string }
+export interface SpeechStreamOpts {
+    /** Token with ai.run.create (sent as access_token; WebSocket cannot set an Authorization header in browsers). */
+    token: string;
+    /** Full ws(s) URL of /v1/audio/stream; default: the client's baseUrl with a ws scheme. */
+    url?: string;
+    language?: string;
+    engine?: 'auto' | 'whisper' | 'deepgram';
+    format?: 'pcm16' | 'wav';
+    sampleRate?: number;
+    segmentMs?: number;
+    onCue?: (cue: SpeechStreamCue) => void;
+    onReady?: (frame: SpeechStreamReady) => void;
+    onError?: (frame: { type: 'error'; code: string; message: string } | Error) => void;
+    webSocketImpl?: typeof WebSocket;
+}
+export interface SpeechStreamHandle {
+    ready: Promise<SpeechStreamReady>;
+    cues: SpeechStreamCue[];
+    errors: Error[];
+    socket: WebSocket;
+    sendPcm(buf: Buffer | Uint8Array): void;
+    sendWav(buf: Buffer | Uint8Array): void;
+    flush(): Promise<unknown>;
+    close(): Promise<void>;
 }
 
 export declare const MCP_TOOLS: SpeechMcpTool[];

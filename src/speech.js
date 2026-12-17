@@ -12,6 +12,12 @@
  * four are first-party audio routes on OpenVibe.AI: descriptions and translate are
  * consent-gated on the object owner, and every one needs the matching ai.* capability.
  *
+ * Live captions travel the one streaming interface (M30 step 1): `speech.stream(opts)` opens
+ * /v1/audio/stream on OpenVibe.AI (hello/ready, PCM16 or WAV segments in, timed cues out) — the
+ * same wire protocol browser/Link engines will speak. It needs a token with ai.run.create passed
+ * as { token } (a WebSocket cannot borrow the HTTP client's per-request auth), delivered as the
+ * access_token query parameter.
+ *
  * `object_id` is the Media object the caller already works with; the caller passes the
  * segments it has (from transcribe - or its own captions) and this client never invents
  * or drops a word: translate chunks the list as given, describe adds cues only.
@@ -171,6 +177,99 @@ function createSpeechClient(client, defaults = {}) {
                 ...(opts.consent ? { consent: true } : {}),
             }, opts);
             return data;
+        },
+
+        /**
+         * stream(opts) -> handle { ready, cues, sendPcm(buf), sendWav(buf), flush(), close(), socket }
+         * Opens the live-caption socket on OpenVibe.AI (/v1/audio/stream). opts: { token (required,
+         * ai.run.create), url (full ws(s) URL; default: defaults.baseUrl with ws scheme +
+         * /v1/audio/stream), language (pinned), engine ('auto'|'whisper'|'deepgram'), format
+         * ('pcm16' default | 'wav'), sampleRate (16000), segmentMs (10000), onCue(cue), onReady(frame),
+         * onError(frame|Error), webSocketImpl }. Cues collect into handle.cues as they arrive;
+         * flush() resolves on the server's flushed frame; close() sends bye.
+         */
+        stream(opts = {}) {
+            const Impl = opts.webSocketImpl || globalThis.WebSocket;
+            if (typeof Impl !== 'function') {
+                throw new OpenVibeError({ code: 'speech.stream_unsupported', message: 'stream(): no WebSocket implementation available (Node >= 22 global WebSocket, or pass { webSocketImpl })' });
+            }
+            if (!opts.token) throw new OpenVibeError({ code: 'speech.token_required', message: 'stream({ token }): a token with ai.run.create is required' });
+            const base = opts.url || (defaults.baseUrl ? `${String(defaults.baseUrl).replace(/^http/, 'ws').replace(/\/+$/, '')}/v1/audio/stream` : null);
+            if (!base) throw new OpenVibeError({ code: 'speech.stream_url', message: 'stream(): pass { url } or construct the client with { baseUrl }' });
+            const url = `${base}${base.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(opts.token)}`;
+            const format = opts.format === 'wav' ? 'wav' : 'pcm16';
+            const socket = new Impl(url);
+            const cues = [];
+            const errors = [];
+            let readyResolve; let readyReject;
+            const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
+            ready.catch(() => { /* awaited by callers who care; never an unhandled rejection */ });
+            let flushedResolve = null;
+            const onFrame = (frame) => {
+                if (!frame || typeof frame !== 'object') return;
+                if (frame.type === 'ready') { readyResolve(frame); if (opts.onReady) opts.onReady(frame); }
+                else if (frame.type === 'cue') { cues.push(frame); if (opts.onCue) opts.onCue(frame); }
+                else if (frame.type === 'flushed') { if (flushedResolve) { const r = flushedResolve; flushedResolve = null; r(frame); } }
+                else if (frame.type === 'error') {
+                    const err = new OpenVibeError({ code: frame.code || 'speech.stream_error', message: frame.message || 'audio stream error' });
+                    errors.push(err);
+                    readyReject(err);
+                    if (opts.onError) opts.onError(frame);
+                }
+            };
+            const onMessage = (ev) => {
+                const data = ev && ev.data !== undefined ? ev.data : ev;
+                try { onFrame(JSON.parse(typeof data === 'string' ? data : String(data))); } catch { /* binary/other frames are server cues only as JSON */ }
+            };
+            const onErrorEvent = (ev) => {
+                const err = ev instanceof Error ? ev : new OpenVibeError({ code: 'speech.stream_error', message: 'audio stream socket error' });
+                errors.push(err);
+                readyReject(err);
+                if (opts.onError) opts.onError(err);
+            };
+            if (typeof socket.addEventListener === 'function') {
+                socket.addEventListener('open', () => socket.send(JSON.stringify({
+                    type: 'hello',
+                    ...(opts.language ? { language: String(opts.language).toLowerCase().slice(0, 16) } : {}),
+                    ...(opts.engine ? { engine: opts.engine } : {}),
+                    format,
+                    ...(format === 'pcm16' ? { sampleRate: opts.sampleRate || 16000 } : {}),
+                    ...(opts.segmentMs ? { segmentMs: opts.segmentMs } : {}),
+                })));
+                socket.addEventListener('message', onMessage);
+                socket.addEventListener('error', onErrorEvent);
+            } else {
+                socket.onopen = () => socket.send(JSON.stringify({
+                    type: 'hello',
+                    ...(opts.language ? { language: String(opts.language).toLowerCase().slice(0, 16) } : {}),
+                    ...(opts.engine ? { engine: opts.engine } : {}),
+                    format,
+                    ...(format === 'pcm16' ? { sampleRate: opts.sampleRate || 16000 } : {}),
+                    ...(opts.segmentMs ? { segmentMs: opts.segmentMs } : {}),
+                }));
+                socket.onmessage = onMessage;
+                socket.onerror = onErrorEvent;
+            }
+            const sendAudio = (buf) => {
+                if (!buf || !buf.length) return;
+                socket.send(buf);
+            };
+            return {
+                ready, cues, errors, socket,
+                sendPcm: sendAudio,
+                sendWav: sendAudio,
+                flush: () => new Promise((resolve) => { flushedResolve = resolve; socket.send(JSON.stringify({ type: 'flush' })); }),
+                close: () => new Promise((resolve) => {
+                    let done = false;
+                    const finish = () => { if (!done) { done = true; resolve(); } };
+                    try {
+                        if (typeof socket.addEventListener === 'function') socket.addEventListener('close', finish);
+                        else socket.onclose = finish;
+                        socket.send(JSON.stringify({ type: 'bye' }));
+                        setTimeout(() => { try { socket.close(); } catch { /* */ } finish(); }, 500).unref?.();
+                    } catch { finish(); }
+                }),
+            };
         },
 
         /** The MCP tool list fronting these routes, for a server that mounts them. */
