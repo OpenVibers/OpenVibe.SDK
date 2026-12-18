@@ -1,9 +1,9 @@
 'use strict';
 // openvibe-sdk/views (12-16): the two-count view client for Node and the browser — track (splits 20 a call), counts
-// (refs, real; splits 50 a call), aggregate and report.me — with a fake fetch; the older createViewsClient still works.
+// (refs, real; splits 50 a call), aggregate, retention and report.me — with a fake fetch; the older createViewsClient still works.
 const assert = require('assert');
 const {
-    createViewsClient, track, counts, aggregate, report, eventOf, refOf,
+    createViewsClient, track, counts, aggregate, retention, report, eventOf, refOf,
     MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH, DAYS, HOWS,
 } = require('../src/views');
 
@@ -35,7 +35,7 @@ const SVG = 'anon_9f2c1e7a4b';
     assert.strictEqual(MAX_BATCH, 20);
     assert.strictEqual(COUNTS_BATCH, 50);
     assert.deepStrictEqual(DAYS, [7, 30, 90]);
-    assert.ok(HOWS.includes('impression') && HOWS.includes('open') && HOWS.includes('watch'));
+    assert.ok(HOWS.includes('impression') && HOWS.includes('open') && HOWS.includes('watch') && HOWS.includes('chat'));
 
     // The older createViewsClient(client) stays for existing callers.
     {
@@ -67,6 +67,13 @@ const SVG = 'anon_9f2c1e7a4b';
         eventOf({ ref: { service: 'network', kind: 'feed', id: 'p1' }, how: 'bot', seconds: 0, agent: 'GPTBot' }),
         { ref: { service: 'network', kind: 'feed', id: 'p1' }, how: 'bot', seconds: 0, agent: 'GPTBot' },
     );
+    const SUBJECT = 'usr_01JZ00000000000000000000D1';
+    assert.deepStrictEqual(
+        eventOf({ ref: { service: 'chat', kind: 'dm', id: 'c1' }, how: 'chat', seconds: 0, subject: SUBJECT }),
+        { ref: { service: 'chat', kind: 'dm', id: 'c1' }, how: 'chat', seconds: 0, subject: SUBJECT },
+        'a service can record a person posting as engaged and name the person for Media to credit',
+    );
+    assert.throws(() => eventOf({ ref: { service: 'chat', kind: 'dm', id: 'c1' }, how: 'chat', seconds: 0, subject: 'not-a-subject' }), /subject is a person subject/);
     assert.throws(() => eventOf({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'scroll', seconds: 2 }), /how is/);
     assert.throws(() => refOf({ service: 'Media', kind: 'clip', id: '1' }), /service is a service id/);
     assert.throws(() => eventOf({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'watch', seconds: 1, session: 'short' }), /session is/);
@@ -98,6 +105,8 @@ const SVG = 'anon_9f2c1e7a4b';
         await track({ ref: { service: 'community', kind: 'post', id: '1' }, how: 'open', seconds: 0 }, { fetchImpl: fetch2 });
         assert.strictEqual(fetch2.calls[0].headers.Authorization, undefined);
         assert.strictEqual(fetch2.calls[0].body.events[0].session, undefined);
+        await track({ ref: { service: 'chat', kind: 'dm', id: '1' }, how: 'chat', seconds: 0, subject: SUBJECT }, { token: 'svctoken', fetchImpl: fetch2 });
+        assert.strictEqual(fetch2.calls[1].body.events[0].subject, SUBJECT, 'the posting person subject reaches Media');
         await assert.rejects(() => track([], { fetchImpl }), /at least one event/);
     }
 
@@ -172,6 +181,32 @@ const SVG = 'anon_9f2c1e7a4b';
         await assert.rejects(() => aggregate({ scope: 'creator', limit: 0, fetchImpl }), /limit is 1–500/);
     }
 
+    // retention: Media's 20-bucket watch-through curve, private to the creator, an admin or a service.
+    {
+        const fetchImpl = fakeFetch(() => ({ body: { buckets: Array.from({ length: 20 }, (_, i) => 100 - i) } }));
+        const out = await retention({ service: 'media', kind: 'vod', id: 42 }, { token: 'svctoken', baseUrl: 'https://media.test/', fetchImpl });
+        assert.strictEqual(fetchImpl.calls.length, 1);
+        const u = new URL(fetchImpl.calls[0].url);
+        assert.strictEqual(u.origin + u.pathname, 'https://media.test/api/v1/views/retention');
+        assert.strictEqual(u.searchParams.get('service'), 'media');
+        assert.strictEqual(u.searchParams.get('kind'), 'vod');
+        assert.strictEqual(u.searchParams.get('id'), '42');
+        assert.strictEqual(fetchImpl.calls[0].method, 'GET');
+        assert.strictEqual(fetchImpl.calls[0].headers.Authorization, 'Bearer svctoken');
+        assert.strictEqual(out.buckets.length, 20);
+        assert.strictEqual(out.buckets[0], 100);
+        await retention({ service: 'live', kind: 'stream', id: 's1' }, { token: () => 'fntoken', fetchImpl });
+        assert.strictEqual(fetchImpl.calls[1].headers.Authorization, 'Bearer fntoken');
+        await assert.rejects(() => retention({ service: 'media', kind: 'vod', id: '' }, { fetchImpl }), /id is 1/);
+        const forbidden = fakeFetch(() => ({ status: 403, body: { status: 403, code: 'views.retention', detail: "Only the item's creator, an admin or a service reads its retention" } }));
+        await assert.rejects(() => retention({ service: 'media', kind: 'vod', id: '42' }, { fetchImpl: forbidden }), (err) => {
+            assert.strictEqual(err.name, 'OpenVibeError');
+            assert.strictEqual(err.status, 403);
+            assert.strictEqual(err.code, 'views.retention');
+            return true;
+        });
+    }
+
     // report.me: Report's /api/v1/views/me with the person's token and 7, 30 or 90 days.
     {
         const fetchImpl = fakeFetch(() => ({ body: { subject: 'usr_x', days: 30, from: '2026-11-17', to: '2026-12-16', totals: { views: 10 }, previous: { from: '2026-10-18', to: '2026-11-16', totals: { views: 8 } }, change_pct: { views: 25 }, funnel: [], by_site: [], by_day: [], top_items: [] } }));
@@ -206,5 +241,5 @@ const SVG = 'anon_9f2c1e7a4b';
         });
     }
 
-    console.log('views: track splits 20, counts reads refs with real, aggregate reads Media and report.me reads Report');
+    console.log('views: track splits 20, counts reads refs with real, aggregate/retention read Media, report.me reads Report and chat is a how');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

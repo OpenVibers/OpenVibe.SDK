@@ -10,7 +10,7 @@ export interface ViewRef {
     creator?: string;
 }
 
-export type ViewHow = 'impression' | 'preview' | 'open' | 'watch' | 'live' | 'bot';
+export type ViewHow = 'impression' | 'preview' | 'open' | 'watch' | 'live' | 'chat' | 'bot';
 
 export interface ViewEvent {
     ref: ViewRef;
@@ -25,6 +25,8 @@ export interface ViewEvent {
     session?: string;
     /** A crawler's name for how: 'bot' (a first-party service only). */
     agent?: string;
+    /** The acting person's canonical Network subject (usr_…); Media honors it only from a service holding media.views.record for the ref's namespace. */
+    subject?: string;
 }
 
 export interface ViewResult {
@@ -46,6 +48,7 @@ export interface ViewRealCounts {
     engaged: number;
     completed: number;
     watch_seconds: number;
+    chats?: number;
     avg_watch_seconds: number | null;
     click_through: number | null;
     real_share: number | null;
@@ -194,6 +197,11 @@ export interface AggregateOptions extends ViewRequestOptions {
     people?: boolean;
 }
 
+export interface ViewRetention {
+    /** 20 mutually exclusive 5 % buckets: each bucket is the people whose furthest point fell in that span (not cumulative). */
+    buckets: number[];
+}
+
 export interface ReportMeOptions extends ViewRequestOptions {
     days?: 7 | 30 | 90;
 }
@@ -204,6 +212,8 @@ export function track(events: ViewEvent | ViewEvent[], options?: TrackOptions): 
 export function counts(refs: ViewRef | ViewRef[], options?: CountsOptions): Promise<{ counts: Record<string, ViewCounts> }>;
 /** Read Media's aggregate: per item, creator or site over days. */
 export function aggregate(options: AggregateOptions): Promise<ViewAggregate>;
+/** One item's watch-through curve (20 buckets); needs the creator's, an admin's or a service token. */
+export function retention(ref: ViewRef, options?: ViewRequestOptions): Promise<ViewRetention>;
 export const report: {
     /** The signed-in creator's own numbers from OpenVibe.Report (GET /api/v1/views/me). */
     me(options?: ReportMeOptions): Promise<ViewReportMe>;
