@@ -10,7 +10,7 @@ export interface ViewRef {
     creator?: string;
 }
 
-export type ViewHow = 'impression' | 'preview' | 'open' | 'watch' | 'live' | 'bot';
+export type ViewHow = 'impression' | 'preview' | 'open' | 'watch' | 'live' | 'chat' | 'bot';
 
 export interface ViewEvent {
     ref: ViewRef;
@@ -46,6 +46,7 @@ export interface ViewRealCounts {
     engaged: number;
     completed: number;
     watch_seconds: number;
+    chats?: number;
     avg_watch_seconds: number | null;
     click_through: number | null;
     real_share: number | null;
@@ -194,6 +195,11 @@ export interface AggregateOptions extends ViewRequestOptions {
     people?: boolean;
 }
 
+export interface ViewRetention {
+    /** 20 buckets (5 % each), the people whose furthest point reached that part of the item. */
+    buckets: number[];
+}
+
 export interface ReportMeOptions extends ViewRequestOptions {
     days?: 7 | 30 | 90;
 }
@@ -204,6 +210,8 @@ export function track(events: ViewEvent | ViewEvent[], options?: TrackOptions): 
 export function counts(refs: ViewRef | ViewRef[], options?: CountsOptions): Promise<{ counts: Record<string, ViewCounts> }>;
 /** Read Media's aggregate: per item, creator or site over days. */
 export function aggregate(options: AggregateOptions): Promise<ViewAggregate>;
+/** One item's watch-through curve (20 buckets); needs the creator's, an admin's or a service token. */
+export function retention(ref: ViewRef, options?: ViewRequestOptions): Promise<ViewRetention>;
 export const report: {
     /** The signed-in creator's own numbers from OpenVibe.Report (GET /api/v1/views/me). */
     me(options?: ReportMeOptions): Promise<ViewReportMe>;

@@ -31,7 +31,7 @@ A ref names an item in its owner's space:
 
 An event is `{ ref, how, seconds, start?, of_seconds?, session?, agent? }`:
 
-- `how`: `impression`, `preview`, `open`, `watch`, `live` (and `bot` with `agent`, a first-party service only).
+- `how`: `impression`, `preview`, `open`, `watch`, `live`, `chat` (a service records a person posting in a room, thread or reply as engaged; `seconds: 0`) and `bot` with `agent` (a first-party service only).
 - `seconds` is cumulative for the session and item: a heartbeat resends the growing number; a retry sends the same
   number and never counts twice.
 - `start: true` on a play or replay (a real start, not a resume).
@@ -91,6 +91,17 @@ const mine = await aggregate({ scope: 'creator', id: subject, days: 7, real: tru
   (adds `bots: [{ agent, views }]`, the crawlers that looked, in real answers for one item or one creator), `by_hour`
   (adds `hours` for the last 48 UTC hours), `by_kind` (adds `by_kind: [{ service, kind, views, …real }]`, grouped by
   service and kind) and `people` (adds `people` new vs returning for one item or one creator).
+
+## `retention(ref, { token, fetchImpl, baseUrl, signal })`
+
+Reads `GET https://openvibe.media/api/v1/views/retention?service=&kind=&id=`: one item's watch-through curve as 20
+buckets of 5 % each, the people whose furthest point reached that part of the item. A creator's own token, an
+admin's or a first-party service token can read it; anyone else gets a 403 `OpenVibeError` (`views.retention`).
+
+```js
+const { buckets } = await retention({ service: 'media', kind: 'vod', id: '42' }, { token: creatorToken });
+// buckets: [100, 82, 64, …] (20 numbers)
+```
 
 ## `report.me({ token, days, fetchImpl, baseUrl, signal })`
 
