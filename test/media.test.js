@@ -153,6 +153,16 @@ run([
         await assert.rejects(withActing.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: 5 }), TypeError);
         await assert.rejects(withActing.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: undefined }), TypeError);
         await assert.rejects(withActing.recordings.close('stream:2795', { actingUserId: null }), TypeError);
+        // null/undefined per-call options keep the configured actor (an app-scoped client makes app calls instead).
+        requests.length = 0;
+        await withActing.recordings.get('stream:2795', { actingUserId: null });
+        await withActing.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: null, userId: 5 });
+        assert.deepEqual(requests.map((r) => [r.method, r.url, r.userId]), [
+            ['GET', '/api/v1/live/recordings/stream%3A2795', '5'],
+            ['GET', '/api/v1/live/recordings/stream%3A2795', '5'],
+            ['POST', '/api/v1/live/clips', '5'],
+        ], 'null per-call identity preserves the configured acting user');
+        await assert.rejects(withActing.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: null, userId: 9 }), TypeError);
         await assert.rejects(withActing.files.delete('a', { actingUserId: '' }), TypeError);
         await assert.rejects(withActing.files.delete('a', { actingUserId: 'abc' }), TypeError);
         await assert.rejects(withActing.files.delete('a', { actingUserId: 0 }), TypeError);

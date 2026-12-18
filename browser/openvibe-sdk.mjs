@@ -3238,10 +3238,10 @@ function positiveUserId(value, context) {
     throw new TypeError(`${context}: acting/user id must be a positive integer`);
 }
 
-/** The effective acting user: per-call (when provided; undefined still means the client default) or the client's. */
+/** The effective acting user: a valid per-call id, else the client's configured id (null/undefined never drops it). */
 function effectiveActor(perCall, configured, context) {
     const has = !!perCall && Object.prototype.hasOwnProperty.call(perCall, 'actingUserId');
-    const raw = has && perCall.actingUserId !== undefined ? perCall.actingUserId : configured;
+    const raw = has && perCall.actingUserId != null ? perCall.actingUserId : configured;
     return raw == null ? null : positiveUserId(raw, context);
 }
 
