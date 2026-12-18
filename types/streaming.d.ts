@@ -59,15 +59,22 @@ export interface StreamingOffer {
 
 export interface StreamingOffers { stream_id: string; live: boolean; audience: Audience; offers: StreamingOffer[] }
 
+/** Server-owned policy. Transcoding is advertised or offered only when explicitly allowed. */
+export interface TranscodePolicy {
+    allowed: boolean;
+    /** Codecs the service advertises as transcode targets. */
+    targets?: string[];
+}
+
 export interface StreamingRegistry {
     ingest(adapter: IngestAdapter): StreamingRegistry;
     egress<S = any>(adapter: EgressAdapter<S>): StreamingRegistry;
     /** streaming.capabilities@1 */
-    capabilities(opts?: { transcode?: { allowed: boolean; targets?: string[] } }): StreamingCapabilities;
+    capabilities(): StreamingCapabilities;
     /** streaming.offer@1 */
     offers<S extends { id: string | number }>(stream: S, ctx: OffersContext): StreamingOffers;
     kinds(): string[];
     techs(): string[];
 }
 
-export function createStreamingRegistry(opts: { service: string }): StreamingRegistry;
+export function createStreamingRegistry(opts: { service: string; transcode?: TranscodePolicy }): StreamingRegistry;

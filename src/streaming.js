@@ -82,7 +82,7 @@ function classification(ctx) {
     return { audience, authorization: mode, live: live !== false };
 }
 
-function makeOffer(a, o, access) {
+function makeOffer(a, o, access, allowTranscode) {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
     // This subset cannot assert seekability. Do not put a DVR/seek descriptor on the wire
     // until the authorized caller can supply a verified canonical object, clock and ranges.
@@ -90,8 +90,10 @@ function makeOffer(a, o, access) {
     if (o.delivery !== undefined && o.delivery !== 'direct') return null;
     if ((o.audience !== undefined && o.audience !== access.audience)
         || (o.authorization !== undefined && o.authorization !== access.authorization)) return null;
+    const { path } = o;
+    if (!PATHS.includes(path) || (path === 'transcode' && !allowTranscode)) return null;
     const url = endpoint(o.url, OFFER_SCHEMES.get(a.tech) || ['https', 'wss']);
-    if (!url || !PATHS.includes(o.path)) return null;
+    if (!url) return null;
     const latency = o.latency_class === undefined ? a.latencyClass : o.latency_class;
     if (!LATENCY.includes(latency)) return null;
     const { container, mime } = o;
@@ -102,16 +104,22 @@ function makeOffer(a, o, access) {
     const codecs = codecList(o.codecs, 8);
     if (a.tech === 'jsmpeg' && (!codecs.length || codecs.some((c) => c !== 'mpeg1' && c !== 'mp2'))) return null;
     return {
-        tech: a.tech, url, latency_class: latency, path: o.path,
+        tech: a.tech, url, latency_class: latency, path,
         ...(container === undefined ? {} : { container }), ...(mime === undefined ? {} : { mime }),
         ...(codecs.length ? { codecs } : {}), ...(o.dvr === false ? { dvr: false } : {}),
         audience: access.audience, authorization: access.authorization, delivery: 'direct',
     };
 }
 
-function createStreamingRegistry({ service } = {}) {
+function createStreamingRegistry({ service, transcode } = {}) {
     if (typeof service !== 'string' || !SERVICE.test(service)) throw new TypeError('createStreamingRegistry: service must be a lower-case name');
     const ingests = new Map(), egresses = new Map();
+    // One registry policy, captured once. Per-request context and adapters cannot opt a
+    // path into transcoding when the service has not configured that work.
+    let policy = { allowed: false, targets: [] };
+    try {
+        if (transcode?.allowed === true) policy = { allowed: true, targets: codecList(transcode.targets) };
+    } catch { /* An invalid policy does not enable or advertise transcoding. */ }
 
     function ingest(adapter) {
         const { kind, codecs, url, enabled: on } = adapter || {};
@@ -131,7 +139,7 @@ function createStreamingRegistry({ service } = {}) {
         return api;
     }
 
-    function capabilities({ transcode = { allowed: false, targets: [] } } = {}) {
+    function capabilities() {
         const ingest = [], egress = [];
         for (const a of ingests.values()) {
             if (ingest.length >= MAX_ADAPTERS) break;
@@ -148,11 +156,7 @@ function createStreamingRegistry({ service } = {}) {
             try { egress.push({ tech: a.tech, codecs: codecList(a.codecs), latency_class: a.latencyClass, enabled: enabled(a.enabled) }); }
             catch { /* Unavailable adapter does not invalidate the rest of the descriptor. */ }
         }
-        let t = { allowed: false, targets: [] };
-        try {
-            if (transcode?.allowed === true) t = { allowed: true, targets: codecList(transcode.targets) };
-        } catch { /* Invalid policy is not an advertised transcode capability. */ }
-        return { service, ingest, egress, transcode: t };
+        return { service, ingest, egress, transcode: { allowed: policy.allowed, targets: [...policy.targets] } };
     }
 
     function offers(stream, ctx) {
@@ -168,7 +172,7 @@ function createStreamingRegistry({ service } = {}) {
             if (a.tech === 'dvr') continue;
             try {
                 if (!enabled(a.enabled)) continue;
-                const item = makeOffer(a, a.offer(stream, safeCtx), access);
+                const item = makeOffer(a, a.offer(stream, safeCtx), access, policy.allowed);
                 if (item) list.push(item);
             } catch { /* Unavailable adapter never blocks another valid offer. */ }
         }

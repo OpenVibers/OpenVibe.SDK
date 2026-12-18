@@ -59,7 +59,16 @@ run([
                     assert.equal(bundle.SDK_VERSION, ${JSON.stringify(pkg.version)});
                     assert.equal(typeof bundle.jobs.createJobsClient, 'function');
                     const built = bundle.streaming.createStreamingRegistry({ service: 'pack' });
-                    assert.deepEqual(built.offers({ id: 'source' }, { audience: 'public' }).offers, []);
+                    const open = { id: 'source' }, ctx = { audience: 'public' };
+                    const adapter = { tech: 'hls', latencyClass: 'low', offer: () => ({
+                        url: 'https://video.example.test/hls', path: 'transcode', container: 'fmp4',
+                    }) };
+                    built.egress(adapter);
+                    assert.equal(built.capabilities().transcode.allowed, false);
+                    assert.deepEqual(built.offers(open, ctx).offers, []);
+                    const optedIn = bundle.streaming.createStreamingRegistry({ service: 'pack', transcode: { allowed: true } }).egress(adapter);
+                    assert.equal(optedIn.capabilities().transcode.allowed, true);
+                    assert.equal(optedIn.offers(open, ctx).offers[0].path, 'transcode');
                     assert.equal(typeof bundle.tools.createToolsClient, 'function');
                     const { menuCard } = require('openvibe-sdk/menu');
                     const { createToolsClient } = require('openvibe-sdk/tools');

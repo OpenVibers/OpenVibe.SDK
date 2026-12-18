@@ -47,9 +47,31 @@ assert.deepEqual(caps.ingest[3], { kind: 'jsmpeg', codecs: ['mpeg1', 'mp2'], ena
 assert.deepEqual(caps.ingest.slice(4).map((a) => a.url), ['rtsps://[2001:db8::1]:7443/path', 'srt://ingest.example.test:9000']);
 assert.deepEqual(caps.transcode, { allowed: false, targets: [] });
 whipOn = true;
-caps = valid(CAPS, live.capabilities({ transcode: { allowed: true, targets: ['H264', 'mpeg1'] } }));
+caps = valid(CAPS, live.capabilities());
 assert.equal(caps.ingest[1].enabled, true);
-assert.deepEqual(caps.transcode, { allowed: true, targets: ['h264', 'mpeg1'] });
+assert.deepEqual(caps.transcode, { allowed: false, targets: [] });
+
+// A transcoding path is selectable only when the same registry reports it enabled.
+// An adapter or request cannot override server policy; remux/pass-through still work.
+function transcodeRegistry(transcode) {
+    const r = createStreamingRegistry({ service: 'live', transcode });
+    register(r, 'hls', { offer: () => direct({ path: 'transcode', container: 'fmp4', codecs: ['h264'] }) });
+    register(r, 'mp4', { offer: () => direct({ container: 'mp4' }) });
+    return r;
+}
+for (const policy of [undefined, { allowed: false, targets: ['h264'] }, { allowed: true, targets: 'invalid' }]) {
+    const r = transcodeRegistry(policy);
+    assert.deepEqual(valid(CAPS, r.capabilities()).transcode, { allowed: false, targets: [] });
+    assert.deepEqual(valid(OFFER, r.offers(STREAM, { ...PUBLIC, transcode: { allowed: true } })).offers.map(a => a.path), ['passthrough']);
+}
+const optedIn = { allowed: true, targets: ['H264', 'mpeg1'] };
+const transcodes = transcodeRegistry(optedIn);
+const advertised = valid(CAPS, transcodes.capabilities());
+assert.deepEqual(advertised.transcode, { allowed: true, targets: ['h264', 'mpeg1'] });
+advertised.transcode.targets.push('vp8');
+optedIn.allowed = false;
+assert.deepEqual(valid(CAPS, transcodes.capabilities()).transcode, { allowed: true, targets: ['h264', 'mpeg1'] });
+assert.deepEqual(valid(OFFER, transcodes.offers(STREAM, PUBLIC)).offers.map(a => a.path), ['transcode', 'passthrough']);
 
 const rtmp = valid(OFFER, live.offers({ id: 9, protocol: 'rtmp' }, PUBLIC));
 assert.deepEqual(rtmp, { stream_id: '9', live: true, audience: 'public', offers: [{
