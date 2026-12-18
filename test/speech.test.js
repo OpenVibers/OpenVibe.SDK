@@ -14,7 +14,7 @@ const client = {
         calls.push({ via: 'request', ...opts });
         if (opts.path === '/v1/audio/speech') {
             return {
-                res: { headers: { get: (h) => (h === 'content-type' ? 'audio/mpeg' : h === 'x-openvibe-run-id' ? 'run_tts_1' : null) } },
+                headers: { get: (h) => (h === 'content-type' ? 'audio/mpeg' : h === 'x-openvibe-run-id' ? 'run_tts_1' : null) },
                 data: new Uint8Array([82, 73, 70, 70]).buffer,
             };
         }
@@ -114,6 +114,30 @@ const client = {
         assert.strictEqual(createCall.timeoutMs, 30000, 'timeoutMs reaches the underlying call');
         const envelope = await speech2.transcribe(Buffer.from([1]), { wait: false });
         assert.strictEqual(envelope.run.status, 'running', 'wait:false resolves the create envelope as-is');
+    }
+
+    // One deadline across creation + polling (10:07): a result landing after the budget
+    // expires is late, never a success; a failed run rejects instead of resolving null.
+    {
+        const slowClient = {
+            async json(opts) {
+                if (opts.method === 'POST') return { run: { id: 'run_slow', status: 'running' } };
+                await new Promise((r) => setTimeout(r, 100));
+                return { run: { id: 'run_slow', status: 'succeeded', output: { text: 'late', language: 'en', segments: [] } } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        const speechSlow = createSpeechClient(slowClient);
+        await assert.rejects(() => speechSlow.transcribe(Buffer.from([1]), { timeoutMs: 5 }), /still .* after 5 ms/, 'a poll landing after the deadline is rejected as late');
+        const failClient = {
+            async json(opts) {
+                if (opts.method === 'POST') return { run: { id: 'run_f', status: 'running' } };
+                return { run: { id: 'run_f', status: 'failed', error: 'boom' } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        const speechFail = createSpeechClient(failClient);
+        await assert.rejects(() => speechFail.transcribe(Buffer.from([1]), { timeoutMs: 5000 }), (e) => e.code === 'speech.transcribe_failed' && e.run && e.run.status === 'failed', 'a failed run rejects, never resolves as a transcript');
     }
 
 

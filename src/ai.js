@@ -84,17 +84,26 @@ function createAiClient(client, defaults = {}) {
          */
         async waitFor(id, { intervalMs = 1000, timeoutMs = 120000, signal } = {}) {
             const until = Date.now() + timeoutMs;
+            // One deadline across the whole wait (10:07): never START a poll once the budget is
+            // spent, and a terminal answer that only lands after the deadline is late, not
+            // in-time -- except a batch run, which is never late (its pending run is returned).
+            const expired = (run) => {
+                if (run && run.latency_class === 'batch') return run;
+                throw new Error(`run ${id} still ${run ? run.status : 'unknown'} after ${timeoutMs} ms`);
+            };
             for (;;) {
+                if (signal && signal.aborted) throw new Error('aborted');
+                if (Date.now() >= until) return expired(null);
                 const got = await runs.get(id, { signal });
                 const run = got && (got.run || got);
                 if (!run) throw new Error(`run ${id} not found`);
-                if (TERMINAL.has(run.status)) return run;
-                if (Date.now() + intervalMs > until) {
-                    // A batch run is not late: it may take hours. The pending run is the answer for now.
-                    if (run.latency_class === 'batch') return run;
-                    throw new Error(`run ${id} still ${run.status} after ${timeoutMs} ms`);
+                if (TERMINAL.has(run.status)) {
+                    if (Date.now() > until && run.latency_class !== 'batch') return expired(run);
+                    return run;
                 }
-                await new Promise((r) => setTimeout(r, intervalMs));
+                const remaining = until - Date.now();
+                if (remaining <= 0) return expired(run);
+                await new Promise((r) => setTimeout(r, Math.min(intervalMs, remaining)));
                 if (signal && signal.aborted) throw new Error('aborted');
             }
         },

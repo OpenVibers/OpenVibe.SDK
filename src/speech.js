@@ -118,10 +118,23 @@ function createSpeechClient(client, defaults = {}) {
             });
             if (opts.wait === false) return res;
             const run = res && res.run;
+            // A failed/cancelled run is a failed transcript (10:07), never a null-output success.
+            const rejected = (r) => {
+                const err = new OpenVibeError({ code: 'speech.transcribe_failed', message: `transcription run ${r && r.id ? `${r.id} ` : ''}${(r && r.status) || 'failed'}${r && r.error ? `: ${r.error}` : ''}` });
+                err.run = r;
+                return err;
+            };
+            if (run && (run.status === 'failed' || run.status === 'cancelled')) throw rejected(run);
             if (run && (run.status === 'queued' || run.status === 'running')) {
                 const remaining = Math.max(0, totalMs - (Date.now() - startedAt));
                 const done = await aiClient().runs.waitFor(run.id, { timeoutMs: remaining, signal: opts.signal });
-                return (done && done.output !== undefined) ? done.output : done;
+                if (done && done.status === 'succeeded') return done.output !== undefined ? done.output : done;
+                if (done && (done.status === 'failed' || done.status === 'cancelled')) throw rejected(done);
+                // A batch run outlived the wait: its output does not exist yet -- say so with
+                // the run attached instead of resolving null as a transcript.
+                const err = new OpenVibeError({ code: 'speech.transcribe_pending', message: `transcription run ${done && done.id ? `${done.id} ` : ''}still ${(done && done.status) || 'running'} after the wait` });
+                err.run = done;
+                throw err;
             }
             return (run && run.output !== undefined) ? run.output : (res && res.output !== undefined ? res.output : res);
         },
@@ -134,7 +147,7 @@ function createSpeechClient(client, defaults = {}) {
         async tts(text, opts = {}) {
             if (typeof text !== 'string' || !text.trim()) throw new OpenVibeError({ code: 'speech.text_required', message: 'tts(text): non-empty text is required' });
             if (!opts.voice) throw new OpenVibeError({ code: 'speech.voice_required', message: 'tts(text, { voice }): a voice id is required (the route has no default voice)' });
-            const { res, data } = await client.request({
+            const { headers, data } = await client.request({
                 service: 'ai', path: '/v1/audio/speech', method: 'POST',
                 json: {
                     model: opts.model || 'tts-1',
@@ -152,9 +165,10 @@ function createSpeechClient(client, defaults = {}) {
             if (!opts.meta) return buffer;
             return {
                 buffer,
-                contentType: (res.headers.get('content-type') || '').split(';')[0].trim() || null,
+                // The raw client answers {headers, data} (core/client.js): metadata rides headers.
+                contentType: (headers.get('content-type') || '').split(';')[0].trim() || null,
                 voice: opts.voice,
-                runId: res.headers.get('x-openvibe-run-id') || null,
+                runId: headers.get('x-openvibe-run-id') || null,
             };
         },
 
