@@ -26,13 +26,15 @@
  *     -> { sent: true, created, notification } | { sent: false, reason: 'muted' | 'unavailable' | 'unknown_subject' }
  *   await notifications.resolve({ subjectId, key, expiresAt? })
  *     -> { resolved: true, notification } | { resolved: false, reason: 'not_found' | 'unknown_subject' }
- *   await notifications.mute({ key }) / .mute({ type })   (+ unmute) — the PERSON's own switch: call these on a
+ *   await notifications.mute({ key, service }) / .mute({ type })   (+ unmute) — the PERSON's own switch: call these on a
  *     client carrying their access token (createClient({ token })), like openvibe-sdk/projects; Network refuses
  *     a service token here.
  *
  * MCP: `notifications.mcpTools` (also exported as MCP_TOOLS) is the tool list for an MCP server fronting
  * these calls — notifications_upsert, notifications_resolve, notifications_mute (typed operation
- * mute|unmute + the person's user_token) — and `notifications.mcpCall(name, args)` dispatches them.
+ * mute|unmute; the person's identity comes from the authenticated request context passed as
+ * mcpCall(name, args, { userToken }), NEVER from a tool argument) — and
+ * `notifications.mcpCall(name, args, ctx)` dispatches them.
  */
 const { createIdentityClient } = require('./identity');
 const { OpenVibeError, isOpenVibeError } = require('./core/errors');
@@ -61,7 +63,7 @@ function assertUserToken(tok) {
 const MCP_TOOLS = [
     { name: 'notifications_upsert', description: 'Create or update one keyed notification for a person: the same recipient and key is one row, updated in place (sightings count, last update). Only the first creation pushes to their browser.', inputSchema: { type: 'object', properties: { subject_id: { type: 'string' }, user_id: { type: 'integer' }, key: { type: 'string' }, type: { type: 'string' }, title: { type: 'string' }, message: { type: 'string' }, url: { type: 'string' }, category: { type: 'string' }, priority: { type: 'string' }, icon: { type: 'string' }, service: { type: 'string' }, state: { type: 'string', enum: ['active', 'resolved'] }, severity: { type: 'string', enum: ['info', 'warning', 'error'] }, actions: { type: 'array' }, expires_at: { type: 'string' } }, required: ['key'] } },
     { name: 'notifications_resolve', description: 'Mark one keyed notification resolved for a person (shown resolved and read, optionally expiring later).', inputSchema: { type: 'object', properties: { subject_id: { type: 'string' }, user_id: { type: 'integer' }, key: { type: 'string' }, expires_at: { type: 'string' } }, required: ['key'] } },
-    { name: 'notifications_mute', description: "Mute or unmute a notification key (within its service) or type for the person whose user token is passed: repeated sightings then never surface (or surface again). Requires user_token, the person's own access token — a service token cannot mute for someone.", inputSchema: { type: 'object', properties: { operation: { type: 'string', enum: ['mute', 'unmute'] }, key: { type: 'string' }, type: { type: 'string' }, service: { type: 'string' }, user_token: { type: 'string' } }, required: ['operation', 'user_token'] } },
+    { name: 'notifications_mute', description: "Mute or unmute a notification key (within its service; a keyed mute requires service) or a whole type for the authenticated person: repeated sightings then never surface (or surface again). The person's identity comes from the authenticated request context, never from these arguments — a service token cannot mute for someone.", inputSchema: { type: 'object', properties: { operation: { type: 'string', enum: ['mute', 'unmute'] }, key: { type: 'string' }, type: { type: 'string' }, service: { type: 'string' } }, required: ['operation'] } },
 ];
 
 function createNotificationsClient(client, { baseUrl } = {}) {
@@ -121,6 +123,7 @@ function createNotificationsClient(client, { baseUrl } = {}) {
     // Network's dock routes refuse one too. Server-side the mute row dedupes (ON CONFLICT DO NOTHING).
     const muteCall = (verb) => async ({ key, type, service, userToken } = {}) => {
         if (!key && !type) throw new TypeError(`${verb}: pass { key } or { type }`);
+        if (key && !service) throw new TypeError(`${verb}: a keyed mute also needs { service } (the service the key belongs to)`);
         if (userToken != null) assertUserToken(userToken);
         return client.json({
             service: 'network', baseUrl, audience: 'openvibe.network',
@@ -137,17 +140,19 @@ function createNotificationsClient(client, { baseUrl } = {}) {
     /**
      * Callable MCP dispatch (M28 review): the same operations by their MCP tool names, so an MCP
      * server fronting a Network can answer tools/call from this client (no server-side /mcp on
-     * Network yet). notifications_mute is typed: operation 'mute' | 'unmute' plus the person's
-     * user_token, which is enforced (a service-shaped token never reaches Network).
+     * Network yet). notifications_mute is typed: operation 'mute' | 'unmute', and the person's
+     * identity comes from ctx.userToken, the authenticated request context OUTSIDE the tool
+     * arguments (a bearer is never a tool argument; one smuggled in args is ignored). A
+     * service-shaped token never reaches Network.
      */
-    async function mcpCall(name, args = {}) {
+    async function mcpCall(name, args = {}, ctx = {}) {
         switch (name) {
             case 'notifications_upsert': return upsert({ subjectId: args.subject_id, userId: args.user_id, key: args.key, type: args.type, title: args.title, message: args.message, url: args.url, category: args.category, priority: args.priority, icon: args.icon, service: args.service, state: args.state, severity: args.severity, actions: args.actions, expires_at: args.expires_at });
             case 'notifications_resolve': return resolve({ subjectId: args.subject_id, userId: args.user_id, key: args.key, expiresAt: args.expires_at });
             case 'notifications_mute': {
                 if (args.operation !== 'mute' && args.operation !== 'unmute') throw new OpenVibeError({ code: 'notifications.tool_args', message: "notifications_mute: operation must be 'mute' or 'unmute'" });
-                if (!args.user_token) throw new OpenVibeError({ code: 'notifications.user_token_required', message: "notifications_mute: pass user_token, the person's own access token" });
-                return (args.operation === 'mute' ? mute : unmute)({ key: args.key, type: args.type, service: args.service, userToken: args.user_token });
+                if (!ctx.userToken) throw new OpenVibeError({ code: 'notifications.user_token_required', message: "notifications_mute: the person's access token must come from the authenticated request context (ctx.userToken), not a tool argument" });
+                return (args.operation === 'mute' ? mute : unmute)({ key: args.key, type: args.type, service: args.service, userToken: ctx.userToken });
             }
             default: throw new OpenVibeError({ code: 'notifications.tool_unknown', message: `unknown notifications tool: ${name}` });
         }
