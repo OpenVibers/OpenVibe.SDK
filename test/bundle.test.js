@@ -45,6 +45,30 @@ run([
         assert.equal(esm.SDK_VERSION, require('../package.json').version);
     }],
 
+    ['its client keeps the original reason when an active fetch is aborted', async () => {
+        const sdk = await load();
+        let started;
+        let calls = 0;
+        const active = new Promise((resolve) => { started = resolve; });
+        const client = sdk.createClient({ retries: 0, fetch: (_url, { signal }) => new Promise((resolve, reject) => {
+            calls++;
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            started();
+        }) });
+        const ctrl = new AbortController();
+        const cause = new Error('browser caller stopped the fetch');
+        const pending = client.json({ url: 'https://example.invalid/active', signal: ctrl.signal });
+        await active;
+        ctrl.abort(cause);
+        await assert.rejects(pending, (err) => {
+            assert.ok(err instanceof sdk.OpenVibeError);
+            assert.equal(err.code, 'sdk.aborted');
+            assert.equal(err.cause, cause);
+            return true;
+        });
+        assert.equal(calls, 1);
+    }],
+
     ['it works: PKCE, an app sign-in URL, and a registry read through its own client', async () => {
         const sdk = await load();
         const pair = await sdk.auth.createPkcePair();

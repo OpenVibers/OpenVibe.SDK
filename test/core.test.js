@@ -96,14 +96,29 @@ run([
         await srv.close();
     }],
 
-    ['an abort signal stops the call without retries', async () => {
-        const srv = await stubServer(async (req, res) => { await sleep(300); send(res, 200, {}); });
-        const client = createClient({ baseUrls: { x: srv.url }, ...fast });
-        const ctrl = new AbortController();
-        setTimeout(() => ctrl.abort(), 30);
-        await assert.rejects(client.json({ service: 'x', path: '/a', signal: ctrl.signal }), { code: 'sdk.aborted' });
-        assert.equal(srv.requests.length, 1);
-        await srv.close();
+    ['an active fetch abort keeps the caller cause and is not retried', async () => {
+        for (const [cause, retries] of [[new Error('caller stopped the fetch'), 0], [false, 2]]) {
+            let started;
+            let calls = 0;
+            const active = new Promise((resolve) => { started = resolve; });
+            const client = createClient({ ...fast, retries, fetch: (_url, { signal }) => new Promise((resolve, reject) => {
+                calls++;
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                started();
+            }) });
+            const ctrl = new AbortController();
+            const pending = client.json({ url: 'https://example.invalid/active', signal: ctrl.signal });
+            await active;
+            ctrl.abort(cause);
+            await assert.rejects(pending, (err) => {
+                assert.ok(err instanceof OpenVibeError);
+                assert.equal(err.code, 'sdk.aborted');
+                assert.equal(err.cause, cause);
+                assert.equal(err.retryable, false);
+                return true;
+            });
+            assert.equal(calls, 1);
+        }
     }],
 
     ['connection refused -> retried, then sdk.network_error', async () => {

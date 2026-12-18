@@ -123,6 +123,13 @@ const RETRY_STATUS = new Set([408, 425, 429, 502, 503, 504]);
 const trimSlash = (s) => String(s).replace(/\/+$/, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Use the same caller cancellation error in preparation and during an active fetch. */
+function clientAbortError(signal, meta, label) {
+    const where = `${meta.method} ${(meta.url || '').split('?')[0]}`;
+    const reason = signal && signal.reason !== undefined ? signal.reason : new Error('aborted');
+    return new OpenVibeError({ ...meta, code: 'sdk.aborted', message: label ? `${where}: aborted during ${label}` : `${where}: aborted`, cause: reason });
+}
+
 function createClient(options = {}) {
     const shared = { discovery: null, discoveredAt: 0, inflight: null, warned: false };
     return build(normalize(options), shared, {});
@@ -268,6 +275,11 @@ function build(cfg, shared, ctx) {
         return Math.round(base / 2 + Math.random() * base / 2);
     }
 
+    /** Pre-aborted signals throw BEFORE preparation starts (10:40): no discovery, no token call. */
+    function throwIfAborted(signal, meta, label) {
+        if (signal && signal.aborted) throw clientAbortError(signal, meta, label);
+    }
+
     /**
      * Race a preparation promise against this call's deadline and the caller's signal
      * (10:29): discovery, the token provider and token invalidation spend the SAME budget
@@ -276,18 +288,6 @@ function build(cfg, shared, ctx) {
      * promise keeps running in the background; its late result is dropped and its
      * rejection is handled here, so nothing rejects unobserved.
      */
-    /** The caller's abort reason, preserved as the cause (10:40) -- never a generic text. */
-    function abortError(signal, meta, label) {
-        const where = `${meta.method} ${(meta.url || '').split('?')[0]}`;
-        const reason = signal && signal.reason !== undefined ? signal.reason : new Error('aborted');
-        return new OpenVibeError({ ...meta, code: 'sdk.aborted', message: label ? `${where}: aborted during ${label}` : `${where}: aborted`, cause: reason });
-    }
-
-    /** Pre-aborted signals throw BEFORE preparation starts (10:40): no discovery, no token call. */
-    function throwIfAborted(signal, meta, label) {
-        if (signal && signal.aborted) throw abortError(signal, meta, label);
-    }
-
     function boundedPrep(promise, deadline, signal, meta, label) {
         const where = `${meta.method} ${(meta.url || '').split('?')[0]}`;
         // Observe the raced promise FIRST (10:40): whichever side wins, its rejection is
@@ -302,7 +302,7 @@ function build(cfg, shared, ctx) {
                 if (signal) signal.removeEventListener('abort', onAbort);
                 fn(v);
             };
-            const onAbort = () => finish(reject, abortError(signal, meta, label));
+            const onAbort = () => finish(reject, clientAbortError(signal, meta, label));
             const timer = setTimeout(() => finish(reject, new OpenVibeError({ ...meta, code: 'sdk.deadline_exceeded', message: `${where}: deadline exceeded during ${label}` })), Math.max(0, deadline - Date.now()));
             if (signal) {
                 if (signal.aborted) { onAbort(); return; }
@@ -468,7 +468,7 @@ async function attemptOnce(fetchImpl, url, { method, headers, body, credentials,
         }
         return { res, data: await parseBody(res, responseType === 'response' ? undefined : responseType) };
     } catch (err) {
-        if (signal && signal.aborted) throw abortError(signal, meta);
+        if (signal && signal.aborted) throw clientAbortError(signal, meta);
         if (timedOut) throw new OpenVibeError({ ...meta, code: 'sdk.timeout', retryable: true, message: `${method} ${url.split('?')[0]}: no response within ${ms} ms`, cause: err });
         if (err && err.name === 'OpenVibeError') throw err;
         throw new OpenVibeError({ ...meta, code: 'sdk.network_error', retryable: true, message: `${method} ${url.split('?')[0]}: ${err && err.message ? err.message : 'network error'}`, cause: err });
@@ -512,7 +512,7 @@ const CODE_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/;
 
 class OpenVibeError extends Error {
     constructor({ message, code, status = 0, title, detail, type, requestId, traceId, errors, problem, retryable = false, cause, method, url } = {}) {
-        super(message || detail || title || code || 'OpenVibe request failed', cause ? { cause } : undefined);
+        super(message || detail || title || code || 'OpenVibe request failed', cause === undefined ? undefined : { cause });
         this.name = 'OpenVibeError';
         this.code = code || (status ? `http.${status}` : 'sdk.error');
         this.status = status;
