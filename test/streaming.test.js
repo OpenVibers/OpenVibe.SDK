@@ -1,77 +1,145 @@
 'use strict';
-// openvibe-sdk/streaming (0.219.0; plan-streaming-core-1218 step 4): one registry of a streaming server's ingest and
-// egress adapters, answering streaming.capabilities@1 and a stream's streaming.offer@1. Checks registration rules,
-// describable ingest URLs, offer URL hygiene (no query, fragment or user info; https/wss only), adapters that throw or
-// decline, audience/authorization from the caller only, and (when openvibe-contracts is installed) the contracts.
-const assert = require('assert');
+const assert = require('node:assert/strict');
+const contracts = require('openvibe-contracts');
 const { createStreamingRegistry } = require('../src/streaming');
+
+const OFFER = 'streaming.offer@1', CAPS = 'streaming.capabilities@1';
+assert.ok(contracts.schema(OFFER), 'the released offer schema is installed in CI');
+assert.ok(contracts.schema(CAPS), 'the released capabilities schema is installed in CI');
+function valid(id, doc) {
+    const check = contracts.validate(id, doc);
+    assert.ok(check.valid, JSON.stringify(check.errors));
+    return doc;
+}
+const PUBLIC = { audience: 'public' };
+const STREAM = { id: 's-9' };
+const direct = (props = {}) => ({ url: 'https://stream.example.test/watch', path: 'passthrough', ...props });
+const register = (r, tech, props) => r.egress({ tech, latencyClass: 'low', offer: () => direct(), ...props });
 
 const live = createStreamingRegistry({ service: 'live' });
 let whipOn = false;
-live.ingest({ kind: 'webrtc', codecs: () => ['opus', 'VP8', 'h264', 'h264'], url: 'wss://openvibe.live/ws/broadcast' })
-    .ingest({ kind: 'whip', codecs: ['opus', 'vp8', 'h264'], url: () => 'https://openvibe.live/whip', enabled: () => whipOn })
-    .ingest({ kind: 'rtmp', codecs: ['h264', 'aac'], url: 'rtmp://ingest.openvibe.live/live' })
-    .ingest({ kind: 'jsmpeg', codecs: ['mpeg1', 'mp2'], url: 'http://127.0.0.1:9710/push' });
-live.egress({ tech: 'webrtc', codecs: ['opus', 'vp8', 'h264'], latencyClass: 'realtime',
-    offer: (s) => (s.protocol === 'webrtc' ? { url: 'wss://openvibe.live/ws/broadcast', path: 'passthrough', container: 'rtp', dvr: false } : null) });
-live.egress({ tech: 'mse', codecs: ['h264', 'aac'], latencyClass: 'low',
-    offer: (s) => (s.protocol === 'rtmp' ? { url: `https://openvibe.live/api/streams/rtmp-proxy/${s.id}.flv`, path: 'remux', container: 'flv', mime: 'video/mp4; codecs="avc1.42E01E,mp4a.40.2"', codecs: ['h264', 'aac'] } : null) });
-live.egress({ tech: 'jsmpeg', codecs: ['mpeg1', 'mp2'], latencyClass: 'low',
-    offer: (s) => (s.protocol === 'jsmpeg' ? { url: 'wss://openvibe.live:9711', path: 'transcode', container: 'mpegts', codecs: ['mpeg1', 'mp2'], dvr: false } : null) });
+live.ingest({ kind: 'webrtc', codecs: () => ['opus', 'VP8', 'h264', 'h264'], url: 'wss://live.example.test/broadcast' })
+    .ingest({ kind: 'whip', codecs: ['opus', 'vp8', 'h264'], url: () => 'https://live.example.test/whip', enabled: () => whipOn })
+    .ingest({ kind: 'rtmp', codecs: ['h264', 'aac'], url: 'rtmp://ingest.example.test/live' })
+    .ingest({ kind: 'jsmpeg', codecs: ['mpeg1', 'mp2'], url: 'http://127.0.0.1:9710/push' })
+    .ingest({ kind: 'rtsp', url: 'rtsps://[2001:db8::1]:7443/path' })
+    .ingest({ kind: 'srt', url: 'srt://ingest.example.test:9000' });
+register(live, 'webrtc', { latencyClass: 'realtime',
+    offer: (s) => s.protocol === 'webrtc' ? direct({ url: 'wss://live.example.test/broadcast', container: 'rtp', dvr: false }) : null });
+register(live, 'mse', {
+    offer: (s) => s.protocol === 'rtmp' ? direct({ url: `https://live.example.test/play/${s.id}.flv`, path: 'remux', container: 'flv',
+        mime: 'video/mp4; codecs="avc1.42E01E,mp4a.40.2"', codecs: ['h264', 'aac'] }) : null });
+register(live, 'jsmpeg', { offer: (s) => s.protocol === 'jsmpeg' ? direct({
+    url: 'wss://live.example.test/jsmpeg', container: 'mpegts', codecs: ['mpeg1', 'mp2'], dvr: false }) : null });
 
-// Registration rules.
 assert.throws(() => createStreamingRegistry({ service: 'Live!' }), /service/);
-assert.throws(() => live.ingest({ kind: 'RTMP' }), /bad kind/);
+assert.throws(() => live.ingest({ kind: 'RTMP' }), /kind/);
 assert.throws(() => live.ingest({ kind: 'rtmp' }), /already registered/);
 assert.throws(() => live.egress({ tech: 'hls', latencyClass: 'slow', offer: () => null }), /latencyClass/);
 assert.throws(() => live.egress({ tech: 'hls', latencyClass: 'standard' }), /offer/);
-assert.deepStrictEqual(live.kinds(), ['webrtc', 'whip', 'rtmp', 'jsmpeg']);
-assert.deepStrictEqual(live.techs(), ['webrtc', 'mse', 'jsmpeg']);
+assert.deepEqual(live.kinds(), ['webrtc', 'whip', 'rtmp', 'jsmpeg', 'rtsp', 'srt']);
+assert.deepEqual(live.techs(), ['webrtc', 'mse', 'jsmpeg']);
 
-// Capabilities: codecs lower-cased and once each; enabled follows the switch; an http URL is left out.
-let caps = live.capabilities();
-assert.deepStrictEqual(caps.ingest[0], { kind: 'webrtc', codecs: ['opus', 'vp8', 'h264'], url: 'wss://openvibe.live/ws/broadcast', enabled: true });
-assert.strictEqual(caps.ingest[1].enabled, false, 'WHIP off says so');
+let caps = valid(CAPS, live.capabilities());
+assert.deepEqual(caps.ingest[0], { kind: 'webrtc', codecs: ['opus', 'vp8', 'h264'], url: 'wss://live.example.test/broadcast', enabled: true });
+assert.equal(caps.ingest[1].enabled, false);
+assert.deepEqual(caps.ingest[3], { kind: 'jsmpeg', codecs: ['mpeg1', 'mp2'], enabled: true });
+assert.deepEqual(caps.ingest.slice(4).map((a) => a.url), ['rtsps://[2001:db8::1]:7443/path', 'srt://ingest.example.test:9000']);
+assert.deepEqual(caps.transcode, { allowed: false, targets: [] });
 whipOn = true;
-caps = live.capabilities();
-assert.strictEqual(caps.ingest[1].enabled, true, 'and follows the switch at answer time');
-assert.deepStrictEqual(caps.ingest[3], { kind: 'jsmpeg', codecs: ['mpeg1', 'mp2'], enabled: true }, 'an http URL is not describable: left out');
-assert.deepStrictEqual(caps.egress.map((e) => `${e.tech}:${e.latency_class}`), ['webrtc:realtime', 'mse:low', 'jsmpeg:low']);
-assert.deepStrictEqual(caps.transcode, { allowed: false, targets: [] });
-assert.deepStrictEqual(live.capabilities({ transcode: { allowed: true, targets: ['H264', 'mpeg1'] } }).transcode, { allowed: true, targets: ['h264', 'mpeg1'] });
+caps = valid(CAPS, live.capabilities({ transcode: { allowed: true, targets: ['H264', 'mpeg1'] } }));
+assert.equal(caps.ingest[1].enabled, true);
+assert.deepEqual(caps.transcode, { allowed: true, targets: ['h264', 'mpeg1'] });
 
-// Offers: each adapter that serves the stream adds one; public and anonymous by default.
-const rtmp = live.offers({ id: 9, protocol: 'rtmp' });
-assert.deepStrictEqual(rtmp, { stream_id: '9', live: true, audience: 'public', offers: [{ tech: 'mse', url: 'https://openvibe.live/api/streams/rtmp-proxy/9.flv', latency_class: 'low', path: 'remux', container: 'flv', mime: 'video/mp4; codecs="avc1.42E01E,mp4a.40.2"', codecs: ['h264', 'aac'], audience: 'public', authorization: 'anonymous', delivery: 'direct' }] });
-assert.strictEqual(live.offers({ id: 5, protocol: 'webrtc' }).offers[0].dvr, false);
-assert.deepStrictEqual(live.offers({ id: 1, protocol: 'carrier-pigeon' }).offers, []);
+const rtmp = valid(OFFER, live.offers({ id: 9, protocol: 'rtmp' }, PUBLIC));
+assert.deepEqual(rtmp, { stream_id: '9', live: true, audience: 'public', offers: [{
+    tech: 'mse', url: 'https://live.example.test/play/9.flv', latency_class: 'low', path: 'remux',
+    container: 'flv', mime: 'video/mp4; codecs="avc1.42E01E,mp4a.40.2"', codecs: ['h264', 'aac'],
+    audience: 'public', authorization: 'anonymous', delivery: 'direct',
+}] });
+assert.equal(valid(OFFER, live.offers({ id: 5, protocol: 'webrtc' }, PUBLIC)).offers[0].dvr, false);
+assert.equal(valid(OFFER, live.offers({ id: 5, protocol: 'jsmpeg' }, PUBLIC)).offers[0].container, 'mpegts');
+assert.deepEqual(valid(OFFER, live.offers({ id: 1, protocol: 'unsupported' }, PUBLIC)).offers, []);
 
-// Offer URL hygiene and broken adapters.
-const odd = createStreamingRegistry({ service: 'openre' });
-odd.egress({ tech: 'leaky', latencyClass: 'low', offer: () => ({ url: 'https://x.example/p?token=abc' }) });
-odd.egress({ tech: 'userinfo', latencyClass: 'low', offer: () => ({ url: 'https://u:p@x.example/p' }) });
-odd.egress({ tech: 'plain', latencyClass: 'low', offer: () => ({ url: 'http://x.example/p' }) });
-odd.egress({ tech: 'thrower', latencyClass: 'low', offer: () => { throw new Error('boom'); } });
-odd.egress({ tech: 'off', latencyClass: 'low', enabled: false, offer: () => ({ url: 'https://x.example/off' }) });
-odd.egress({ tech: 'good', latencyClass: 'standard', offer: () => ({ url: 'https://x.example/live.m3u8', path: 'weird', audience: 'private', authorization: 'session', delivery: 'authorized_exchange' }) });
-const o = odd.offers({ id: 'abc' });
-assert.deepStrictEqual(o.offers.map((x) => x.tech), ['good'], 'a query, user info, http, a throw and a switched-off adapter all drop out');
-assert.deepStrictEqual([o.offers[0].path, o.offers[0].audience, o.offers[0].authorization, o.offers[0].delivery], ['passthrough', 'public', 'anonymous', 'direct'], 'an adapter cannot widen access or choose its delivery');
+const endpointChecks = createStreamingRegistry({ service: 'openre' });
+const malformed = ['http://stream.example.test/watch', 'https://stream.example.test:0/watch', 'https://stream.example.test/path?',
+    'https://stream.example.test/path#', ' https://stream.example.test/path', 'https://stream.example.test/path?setting=preview',
+    'https://stream.example.test/path#chapter', 'https://viewer@stream.example.test/path', 'https://stream.example.test/%zz',
+    'https://stream.example.test/' + 'a'.repeat(2048)];
+for (const [i, url] of malformed.entries()) register(endpointChecks, 'invalid-' + i, { offer: () => direct({ url }) });
+register(endpointChecks, 'hls', { offer: () => direct({ url: 'wss://stream.example.test/playlist' }) });
+register(endpointChecks, 'whep', { offer: () => direct({ url: 'wss://stream.example.test/whep' }) });
+register(endpointChecks, 'mp4', { offer: () => direct({ url: 'wss://stream.example.test/clip.mp4' }) });
+register(endpointChecks, 'webrtc', { offer: () => direct({ container: 'flv' }) });
+register(endpointChecks, 'mse', { offer: () => direct({ container: 'flv', mime: 'video/webm; codecs="vp8"' }) });
+register(endpointChecks, 'jsmpeg', { offer: () => direct({ url: 'wss://stream.example.test/jsmpeg', codecs: ['h264'] }) });
+register(endpointChecks, 'wrong-path', { offer: () => direct({ path: 'unknown' }) });
+register(endpointChecks, 'dvr', { offer: () => direct({ dvr: false }) });
+register(endpointChecks, 'seek-claim', { offer: () => direct({ dvr: true, seek_ranges: [{ from_ms: 0, to_ms: 1000 }] }) });
+register(endpointChecks, 'bare-ranges', { offer: () => direct({ seek_ranges: [{ from_ms: 0, to_ms: 1000 }] }) });
+register(endpointChecks, 'exchange', { offer: () => direct({ delivery: 'authorized_exchange' }) });
+register(endpointChecks, 'good');
+const clean = valid(OFFER, endpointChecks.offers(STREAM, PUBLIC));
+assert.deepEqual(clean.offers.map((a) => a.tech), ['good']);
+assert.ok(!valid(CAPS, endpointChecks.capabilities()).egress.some((a) => a.tech === 'dvr'));
+assert.equal(contracts.validate(OFFER, { ...clean, offers: [{ ...clean.offers[0], dvr: true, seek_ranges: [{ from_ms: 0, to_ms: 1000 }] }] }).valid, false,
+    'the released schema actually rejects a DVR claim without the observed clock');
+const wrongIngest = createStreamingRegistry({ service: 'openre' });
+wrongIngest.ingest({ kind: 'whip', url: 'wss://ingest.example.test/whip' })
+    .ingest({ kind: 'rtmp', url: 'rtmp://ingest.example.test/publish?setting=preview' })
+    .ingest({ kind: 'rtsp', url: 'rtsp://viewer@ingest.example.test/publish' })
+    .ingest({ kind: 'new', url: 'wss://ingest.example.test/publish' });
+assert.deepEqual(valid(CAPS, wrongIngest.capabilities()).ingest.map((a) => a.url), [undefined, undefined, undefined, 'wss://ingest.example.test/publish']);
 
-// Audience and authorization come from the caller, and must fit together.
-const unlisted = odd.offers({ id: 'abc' }, { audience: 'unlisted', authorization: 'exact_link' });
-assert.deepStrictEqual([unlisted.audience, unlisted.offers[0].audience, unlisted.offers[0].authorization], ['unlisted', 'unlisted', 'exact_link']);
-assert.strictEqual(odd.offers({ id: 'abc' }, { audience: 'private' }).offers[0].authorization, 'session', 'a private stream defaults to a session');
-assert.throws(() => odd.offers({ id: 'abc' }, { audience: 'private', authorization: 'anonymous' }), /does not fit/);
-assert.throws(() => odd.offers({ id: 'abc' }, { audience: 'everyone' }), /does not fit/);
+const failure = () => { throw new Error('adapter unavailable'); };
+const resilient = createStreamingRegistry({ service: 'live' });
+resilient.ingest({ kind: 'webrtc', url: failure })
+    .ingest({ kind: 'rtmp', codecs: failure })
+    .ingest({ kind: 'rtsp', enabled: failure })
+    .ingest({ kind: 'srt', codecs: ['h264'] });
+register(resilient, 'broken-enable', { enabled: failure });
+register(resilient, 'broken-codecs', { codecs: failure, offer: () => direct({ codecs: {} }) });
+register(resilient, 'broken-result', { offer: () => ({ get url() { return failure(); } }) });
+register(resilient, 'broken-offer', { offer: failure });
+register(resilient, 'off', { enabled: false });
+register(resilient, 'good');
+const resilientCaps = valid(CAPS, resilient.capabilities());
+assert.deepEqual(resilientCaps.ingest.map((a) => a.kind), ['srt']);
+assert.ok(!resilientCaps.egress.some((a) => ['broken-enable', 'broken-codecs'].includes(a.tech)));
+assert.deepEqual(valid(OFFER, resilient.offers(STREAM, PUBLIC)).offers.map((a) => a.tech), ['good']);
 
-// The contracts, when openvibe-contracts with the streaming contracts is installed (a dev dependency elsewhere).
-let contracts = null;
-try { contracts = require('openvibe-contracts'); contracts.schema('streaming.offer@1'); } catch { contracts = null; }
-if (contracts) {
-    for (const d of [live.offers({ id: 9, protocol: 'rtmp' }), live.offers({ id: 5, protocol: 'webrtc' }), live.offers({ id: 3, protocol: 'jsmpeg' })]) {
-        const r = contracts.validate('streaming.offer@1', d); assert.ok(r.valid, JSON.stringify(r.errors).slice(0, 300));
-    }
-    const r = contracts.validate('streaming.capabilities@1', live.capabilities()); assert.ok(r.valid, JSON.stringify(r.errors).slice(0, 300));
+const authorized = createStreamingRegistry({ service: 'chat' });
+const caller = { audience: 'private', authorization: 'session', live: false, marker: 'one' };
+register(authorized, 'read-only', { offer(_stream, c) {
+    assert.ok(Object.isFrozen(c));
+    assert.equal(c.marker, 'one');
+    assert.equal(c.authorization, 'session');
+    return direct();
+} });
+register(authorized, 'conflicting-access', { offer: () => direct({ audience: 'public', authorization: 'anonymous' }) });
+assert.throws(() => authorized.offers(STREAM), /supply the current audience/);
+for (const audience of ['private', 'unlisted']) assert.throws(() => authorized.offers(STREAM, { audience }), /explicit authorization/);
+assert.throws(() => authorized.offers(STREAM, { audience: 'private', authorization: 'anonymous' }), /fit/);
+assert.throws(() => authorized.offers(STREAM, { audience: 'public', authorization: null }), /fit/);
+assert.throws(() => authorized.offers(STREAM, { audience: 'everyone' }), /supply/);
+assert.throws(() => authorized.offers({}, PUBLIC), /stream id/);
+assert.throws(() => authorized.offers({ id: '???' }, PUBLIC), /stream id/);
+assert.throws(() => authorized.offers({ id: 0 }, PUBLIC), /stream id/);
+const scoped = valid(OFFER, authorized.offers(STREAM, caller));
+assert.deepEqual(scoped.offers.map((o) => [o.tech, o.audience, o.authorization, o.delivery]), [['read-only', 'private', 'session', 'direct']]);
+assert.equal(scoped.live, false);
+const directUnlisted = valid(OFFER, resilient.offers(STREAM, { audience: 'unlisted', authorization: 'exact_link' }));
+assert.equal(directUnlisted.offers[0].authorization, 'exact_link');
+
+const bounded = createStreamingRegistry({ service: 'live' });
+for (let i = 0; i < 40; i++) {
+    bounded.ingest({ kind: 'input-' + i });
+    register(bounded, 'output-' + i);
 }
-console.log(`streaming: registry rules, capabilities, offers, URL hygiene, caller-only access${contracts ? ', contracts valid' : ''}`);
+caps = valid(CAPS, bounded.capabilities());
+assert.equal(caps.ingest.length, 32);
+assert.equal(caps.egress.length, 32);
+const choices = valid(OFFER, bounded.offers(STREAM, PUBLIC)).offers;
+assert.deepEqual(choices.map((a) => a.tech), Array.from({ length: 16 }, (_, i) => 'output-' + i));
+
+console.log('streaming: released Contracts validation, truthful bounded direct paths, caller classification, and adapter isolation');

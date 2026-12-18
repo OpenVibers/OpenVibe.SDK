@@ -1,126 +1,181 @@
 'use strict';
 
 /**
- * openvibe-sdk/streaming — one registry of a streaming server's adapters (plan-streaming-core-1218 step 4; the owner,
- * 12-18: streaming "highly modular and agnostic of codec or system … reusable shared in a universal way throughout all
- * websites like live, openre.stream, chat").
- *
- * A server (Live, OpenRestream, Chat's calls) registers what it runs instead of hard-coding it in routes:
- *
- *   const streaming = createStreamingRegistry({ service: 'live' });
- *   streaming.ingest({ kind: 'rtmp', codecs: ['h264', 'aac'], url: () => 'rtmp://ingest.openvibe.live/live' });
- *   streaming.ingest({ kind: 'whip', codecs: () => routerCodecs(), enabled: () => config.whip.enabled, url: … });
- *   streaming.egress({ tech: 'mse', codecs: ['h264', 'aac'], latencyClass: 'low',
- *       offer: (stream, ctx) => stream.protocol === 'rtmp' ? { url: …, path: 'remux', container: 'flv', mime: … } : null });
- *
- *   streaming.capabilities()          → streaming.capabilities@1   (GET /api/v1/streaming/capabilities)
- *   streaming.offers(stream, ctx)     → streaming.offer@1          (a live stream's playback, best first)
- *
- * Adding a way in (SRT, RTSP, a pulled HLS) or a way out (WHEP, LL-HLS) is one registration; the capabilities answer
- * and every stream's offers follow. Contract rules the registry keeps (openvibe-contracts 0.475.0):
- * - kind and tech names: a lower-case letter, then letters, digits or dashes, 2 to 24 long;
- * - an ingest URL is listed only where the contract can describe it (https, wss, rtmp(s), srt, rtsp(s));
- * - an offer URL is https or wss with no query, fragment or user info (a credential has nowhere to go), or it is
- *   dropped; an adapter that throws is skipped, never the whole answer;
- * - audience and authorization come from the call (ctx), never from an adapter: a public stream's offers are public
- *   and anonymous, and no adapter can widen that.
- * Browser-safe: no Node modules.
+ * One registry of the ways a streaming server takes and serves media. Descriptors match
+ * streaming.capabilities@1 and a conservative direct-play subset of streaming.offer@1.
+ * Call offers() only after the server establishes the stream's current audience and the
+ * caller's access. An authorization label is not a credential, proof, or permission to
+ * serve any endpoint. Adapters must supply only approved, independently access-checked
+ * endpoints, without stream keys or other secrets in the path. The registry does no I/O.
+ * DVR and signed exchanges are not emitted: this API has no verified timeline or exchange.
  */
-
 const NAME = /^[a-z][a-z0-9-]{1,23}$/;
-const INGEST_URL = /^(?:https|wss|rtmp|rtmps|srt|rtsp|rtsps):\/\//;
+const SERVICE = /^[a-z][a-z0-9-]{1,40}$/;
+const STREAM_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const CODEC = /^[a-z0-9][a-z0-9.+-]{0,31}$/;
+const CONTAINER = /^[a-z0-9][a-z0-9.+-]{0,23}$/;
+const MIME = /^(?:video|audio)\/[A-Za-z0-9.+-]+; *codecs="[A-Za-z0-9.,_ -]+"$/;
+// Mirrors Contracts v0.475.0's allowed absolute endpoint characters. The URL parser
+// alone normalizes away empty delimiters and certain malformed or ambiguous spellings.
+const ENDPOINT = /^(https|wss|rtmp|rtmps|srt|rtsp|rtsps):\/\/([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?(?:\/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[A-Fa-f0-9]{2})*)?$/;
+const INGEST_SCHEMES = new Map([
+    ['webrtc', ['https', 'wss']], ['whip', ['https']], ['rtmp', ['rtmp', 'rtmps']],
+    ['srt', ['srt']], ['rtsp', ['rtsp', 'rtsps']], ['hls-pull', ['https']], ['jsmpeg', ['https', 'wss']],
+]);
+const OFFER_SCHEMES = new Map([['whep', ['https']], ['hls', ['https']], ['mp4', ['https']], ['jsmpeg', ['wss']]]);
+const OFFER_CONTAINERS = new Map([
+    ['webrtc', ['rtp']], ['whep', ['rtp']], ['hls', ['mpegts', 'fmp4', 'packed-audio', 'webvtt']],
+    ['mp4', ['mp4', 'fmp4']], ['jsmpeg', ['mpegts']], ['mse', ['flv', 'mpegts', 'fmp4', 'webm']],
+]);
+const MSE_SUBTYPES = new Map([['flv', ['mp4']], ['mpegts', ['mp2t', 'mp4']], ['fmp4', ['mp4']], ['webm', ['webm']]]);
 const LATENCY = ['realtime', 'low', 'standard'];
 const PATHS = ['passthrough', 'remux', 'transcode'];
-const AUDIENCE_AUTH = { public: ['anonymous'], unlisted: ['exact_link', 'session', 'service_grant'], private: ['session', 'service_grant'] };
+const AUDIENCE_AUTH = new Map([
+    ['public', ['anonymous']], ['unlisted', ['exact_link', 'session', 'service_grant']],
+    ['private', ['session', 'service_grant']],
+]);
+const MAX_ADAPTERS = 32;
+const MAX_OFFERS = 16;
 
-const value = (v, ...a) => (typeof v === 'function' ? v(...a) : v);
-const codecList = (v) => [...new Set((value(v) || []).map((c) => String(c).toLowerCase()).filter((c) => /^[a-z0-9][a-z0-9.+-]{0,31}$/.test(c)))].slice(0, 16);
+const value = (v) => (typeof v === 'function' ? v() : v);
+function codecList(v, max = 16) {
+    const input = value(v);
+    if (input === undefined) return [];
+    if (!Array.isArray(input)) throw new TypeError('streaming: codecs must be an array');
+    return [...new Set(input.filter((c) => typeof c === 'string').map((c) => c.toLowerCase()).filter((c) => CODEC.test(c)))].slice(0, max);
+}
+function enabled(v) {
+    if (v === undefined) return true;
+    const on = value(v);
+    if (typeof on !== 'boolean') throw new TypeError('streaming: enabled must be a boolean');
+    return on;
+}
+function endpoint(input, schemes) {
+    if (typeof input !== 'string' || input.length < 10 || input.length > 2048 || input.trim() !== input) return null;
+    const m = ENDPOINT.exec(input);
+    if (!m || (schemes && !schemes.includes(m[1]))) return null;
+    const [, scheme, rawHost, rawPort] = m;
+    if (rawPort !== undefined && (+rawPort < 1 || +rawPort > 65535)) return null;
+    try {
+        const url = new URL(input);
+        const host = new URL('https://' + rawHost).hostname;
+        const validHost = host.startsWith('[') || (host.length <= 253 && host.split('.').every(
+            (label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)));
+        if (!validHost || url.protocol !== scheme + ':' || url.username || url.password || url.search || url.hash) return null;
+        return input;
+    } catch {
+        return null;
+    }
+}
 
-function cleanOfferUrl(u) {
-    if (typeof u !== 'string') return null;
-    let url;
-    try { url = new URL(u); } catch { return null; }
-    if (url.protocol !== 'https:' && url.protocol !== 'wss:') return null;
-    if (url.search || url.hash || url.username || url.password) return null;
-    return u;
+function classification(ctx) {
+    if (!ctx || typeof ctx !== 'object' || !Object.hasOwn(ctx, 'audience') || !AUDIENCE_AUTH.has(ctx.audience)) {
+        throw new TypeError('streaming.offers: the authorized caller must supply the current audience');
+    }
+    const { audience, live } = ctx;
+    const authorization = Object.hasOwn(ctx, 'authorization') ? ctx.authorization : undefined;
+    const mode = audience === 'public' && authorization === undefined ? 'anonymous' : authorization;
+    if (!AUDIENCE_AUTH.get(audience).includes(mode)) {
+        throw new TypeError('streaming.offers: explicit authorization must fit the current audience');
+    }
+    if (live !== undefined && typeof live !== 'boolean') throw new TypeError('streaming.offers: live must be a boolean');
+    return { audience, authorization: mode, live: live !== false };
+}
+
+function makeOffer(a, o, access) {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+    // This subset cannot assert seekability. Do not put a DVR/seek descriptor on the wire
+    // until the authorized caller can supply a verified canonical object, clock and ranges.
+    if (a.tech === 'dvr' || (o.dvr !== undefined && o.dvr !== false) || o.seek_ranges !== undefined) return null;
+    if (o.delivery !== undefined && o.delivery !== 'direct') return null;
+    if ((o.audience !== undefined && o.audience !== access.audience)
+        || (o.authorization !== undefined && o.authorization !== access.authorization)) return null;
+    const url = endpoint(o.url, OFFER_SCHEMES.get(a.tech) || ['https', 'wss']);
+    if (!url || !PATHS.includes(o.path)) return null;
+    const latency = o.latency_class === undefined ? a.latencyClass : o.latency_class;
+    if (!LATENCY.includes(latency)) return null;
+    const { container, mime } = o;
+    if (container !== undefined && (typeof container !== 'string' || !CONTAINER.test(container)
+        || (OFFER_CONTAINERS.has(a.tech) && !OFFER_CONTAINERS.get(a.tech).includes(container)))) return null;
+    if (mime !== undefined && (typeof mime !== 'string' || mime.length > 120 || !MIME.test(mime))) return null;
+    if (a.tech === 'mse' && (!container || !mime || !MSE_SUBTYPES.get(container).includes(mime.split('/')[1].split(';')[0]))) return null;
+    const codecs = codecList(o.codecs, 8);
+    if (a.tech === 'jsmpeg' && (!codecs.length || codecs.some((c) => c !== 'mpeg1' && c !== 'mp2'))) return null;
+    return {
+        tech: a.tech, url, latency_class: latency, path: o.path,
+        ...(container === undefined ? {} : { container }), ...(mime === undefined ? {} : { mime }),
+        ...(codecs.length ? { codecs } : {}), ...(o.dvr === false ? { dvr: false } : {}),
+        audience: access.audience, authorization: access.authorization, delivery: 'direct',
+    };
 }
 
 function createStreamingRegistry({ service } = {}) {
-    if (!/^[a-z][a-z0-9-]{1,40}$/.test(String(service || ''))) throw new TypeError('createStreamingRegistry: service must be a lower-case name');
-    const ingests = new Map();
-    const egresses = new Map();
+    if (typeof service !== 'string' || !SERVICE.test(service)) throw new TypeError('createStreamingRegistry: service must be a lower-case name');
+    const ingests = new Map(), egresses = new Map();
 
     function ingest(adapter) {
-        const a = adapter || {};
-        if (!NAME.test(String(a.kind || ''))) throw new TypeError(`streaming.ingest: bad kind ${a.kind}`);
-        if (ingests.has(a.kind)) throw new Error(`streaming.ingest: ${a.kind} is already registered`);
-        ingests.set(a.kind, a);
+        const { kind, codecs, url, enabled: on } = adapter || {};
+        if (typeof kind !== 'string' || !NAME.test(kind)) throw new TypeError('streaming.ingest: invalid kind');
+        if (ingests.has(kind)) throw new Error(`streaming.ingest: ${kind} is already registered`);
+        ingests.set(kind, { kind, codecs, url, enabled: on });
         return api;
     }
 
     function egress(adapter) {
-        const a = adapter || {};
-        if (!NAME.test(String(a.tech || ''))) throw new TypeError(`streaming.egress: bad tech ${a.tech}`);
-        if (!LATENCY.includes(a.latencyClass)) throw new TypeError(`streaming.egress: ${a.tech} needs latencyClass realtime, low or standard`);
-        if (typeof a.offer !== 'function') throw new TypeError(`streaming.egress: ${a.tech} needs offer(stream, ctx)`);
-        if (egresses.has(a.tech)) throw new Error(`streaming.egress: ${a.tech} is already registered`);
-        egresses.set(a.tech, a);
+        const { tech, codecs, latencyClass, enabled: on, offer } = adapter || {};
+        if (typeof tech !== 'string' || !NAME.test(tech)) throw new TypeError('streaming.egress: invalid tech');
+        if (!LATENCY.includes(latencyClass)) throw new TypeError(`streaming.egress: ${tech} needs latencyClass realtime, low or standard`);
+        if (typeof offer !== 'function') throw new TypeError(`streaming.egress: ${tech} needs offer(stream, ctx)`);
+        if (egresses.has(tech)) throw new Error(`streaming.egress: ${tech} is already registered`);
+        egresses.set(tech, { tech, codecs, latencyClass, enabled: on, offer });
         return api;
     }
 
-    /** streaming.capabilities@1: what this server accepts and serves, from the registrations as they are now. */
     function capabilities({ transcode = { allowed: false, targets: [] } } = {}) {
-        const ing = [...ingests.values()].slice(0, 32).map((a) => {
-            const url = value(a.url);
-            const out = { kind: a.kind, codecs: codecList(a.codecs) };
-            if (typeof url === 'string' && INGEST_URL.test(url)) out.url = url;
-            out.enabled = a.enabled === undefined ? true : !!value(a.enabled);
-            return out;
-        });
-        const eg = [...egresses.values()].slice(0, 32).map((a) => ({
-            tech: a.tech, codecs: codecList(a.codecs), latency_class: a.latencyClass,
-            enabled: a.enabled === undefined ? true : !!value(a.enabled),
-        }));
-        const t = { allowed: !!(transcode && transcode.allowed), targets: codecList(transcode && transcode.targets) };
-        return { service, ingest: ing, egress: eg, transcode: t };
+        const ingest = [], egress = [];
+        for (const a of ingests.values()) {
+            if (ingest.length >= MAX_ADAPTERS) break;
+            try {
+                const on = enabled(a.enabled), codecs = codecList(a.codecs);
+                const url = endpoint(value(a.url), INGEST_SCHEMES.get(a.kind));
+                ingest.push({ kind: a.kind, codecs, ...(url ? { url } : {}), enabled: on });
+            } catch { /* Unavailable adapter does not invalidate the rest of the descriptor. */ }
+        }
+        for (const a of egresses.values()) {
+            if (egress.length >= MAX_ADAPTERS) break;
+            // DVR is not implemented by this registry; a future verified timeline can add it.
+            if (a.tech === 'dvr') continue;
+            try { egress.push({ tech: a.tech, codecs: codecList(a.codecs), latency_class: a.latencyClass, enabled: enabled(a.enabled) }); }
+            catch { /* Unavailable adapter does not invalidate the rest of the descriptor. */ }
+        }
+        let t = { allowed: false, targets: [] };
+        try {
+            if (transcode?.allowed === true) t = { allowed: true, targets: codecList(transcode.targets) };
+        } catch { /* Invalid policy is not an advertised transcode capability. */ }
+        return { service, ingest, egress, transcode: t };
     }
 
-    /**
-     * streaming.offer@1 for one stream: each enabled egress adapter in registration order may return one offer (or
-     * null). ctx: { audience = 'public', authorization = 'anonymous', live = true, ...anything the adapters read }.
-     */
-    function offers(stream, ctx = {}) {
-        const audience = ctx.audience || 'public';
-        const authorization = ctx.authorization || AUDIENCE_AUTH[audience]?.[0];
-        if (!AUDIENCE_AUTH[audience] || !AUDIENCE_AUTH[audience].includes(authorization)) throw new TypeError(`streaming.offers: ${authorization} does not fit a ${audience} stream`);
+    function offers(stream, ctx) {
+        const access = classification(ctx);
+        const id = stream?.id;
+        if ((typeof id !== 'string' || !STREAM_ID.test(id))
+            && !(Number.isSafeInteger(id) && id > 0)) throw new TypeError('streaming.offers: invalid stream id');
+        // Hand callbacks the validated immutable access fields, plus caller-supplied context.
+        const safeCtx = Object.freeze({ ...ctx, ...access });
         const list = [];
         for (const a of egresses.values()) {
-            if (a.enabled !== undefined && !value(a.enabled)) continue;
-            let o;
-            try { o = a.offer(stream, ctx); } catch { o = null; }
-            if (!o || typeof o !== 'object') continue;
-            const url = cleanOfferUrl(o.url);
-            if (!url) continue;
-            const path = PATHS.includes(o.path) ? o.path : 'passthrough';
-            const offer = { tech: a.tech, url, latency_class: LATENCY.includes(o.latency_class) ? o.latency_class : a.latencyClass, path };
-            for (const k of ['container', 'mime']) if (typeof o[k] === 'string') offer[k] = o[k];
-            const codecs = codecList(o.codecs);
-            if (codecs.length) offer.codecs = codecs.slice(0, 8);
-            if (typeof o.dvr === 'boolean') offer.dvr = o.dvr;
-            if (Array.isArray(o.seek_ranges)) offer.seek_ranges = o.seek_ranges;
-            offer.audience = audience;
-            offer.authorization = authorization;
-            offer.delivery = 'direct';
-            list.push(offer);
+            if (list.length >= MAX_OFFERS) break;
+            if (a.tech === 'dvr') continue;
+            try {
+                if (!enabled(a.enabled)) continue;
+                const item = makeOffer(a, a.offer(stream, safeCtx), access);
+                if (item) list.push(item);
+            } catch { /* Unavailable adapter never blocks another valid offer. */ }
         }
-        return { stream_id: String(stream && stream.id), live: ctx.live !== false, audience, offers: list };
+        return { stream_id: String(id), live: access.live, audience: access.audience, offers: list };
     }
 
-    const api = {
-        ingest, egress, capabilities, offers,
-        kinds: () => [...ingests.keys()],
-        techs: () => [...egresses.keys()],
-    };
+    const api = { ingest, egress, capabilities, offers, kinds: () => [...ingests.keys()], techs: () => [...egresses.keys()] };
     return api;
 }
 

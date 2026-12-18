@@ -84,4 +84,5 @@ export * as usernames from './usernames';
 export * as userCard from './user-card';
 export * as player from './player';
 export * as agentSheet from './agent-sheet';
+export * as streaming from './streaming';
 export * as elements from './elements';

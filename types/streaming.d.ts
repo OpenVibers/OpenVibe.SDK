@@ -18,13 +18,14 @@ export interface IngestAdapter {
 export interface OfferInput {
     /** https or wss, no query, fragment or user info; anything else drops the offer. */
     url: string;
-    path?: 'passthrough' | 'remux' | 'transcode';
+    /** Explicit work the path actually requires; unknown or unspecified work is not advertised. */
+    path: 'passthrough' | 'remux' | 'transcode';
     latency_class?: LatencyClass;
     container?: string;
     mime?: string;
     codecs?: string[];
-    dvr?: boolean;
-    seek_ranges?: { from_ms: number; to_ms: number }[];
+    /** DVR is unavailable until this registry supports a verified common timeline. */
+    dvr?: false;
 }
 
 /** A way out: how a stream can be played (webrtc, mse, jsmpeg, hls…). */
@@ -37,14 +38,11 @@ export interface EgressAdapter<S = any, C = OffersContext> {
     offer(stream: S, ctx: C): OfferInput | null | undefined;
 }
 
-export interface OffersContext {
-    /** Default 'public'. Adapters cannot widen it. */
-    audience?: Audience;
-    /** Default: the narrowest that fits the audience ('anonymous' for public). */
-    authorization?: Authorization;
-    live?: boolean;
-    [key: string]: unknown;
-}
+/** The server supplies current authorized context. Labels are not credentials or access proof. */
+export type OffersContext = ({ audience: 'public'; authorization?: 'anonymous' }
+    | { audience: 'unlisted'; authorization: 'exact_link' | 'session' | 'service_grant' }
+    | { audience: 'private'; authorization: 'session' | 'service_grant' })
+    & { live?: boolean; [key: string]: unknown };
 
 export interface StreamingCapabilities {
     service: string;
@@ -67,7 +65,7 @@ export interface StreamingRegistry {
     /** streaming.capabilities@1 */
     capabilities(opts?: { transcode?: { allowed: boolean; targets?: string[] } }): StreamingCapabilities;
     /** streaming.offer@1 */
-    offers<S extends { id: string | number }>(stream: S, ctx?: OffersContext): StreamingOffers;
+    offers<S extends { id: string | number }>(stream: S, ctx: OffersContext): StreamingOffers;
     kinds(): string[];
     techs(): string[];
 }

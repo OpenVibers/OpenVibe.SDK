@@ -494,6 +494,7 @@
     },
     "./streaming": {
       "types": "./types/streaming.d.ts",
+      "browser": "./src/streaming.js",
       "import": "./esm/streaming.mjs",
       "default": "./src/streaming.js"
     },
@@ -848,7 +849,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",
     "iovalkey": "^0.4.0",
-    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.467.0.tar.gz",
+    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.475.0.tar.gz",
     "pg": "^8.23.0"
   },
   "peerDependencies": {

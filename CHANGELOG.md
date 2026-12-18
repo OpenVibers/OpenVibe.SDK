@@ -7,11 +7,12 @@
     codecs, offer(stream, ctx) })`). The registry answers `capabilities()` as `streaming.capabilities@1` and
     `offers(stream, ctx)` as `streaming.offer@1` (openvibe-contracts 0.475.0).
   - A new method in or out is one registration.
-  - Ingest URLs are listed only where the contract can describe them.
-  - Offer URLs must be https/wss with no query, fragment or user info, or they drop out. An adapter that throws is
-    skipped.
-  - Audience and authorization come only from the caller, so no adapter can widen access.
-  - Browser-safe.
+  - Ingest and direct playback URLs must follow the contract's endpoint and transport rules. A failing adapter
+    cannot discard unrelated choices. Unknown path costs, unsupported exchanges and DVR without a verified
+    timeline are omitted; no playable or seekable path is invented.
+  - The server supplies the current audience and an explicit authorization mode for protected streams. Descriptors
+    carry no credentials and do not authorize bytes, manifests or signaling.
+  - Browser-safe; available in the standalone browser bundle.
 
 ## 0.218.0 — 2026-12-16
 

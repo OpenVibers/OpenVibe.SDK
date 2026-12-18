@@ -517,6 +517,11 @@
       ]
     },
     "startSpan": "function",
+    "streaming": {
+      "object": [
+        "createStreamingRegistry"
+      ]
+    },
     "telemetry": {
       "object": [
         "createPgTelemetrySink",
@@ -1829,6 +1834,9 @@
   "openvibe-sdk/storage": {
     "storageOffer": "function",
     "validateStorageOffer": "function"
+  },
+  "openvibe-sdk/streaming": {
+    "createStreamingRegistry": "function"
   },
   "openvibe-sdk/streams": {
     "createStreamsClient": "function"
