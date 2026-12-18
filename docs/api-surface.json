@@ -1576,6 +1576,7 @@
     "noLooksTags": "function"
   },
   "openvibe-sdk/notifications": {
+    "MCP_TOOLS": "array",
     "createNotificationsClient": "function"
   },
   "openvibe-sdk/openre": {
