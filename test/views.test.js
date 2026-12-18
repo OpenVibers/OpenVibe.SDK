@@ -67,11 +67,13 @@ const SVG = 'anon_9f2c1e7a4b';
         eventOf({ ref: { service: 'network', kind: 'feed', id: 'p1' }, how: 'bot', seconds: 0, agent: 'GPTBot' }),
         { ref: { service: 'network', kind: 'feed', id: 'p1' }, how: 'bot', seconds: 0, agent: 'GPTBot' },
     );
+    const SUBJECT = 'usr_01JZ00000000000000000000D1';
     assert.deepStrictEqual(
-        eventOf({ ref: { service: 'chat', kind: 'dm', id: 'c1' }, how: 'chat', seconds: 0 }),
-        { ref: { service: 'chat', kind: 'dm', id: 'c1' }, how: 'chat', seconds: 0 },
-        'a service can record a person posting as engaged',
+        eventOf({ ref: { service: 'chat', kind: 'dm', id: 'c1' }, how: 'chat', seconds: 0, subject: SUBJECT }),
+        { ref: { service: 'chat', kind: 'dm', id: 'c1' }, how: 'chat', seconds: 0, subject: SUBJECT },
+        'a service can record a person posting as engaged and name the person for Media to credit',
     );
+    assert.throws(() => eventOf({ ref: { service: 'chat', kind: 'dm', id: 'c1' }, how: 'chat', seconds: 0, subject: 'not-a-subject' }), /subject is a person subject/);
     assert.throws(() => eventOf({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'scroll', seconds: 2 }), /how is/);
     assert.throws(() => refOf({ service: 'Media', kind: 'clip', id: '1' }), /service is a service id/);
     assert.throws(() => eventOf({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'watch', seconds: 1, session: 'short' }), /session is/);
@@ -103,6 +105,8 @@ const SVG = 'anon_9f2c1e7a4b';
         await track({ ref: { service: 'community', kind: 'post', id: '1' }, how: 'open', seconds: 0 }, { fetchImpl: fetch2 });
         assert.strictEqual(fetch2.calls[0].headers.Authorization, undefined);
         assert.strictEqual(fetch2.calls[0].body.events[0].session, undefined);
+        await track({ ref: { service: 'chat', kind: 'dm', id: '1' }, how: 'chat', seconds: 0, subject: SUBJECT }, { token: 'svctoken', fetchImpl: fetch2 });
+        assert.strictEqual(fetch2.calls[1].body.events[0].subject, SUBJECT, 'the posting person subject reaches Media');
         await assert.rejects(() => track([], { fetchImpl }), /at least one event/);
     }
 

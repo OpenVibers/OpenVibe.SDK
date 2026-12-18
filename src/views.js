@@ -35,6 +35,7 @@ const SERVICE_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const KIND_RE = /^[a-z][a-z0-9_]{1,39}$/;
 const SESSION_RE = /^[A-Za-z0-9._~-]{8,128}$/;
 const AGENT_RE = /^[A-Za-z0-9 ._-]{1,40}$/;
+const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 function refOf(ref) {
     if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw new TypeError('views: ref must be { service, kind, id }');
@@ -77,6 +78,10 @@ function eventOf(event) {
     if (event.session != null) {
         if (!SESSION_RE.test(String(event.session))) throw new TypeError('views.track: session is 8–128 letters, digits, . _ ~ or -');
         out.session = String(event.session);
+    }
+    if (event.subject != null) {
+        if (!SUBJECT_RE.test(String(event.subject))) throw new TypeError('views.track: subject is a person subject (usr_…)');
+        out.subject = String(event.subject);
     }
     return out;
 }
@@ -209,9 +214,9 @@ async function aggregate(options = {}) {
 }
 
 /**
- * Read one item's watch-through curve at GET /api/v1/views/retention: 20 buckets, each the people whose furthest
- * point fell in that 5 % of the item. A creator's own token, an admin's or a first-party service token is required;
- * Media answers 403 to anyone else (an OpenVibeError with the problem code).
+ * Read one item's watch-through curve at GET /api/v1/views/retention: 20 mutually exclusive 5 % buckets, each the
+ * people whose furthest point fell in that span of the item (not cumulative). A creator's own token, an admin's or
+ * a first-party service token is required; Media answers 403 to anyone else (an OpenVibeError with the problem code).
  */
 async function retention(ref, { token, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = {}) {
     const r = refOf(ref);

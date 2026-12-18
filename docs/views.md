@@ -29,9 +29,10 @@ A ref names an item in its owner's space:
 - A server or a community app reporting views of its own items puts its app id in `ref.service` (for example
   `community`); `track`'s `service` option fills it in when a ref leaves it out.
 
-An event is `{ ref, how, seconds, start?, of_seconds?, session?, agent? }`:
+An event is `{ ref, how, seconds, start?, of_seconds?, session?, agent?, subject? }`:
 
 - `how`: `impression`, `preview`, `open`, `watch`, `live`, `chat` (a service records a person posting in a room, thread or reply as engaged; `seconds: 0`) and `bot` with `agent` (a first-party service only).
+- `subject`: the posting or acting person's canonical Network subject (`usr_…`), for a service recording an event for that person (for example `how: 'chat'`). Media credits it only when the caller is a service holding `media.views.record` for the ref's own namespace; otherwise Media ignores it (and falls back to the session/request actor).
 - `seconds` is cumulative for the session and item: a heartbeat resends the growing number; a retry sends the same
   number and never counts twice.
 - `start: true` on a play or replay (a real start, not a resume).
@@ -95,12 +96,13 @@ const mine = await aggregate({ scope: 'creator', id: subject, days: 7, real: tru
 ## `retention(ref, { token, fetchImpl, baseUrl, signal })`
 
 Reads `GET https://openvibe.media/api/v1/views/retention?service=&kind=&id=`: one item's watch-through curve as 20
-buckets of 5 % each, the people whose furthest point reached that part of the item. A creator's own token, an
-admin's or a first-party service token can read it; anyone else gets a 403 `OpenVibeError` (`views.retention`).
+mutually exclusive 5 % buckets, each the number of people whose furthest point fell inside that span of the item
+(not cumulative; every person is counted in one bucket only). A creator's own token, an admin's or a first-party
+service token can read it; anyone else gets a 403 `OpenVibeError` (`views.retention`).
 
 ```js
 const { buckets } = await retention({ service: 'media', kind: 'vod', id: '42' }, { token: creatorToken });
-// buckets: [100, 82, 64, …] (20 numbers)
+// buckets: [100, 82, 64, 41, 25, 12, 8, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] (20 buckets, not cumulative)
 ```
 
 ## `report.me({ token, days, fetchImpl, baseUrl, signal })`

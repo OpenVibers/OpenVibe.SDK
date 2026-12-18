@@ -25,6 +25,8 @@ export interface ViewEvent {
     session?: string;
     /** A crawler's name for how: 'bot' (a first-party service only). */
     agent?: string;
+    /** The acting person's canonical Network subject (usr_…); Media honors it only from a service holding media.views.record for the ref's namespace. */
+    subject?: string;
 }
 
 export interface ViewResult {
@@ -196,7 +198,7 @@ export interface AggregateOptions extends ViewRequestOptions {
 }
 
 export interface ViewRetention {
-    /** 20 buckets (5 % each), the people whose furthest point reached that part of the item. */
+    /** 20 mutually exclusive 5 % buckets: each bucket is the people whose furthest point fell in that span (not cumulative). */
     buckets: number[];
 }
 
