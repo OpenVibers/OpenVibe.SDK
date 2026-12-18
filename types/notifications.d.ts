@@ -54,6 +54,17 @@ export type MuteToolArgs =
  * tool arguments (a bearer is never a tool argument). */
 export interface McpContext { userToken?: string }
 
+/** Arguments of mcpCall('notifications_upsert', args) in the tools' snake_case wire shape. */
+export interface UpsertToolArgs {
+    subject_id?: string; user_id?: number | string; key: string;
+    type?: string; title?: string; message?: string | null; url?: string;
+    category?: string; priority?: string; icon?: string; service?: string;
+    state?: 'active' | 'resolved'; severity?: 'info' | 'warning' | 'error' | null;
+    actions?: Array<Record<string, unknown>> | null; expires_at?: string | null;
+}
+/** Arguments of mcpCall('notifications_resolve', args). */
+export interface ResolveToolArgs { subject_id?: string; user_id?: number | string; key: string; expires_at?: string }
+
 /** An MCP tool descriptor (openvibe-sdk/mcp list results carry these). */
 export interface McpTool {
     name: string;
@@ -70,7 +81,11 @@ export interface NotificationsClient {
     mute(input: MuteInput): Promise<Record<string, unknown>>;
     unmute(input: MuteInput): Promise<Record<string, unknown>>;
     mcpTools: McpTool[];
-    /** Callable MCP dispatch: notifications_upsert / notifications_resolve / notifications_mute by name. */
-    mcpCall(name: string, args?: Record<string, unknown>, ctx?: McpContext): Promise<unknown>;
+    /** Callable MCP dispatch, typed per tool (no untyped fallback: a mistyped call is a
+     * compile error, not a silent pass-through). The mute tool's identity arrives as the
+     * REQUIRED McpContext -- never in the arguments. */
+    mcpCall(name: 'notifications_mute', args: MuteToolArgs, ctx: McpContext): Promise<Record<string, unknown>>;
+    mcpCall(name: 'notifications_upsert', args: UpsertToolArgs): Promise<UpsertResult>;
+    mcpCall(name: 'notifications_resolve', args: ResolveToolArgs): Promise<ResolveResult>;
 }
 export declare function createNotificationsClient(client: OpenVibeClient, opts?: { baseUrl?: string }): NotificationsClient;
