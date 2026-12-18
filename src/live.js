@@ -166,6 +166,8 @@ function createLiveClient(client, { baseUrl } = {}) {
         parts: (objectId, { signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}/parts`, signal }),
         /** Verified part-boundary and gap events, newest cursor page (`media.timeline-event-list@1`). */
         events: (objectId, { limit, cursor, signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}/events`, query: { limit, cursor }, signal }),
+        /** Interruption health for one broadcast: count, total/longest gap and causes (owner). */
+        health: (objectId, { signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}/health`, signal }),
     };
 
     return { streams, slots, goLive, channels, content, whip, broadcast, broadcasts };
