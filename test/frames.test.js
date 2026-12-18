@@ -1,8 +1,8 @@
 'use strict';
 const assert = require('assert');
-const { createClient } = require('../src/core');
-const { createFramesClient } = require('../src/frames');
-const { OpenVibeError } = require('../src/core');
+let createClient;
+let OpenVibeError;
+let createFramesClient;
 
 const OBJECT = 'med_00000000000000000000000000';
 const frame = (at) => ({
@@ -28,7 +28,10 @@ function makeClient(reply) {
     return { client, seen };
 }
 
-(async () => {
+async function runSuite(mod, label) {
+    createClient = mod.createClient;
+    OpenVibeError = mod.OpenVibeError;
+    createFramesClient = mod.createFramesClient || (mod.frames && mod.frames.createFramesClient);
     // at(): elapsed query only, bearer owner token, contract result validated.
     {
         const { client, seen } = makeClient(() => json({ object_id: OBJECT, at_ms: 1200, frame: frame(1200) }));
@@ -170,5 +173,11 @@ function makeClient(reply) {
         await assert.rejects(c2.frames(OBJECT).search({ query: 'x', from_ms: 0, to_ms: 10 }), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
     }
 
-    console.log('frames sdk: at/strip/search requests, validation and argument checks pass');
+    console.log(`frames sdk (${label}): at/strip/search requests, validation and argument checks pass`);
+}
+
+(async () => {
+    await runSuite(require('../src/core'), 'cjs');
+    const browser = await import('../browser/openvibe-sdk.mjs');
+    await runSuite(browser, 'browser');
 })().catch((err) => { console.error(err); process.exit(1); });
