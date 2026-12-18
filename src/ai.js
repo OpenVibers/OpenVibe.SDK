@@ -84,6 +84,12 @@ function createAiClient(client, defaults = {}) {
          */
         async waitFor(id, { intervalMs = 1000, timeoutMs = 120000, signal, initialRun } = {}) {
             const until = Date.now() + timeoutMs;
+            const abortedError = () => {
+                const e = new Error('aborted');
+                e.code = 'sdk.aborted';
+                e.cause = signal && signal.reason !== undefined ? signal.reason : undefined;
+                return e;
+            };
             let lastRun = initialRun || null;
             // One deadline across the whole wait (10:07, 10:12): never START a poll once the
             // budget is spent, each poll's own request gets only the REMAINING budget (so a
@@ -95,7 +101,7 @@ function createAiClient(client, defaults = {}) {
                 throw new Error(`run ${id} still ${run ? run.status : 'unknown'} after ${timeoutMs} ms`);
             };
             for (;;) {
-                if (signal && signal.aborted) throw new Error('aborted');
+                if (signal && signal.aborted) throw abortedError();
                 if (Date.now() >= until) return expired(lastRun);
                 // ONE deadline for the whole poll request (10:21): remaining budget rides as
                 // BOTH the per-attempt timeout and the call deadline, so auth, retries and
@@ -122,8 +128,25 @@ function createAiClient(client, defaults = {}) {
                 }
                 const remaining = until - Date.now();
                 if (remaining <= 0) return expired(run);
-                await new Promise((r) => setTimeout(r, Math.min(intervalMs, remaining)));
-                if (signal && signal.aborted) throw new Error('aborted');
+                // The poll sleep itself is cancellable (10:40): an abort wakes it now,
+                // never after intervalMs; the deadline cap is already folded into waitMs.
+                const waitMs = Math.min(intervalMs, remaining);
+                if (waitMs > 0) {
+                    try {
+                        await new Promise((resolve, reject) => {
+                            const onAbort = () => { clearTimeout(timer); reject(signal && signal.reason !== undefined ? signal.reason : new Error('aborted')); };
+                            const timer = setTimeout(() => { if (signal) signal.removeEventListener('abort', onAbort); resolve(); }, waitMs);
+                            if (signal) {
+                                if (signal.aborted) { clearTimeout(timer); reject(signal.reason !== undefined ? signal.reason : new Error('aborted')); return; }
+                                signal.addEventListener('abort', onAbort, { once: true });
+                            }
+                        });
+                    } catch (e) {
+                        if (signal && signal.aborted) throw abortedError();
+                        throw e;
+                    }
+                }
+                if (signal && signal.aborted) throw abortedError();
             }
         },
     };

@@ -206,4 +206,56 @@ run([
         assert.ok(elapsed < 150, `abort did not wait out the backoff, took ${elapsed} ms`);
         await srv.close();
     }],
+    ['a pre-aborted signal never starts preparation: no token call, no request (10:40)', async () => {
+        let tokenCalls = 0; let hits = 0;
+        const srv = await stubServer(async (req, res) => { hits++; return send(res, 200, { run: { id: 'run_1', status: 'running' } }); });
+        const ai = createAiClient(createClient({ baseUrls: { ai: srv.url }, getToken: async () => { tokenCalls++; await new Promise((r) => setTimeout(r, 40)); return 'tok'; } }));
+        const ctrl = new AbortController();
+        ctrl.abort();
+        const started = Date.now();
+        await assert.rejects(ai.runs.waitFor('run_1', { timeoutMs: 5000, signal: ctrl.signal }), (e) => e.code === 'sdk.aborted');
+        assert.ok(Date.now() - started < 50, 'pre-aborted preparation never starts');
+        assert.strictEqual(tokenCalls, 0, 'the token provider is never called');
+        assert.strictEqual(hits, 0, 'no request is made');
+        await srv.close();
+    }],
+    ['the caller abort reason rides the rejection as cause (10:40)', async () => {
+        const srv = await stubServer(async (req, res) => send(res, 200, { run: { id: 'run_1', status: 'running' } }));
+        const slowToken = async () => { await new Promise((r) => setTimeout(r, 140)); return 'tok'; };
+        const ai = createAiClient(createClient({ baseUrls: { ai: srv.url }, getToken: slowToken }));
+        const sentinel = new Error('stop now');
+        const ctrl = new AbortController();
+        const waiting = ai.runs.waitFor('run_1', { timeoutMs: 5000, intervalMs: 5, signal: ctrl.signal });
+        setTimeout(() => ctrl.abort(sentinel), 15);
+        await assert.rejects(waiting, (e) => e.code === 'sdk.aborted' && e.cause === sentinel, 'the caller abort reason is preserved as cause');
+        await srv.close();
+    }],
+    ['a raced preparation rejection is observed, never unhandled (10:40)', async () => {
+        const unhandled = [];
+        const onUnhandled = (e) => unhandled.push(e);
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            const srv = await stubServer(async (req, res) => send(res, 200, {}));
+            const rejectingToken = async () => { await new Promise((r) => setTimeout(r, 40)); throw new Error('token boom'); };
+            const ai = createAiClient(createClient({ baseUrls: { ai: srv.url }, getToken: rejectingToken }));
+            const ctrl = new AbortController();
+            const waiting = ai.runs.waitFor('run_1', { timeoutMs: 5000, intervalMs: 5, signal: ctrl.signal });
+            setTimeout(() => ctrl.abort(), 10);   // race settles aborted BEFORE the provider rejects at 40 ms
+            await assert.rejects(waiting, (e) => e.code === 'sdk.aborted');
+            await new Promise((r) => setTimeout(r, 120));
+            assert.deepStrictEqual(unhandled, [], 'the losing raced promise rejection is handled');
+            await srv.close();
+        } finally { process.off('unhandledRejection', onUnhandled); }
+    }],
+    ['the poll sleep wakes on abort, not after intervalMs (10:40)', async () => {
+        const srv = await stubServer(async (req, res) => send(res, 200, { run: { id: 'run_1', status: 'running' } }));
+        const ai = createAiClient(createClient({ baseUrls: { ai: srv.url }, token: 't' }));
+        const ctrl = new AbortController();
+        const started = Date.now();
+        const waiting = ai.runs.waitFor('run_1', { timeoutMs: 5000, intervalMs: 5000, signal: ctrl.signal });
+        setTimeout(() => ctrl.abort(), 30);
+        await assert.rejects(waiting, (e) => e.code === 'sdk.aborted');
+        assert.ok(Date.now() - started < 300, 'abort during the poll sleep lands immediately');
+        await srv.close();
+    }],
 ]);

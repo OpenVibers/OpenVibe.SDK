@@ -179,8 +179,23 @@ function build(cfg, shared, ctx) {
      * promise keeps running in the background; its late result is dropped and its
      * rejection is handled here, so nothing rejects unobserved.
      */
+    /** The caller's abort reason, preserved as the cause (10:40) -- never a generic text. */
+    function abortError(signal, meta, label) {
+        const where = `${meta.method} ${(meta.url || '').split('?')[0]}`;
+        const reason = signal && signal.reason !== undefined ? signal.reason : new Error('aborted');
+        return new OpenVibeError({ ...meta, code: 'sdk.aborted', message: label ? `${where}: aborted during ${label}` : `${where}: aborted`, cause: reason });
+    }
+
+    /** Pre-aborted signals throw BEFORE preparation starts (10:40): no discovery, no token call. */
+    function throwIfAborted(signal, meta, label) {
+        if (signal && signal.aborted) throw abortError(signal, meta, label);
+    }
+
     function boundedPrep(promise, deadline, signal, meta, label) {
         const where = `${meta.method} ${(meta.url || '').split('?')[0]}`;
+        // Observe the raced promise FIRST (10:40): whichever side wins, its rejection is
+        // handled here -- a pre-aborted race must never leave the loser unobserved.
+        const observed = Promise.resolve(promise).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
         return new Promise((resolve, reject) => {
             let settled = false;
             const finish = (fn, v) => {
@@ -190,13 +205,13 @@ function build(cfg, shared, ctx) {
                 if (signal) signal.removeEventListener('abort', onAbort);
                 fn(v);
             };
-            const onAbort = () => finish(reject, new OpenVibeError({ ...meta, code: 'sdk.aborted', message: `${where}: aborted during ${label}`, cause: new Error('aborted') }));
+            const onAbort = () => finish(reject, abortError(signal, meta, label));
             const timer = setTimeout(() => finish(reject, new OpenVibeError({ ...meta, code: 'sdk.deadline_exceeded', message: `${where}: deadline exceeded during ${label}` })), Math.max(0, deadline - Date.now()));
             if (signal) {
                 if (signal.aborted) { onAbort(); return; }
                 signal.addEventListener('abort', onAbort, { once: true });
             }
-            Promise.resolve(promise).then((v) => finish(resolve, v), (e) => finish(reject, e));
+            observed.then((r) => { if (r.ok) finish(resolve, r.v); else finish(reject, r.e); });
         });
     }
 
@@ -235,6 +250,7 @@ function build(cfg, shared, ctx) {
         const meta0 = { method, requestId, traceId: span.traceId };
         // Preparation (discovery via buildUrl, then auth per attempt) runs inside the same
         // deadline and caller cancellation as the request proper (10:29).
+        throwIfAborted(opts.signal, meta0, 'preparation');
         const url = await boundedPrep(buildUrl(opts), deadline, opts.signal, meta0, 'preparation');
         const meta = { ...meta0, url };
 
@@ -249,6 +265,7 @@ function build(cfg, shared, ctx) {
             headers.set('X-OpenVibe-Request-Id', requestId);
             if (idem) headers.set('Idempotency-Key', idem);
             if (opts.auth !== false && !headers.has('authorization')) {
+                if (opts.token === undefined) throwIfAborted(opts.signal, meta, 'authentication');
                 const t = opts.token !== undefined ? opts.token : await boundedPrep(tokenFor(service, audience), deadline, opts.signal, meta, 'authentication');
                 if (t) headers.set('Authorization', `Bearer ${t}`);
             }
@@ -270,6 +287,7 @@ function build(cfg, shared, ctx) {
             const { res, data } = out;
             if (res.status === 401 && !reauthed && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
                 reauthed = true;     // a rejected token was never acted on: refresh it and try once more
+                throwIfAborted(opts.signal, meta, 'token refresh');
                 await boundedPrep(cfg.invalidateToken({ service, audience }), deadline, opts.signal, meta, 'token refresh');
                 continue;
             }
@@ -353,7 +371,7 @@ async function attemptOnce(fetchImpl, url, { method, headers, body, credentials,
         }
         return { res, data: await parseBody(res, responseType === 'response' ? undefined : responseType) };
     } catch (err) {
-        if (signal && signal.aborted) throw new OpenVibeError({ ...meta, code: 'sdk.aborted', message: `${method} ${url.split('?')[0]}: aborted`, cause: err });
+        if (signal && signal.aborted) throw abortError(signal, meta);
         if (timedOut) throw new OpenVibeError({ ...meta, code: 'sdk.timeout', retryable: true, message: `${method} ${url.split('?')[0]}: no response within ${ms} ms`, cause: err });
         if (err && err.name === 'OpenVibeError') throw err;
         throw new OpenVibeError({ ...meta, code: 'sdk.network_error', retryable: true, message: `${method} ${url.split('?')[0]}: ${err && err.message ? err.message : 'network error'}`, cause: err });
