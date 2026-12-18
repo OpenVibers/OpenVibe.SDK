@@ -79,5 +79,43 @@ const client = {
     assert.ok(viaMcp.audio_base64.length > 0);
     await assert.rejects(() => speech.mcpCall('nope', {}), /unknown speech tool/);
 
+    // Base64 in is base64 out (09:57): a plain string is already-encoded audio, wrapped once --
+    // never re-encoded (which would double-encode the payload for direct and MCP callers).
+    {
+        const before = calls.length;
+        await speech.transcribe('AQID', { mime: 'audio/wav' });
+        const b64Call = calls.slice(before).find((c) => c.via === 'json');
+        assert.strictEqual(b64Call.json.input.audio.data_url, 'data:audio/wav;base64,AQID', 'a base64 string is wrapped, not re-encoded');
+        await speech.mcpCall('speech_transcribe', { audio_base64: 'AQID', mime: 'audio/wav' });
+        const mcpB64Call = calls.slice(before).filter((c) => c.via === 'json').pop();
+        assert.strictEqual(mcpB64Call.json.input.audio.data_url, 'data:audio/wav;base64,AQID', 'MCP audio_base64 is not double-encoded');
+        await assert.rejects(() => speech.transcribe('not base64!!', {}), (e) => e.code === 'speech.audio_invalid', 'a non-base64 string is refused, not encoded as binary text');
+    }
+
+    // Completion + deadline (09:57): a run still going after the server-side wait is polled to
+    // completion; timeoutMs reaches the underlying calls; wait:false opts out with the envelope.
+    {
+        let polls = 0;
+        const calls2 = [];
+        const client2 = {
+            async json(opts) {
+                calls2.push(opts);
+                if (opts.method === 'POST') return { run: { id: 'run_2', status: 'running' } };
+                polls++;
+                return { run: { id: 'run_2', status: polls >= 2 ? 'succeeded' : 'running', output: polls >= 2 ? { text: 'polled', language: 'en', segments: [] } : undefined } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        const speech2 = createSpeechClient(client2);
+        const polled = await speech2.transcribe(Buffer.from([1, 2, 3]), { wait: 10, timeoutMs: 30000 });
+        assert.strictEqual(polled.text, 'polled', 'a still-running run is polled to completion');
+        assert.ok(polls >= 2, 'waitFor polled the run');
+        const createCall = calls2.find((c) => c.method === 'POST');
+        assert.strictEqual(createCall.timeoutMs, 30000, 'timeoutMs reaches the underlying call');
+        const envelope = await speech2.transcribe(Buffer.from([1]), { wait: false });
+        assert.strictEqual(envelope.run.status, 'running', 'wait:false resolves the create envelope as-is');
+    }
+
+
     console.log('speech client: transcribe run, tts bytes+meta, captions/describe/translate shapes, MCP dispatch');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

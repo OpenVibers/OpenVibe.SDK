@@ -40,7 +40,15 @@ const MIME_BY_EXT = {
 function audioDataUrl(audio, mime) {
     if (typeof audio === 'string') {
         if (/^data:[^;,]+;base64,/.test(audio)) return audio;
-        return `data:${mime || 'application/octet-stream'};base64,${Buffer.from(audio, 'binary').toString('base64')}`;
+        // A plain string is ALREADY base64 (the shape MCP audio_base64 and direct callers
+        // pass): it is wrapped, never re-encoded -- re-encoding the base64 text double-encodes
+        // the audio and the service decodes garbage (09:57).
+        const clean = audio.replace(/\s+/g, '');
+        if (/^[A-Za-z0-9+/]+={0,2}$/.test(clean) && clean.length >= 4) {
+            const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+            return `data:${mime || 'application/octet-stream'};base64,${padded}`;
+        }
+        throw new OpenVibeError({ code: 'speech.audio_invalid', message: 'audio string must be base64 or a data: URL' });
     }
     if (Buffer.isBuffer(audio) || audio instanceof Uint8Array) {
         return `data:${mime || 'application/octet-stream'};base64,${Buffer.from(audio).toString('base64')}`;
@@ -63,7 +71,7 @@ const segmentsOf = (value) => {
 };
 
 const MCP_TOOLS = [
-    { name: 'speech_transcribe', description: 'Transcribe audio to text with timestamps and the detected (or pinned) language.', inputSchema: { type: 'object', properties: { audio_base64: { type: 'string' }, mime: { type: 'string' }, language: { type: 'string' } }, required: ['audio_base64'] } },
+    { name: 'speech_transcribe', description: 'Transcribe audio to text with timestamps and the detected (or pinned) language.', inputSchema: { type: 'object', properties: { audio_base64: { type: 'string' }, mime: { type: 'string' }, language: { type: 'string' }, wait: { type: 'number' }, timeoutMs: { type: 'number' } }, required: ['audio_base64'] } },
     { name: 'speech_tts', description: 'Synthesize speech from text. Returns audio bytes (base64) and the voice used.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, voice: { type: 'string' }, language: { type: 'string' }, speed: { type: 'number' } }, required: ['text'] } },
     { name: 'speech_captions', description: 'Read the captions or descriptions track for a Media object id.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, lang: { type: 'string' }, kind: { type: 'string', enum: ['captions', 'descriptions'] } }, required: ['object_id'] } },
     { name: 'speech_describe', description: 'Build an audio-description track for a Media object from classifier events and scene notes. The model rewrites scene notes only with consent.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, events: { type: 'array' }, scene_notes: { type: 'array' }, speech_spans: { type: 'array' }, duration: { type: 'number' }, consent: { type: 'boolean' } }, required: ['object_id'] } },
@@ -87,7 +95,13 @@ function createSpeechClient(client, defaults = {}) {
     }
 
     const speech = {
-        /** Transcribe audio (Buffer | Uint8Array | base64 | data: URL). Resolves the ai.transcribe output {text, language, segments}. */
+        /**
+         * Transcribe audio (Buffer | Uint8Array | base64 | data: URL). Resolves the ai.transcribe
+         * output {text, language, segments} once the run finishes: `wait` (ms) is the server-side
+         * hold on create; a run still going after it is polled to completion, bounded overall by
+         * `timeoutMs` (default 120 s). `wait: false` opts out and resolves the create answer
+         * ({run}) as-is. `timeoutMs` also bounds the underlying calls.
+         */
         async transcribe(audio, opts = {}) {
             const input = {
                 audio: { data_url: audioDataUrl(audio, opts.mime), ...(opts.mime ? { mime: opts.mime } : {}) },
@@ -95,12 +109,21 @@ function createSpeechClient(client, defaults = {}) {
                 ...(opts.prompt ? { prompt: String(opts.prompt).slice(0, 1000) } : {}),
                 ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
             };
+            const startedAt = Date.now();
+            const totalMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : 120000;
             const res = await aiClient().runs.create('ai.transcribe', input, {
                 ...(typeof opts.wait === 'number' ? { wait: opts.wait } : {}),
+                ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
                 signal: opts.signal,
             });
             if (opts.wait === false) return res;
-            return (res && res.run && res.run.output !== undefined) ? res.run.output : (res && res.output !== undefined ? res.output : res);
+            const run = res && res.run;
+            if (run && (run.status === 'queued' || run.status === 'running')) {
+                const remaining = Math.max(0, totalMs - (Date.now() - startedAt));
+                const done = await aiClient().runs.waitFor(run.id, { timeoutMs: remaining, signal: opts.signal });
+                return (done && done.output !== undefined) ? done.output : done;
+            }
+            return (run && run.output !== undefined) ? run.output : (res && res.output !== undefined ? res.output : res);
         },
 
         /**
@@ -278,7 +301,7 @@ function createSpeechClient(client, defaults = {}) {
         /** Call one of this client's operations by its MCP name, with the MCP arguments shape. */
         async mcpCall(name, args = {}) {
             switch (name) {
-                case 'speech_transcribe': return speech.transcribe(args.audio_base64 || args.audio, { mime: args.mime, language: args.language });
+                case 'speech_transcribe': return speech.transcribe(args.audio_base64 || args.audio, { mime: args.mime, language: args.language, wait: args.wait, timeoutMs: args.timeoutMs });
                 case 'speech_tts': {
                     const made = await speech.tts(args.text, { voice: args.voice, language: args.language, speed: args.speed, meta: true });
                     return { audio_base64: made.buffer.toString('base64'), content_type: made.contentType, voice: made.voice };

@@ -38,7 +38,7 @@ const CLASSES = ['interactive', 'background', 'batch'];
 
 function createAiClient(client, defaults = {}) {
     const { baseUrl } = defaults;
-    const call = (opts, o = {}) => client.json({ service: 'ai', baseUrl, audience: 'openvibe.ai', ...opts, signal: o.signal });
+    const call = (opts, o = {}) => client.json({ service: 'ai', baseUrl, audience: 'openvibe.ai', ...opts, signal: o.signal, ...(typeof o.timeoutMs === 'number' ? { timeoutMs: o.timeoutMs } : {}) });
     const writeOpts = (o) => (o.idempotencyKey ? { idempotencyKey: o.idempotencyKey } : { idempotencyKey: false });
     const waitQuery = (o) => (o.wait != null ? { wait: Math.max(0, Math.floor(o.wait)) } : undefined);
     const orNull = (p) => p.catch((err) => { if (isOpenVibeError(err) && err.status === 404) return null; throw err; });
