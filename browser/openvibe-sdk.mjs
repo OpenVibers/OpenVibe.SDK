@@ -4424,10 +4424,11 @@ function (module, exports) {
  * and admins"): `views` is the public number (an impression, preview, open, play or replay, or a bot); `real` (people,
  * watched, engaged, completed, watch time, by site) is the creator's, an admin's or a first-party service's.
  *
- * The module exports track, counts, aggregate and report:
+ * The module exports track, counts, aggregate, retention and report:
  *   await track(events, { token, session });                   POST /api/v1/views (splits 20 at a time)
  *   await counts(refs, { token, real: true });                 GET  /api/v1/views/counts?refs=… (splits 50 at a time)
  *   await aggregate({ scope: 'creator', id, days: 7, real: true, token });   GET /api/v1/views/aggregate
+ *   await retention({ service, kind, id }, { token });        GET  /api/v1/views/retention
  *   await report.me({ token, days: 30 });                      GET  /api/v1/views/me on OpenVibe.Report
  *
  * A server or a community app reporting views of its own items puts its app id in `ref.service` (for example
@@ -4446,11 +4447,12 @@ const REPORT_URL = 'https://openvibe.report';
 const MAX_BATCH = 20;
 const COUNTS_BATCH = 50;
 const DAYS = [7, 30, 90];
-const HOWS = ['impression', 'preview', 'open', 'watch', 'live', 'bot'];
+const HOWS = ['impression', 'preview', 'open', 'watch', 'live', 'chat', 'bot'];
 const SERVICE_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const KIND_RE = /^[a-z][a-z0-9_]{1,39}$/;
 const SESSION_RE = /^[A-Za-z0-9._~-]{8,128}$/;
 const AGENT_RE = /^[A-Za-z0-9 ._-]{1,40}$/;
+const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 function refOf(ref) {
     if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw new TypeError('views: ref must be { service, kind, id }');
@@ -4493,6 +4495,10 @@ function eventOf(event) {
     if (event.session != null) {
         if (!SESSION_RE.test(String(event.session))) throw new TypeError('views.track: session is 8–128 letters, digits, . _ ~ or -');
         out.session = String(event.session);
+    }
+    if (event.subject != null) {
+        if (!SUBJECT_RE.test(String(event.subject))) throw new TypeError('views.track: subject is a person subject (usr_…)');
+        out.subject = String(event.subject);
     }
     return out;
 }
@@ -4624,6 +4630,19 @@ async function aggregate(options = {}) {
     return await requestJson({ fetchImpl, url: `${base}/api/v1/views/aggregate?${q.toString()}`, token, signal });
 }
 
+/**
+ * Read one item's watch-through curve at GET /api/v1/views/retention: 20 mutually exclusive 5 % buckets, each the
+ * people whose furthest point fell in that span of the item (not cumulative). A creator's own token, an admin's or
+ * a first-party service token is required; Media answers 403 to anyone else (an OpenVibeError with the problem code).
+ */
+async function retention(ref, { token, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = {}) {
+    const r = refOf(ref);
+    const q = new URLSearchParams();
+    q.set('service', r.service); q.set('kind', r.kind); q.set('id', r.id);
+    const base = trimSlash(baseUrl || MEDIA_URL);
+    return await requestJson({ fetchImpl, url: `${base}/api/v1/views/retention?${q.toString()}`, token, signal });
+}
+
 /** OpenVibe.Report's views routes: `report.me({ token, days })` reads the signed-in creator's own numbers. */
 const report = {
     async me({ token, days, fetchImpl = globalThis.fetch, baseUrl = REPORT_URL, signal } = {}) {
@@ -4668,7 +4687,7 @@ function createViewsClient(client, { baseUrl = MEDIA_URL } = {}) {
 }
 
 module.exports = {
-    createViewsClient, track, counts, aggregate, report,
+    createViewsClient, track, counts, aggregate, retention, report,
     refOf, eventOf, MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH, DAYS, HOWS,
 };
 },
