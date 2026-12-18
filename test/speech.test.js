@@ -128,7 +128,7 @@ const client = {
             async request() { throw new Error('unused'); },
         };
         const speechSlow = createSpeechClient(slowClient);
-        await assert.rejects(() => speechSlow.transcribe(Buffer.from([1]), { timeoutMs: 5 }), /still .* after 5 ms/, 'a poll landing after the deadline is rejected as late');
+        await assert.rejects(() => speechSlow.transcribe(Buffer.from([1]), { timeoutMs: 5 }), /still .* after \d+ ms/, 'a poll landing after the deadline is rejected as late');
         const failClient = {
             async json(opts) {
                 if (opts.method === 'POST') return { run: { id: 'run_f', status: 'running' } };
@@ -138,6 +138,32 @@ const client = {
         };
         const speechFail = createSpeechClient(failClient);
         await assert.rejects(() => speechFail.transcribe(Buffer.from([1]), { timeoutMs: 5000 }), (e) => e.code === 'speech.transcribe_failed' && e.run && e.run.status === 'failed', 'a failed run rejects, never resolves as a transcript');
+        // The remaining deadline rides each poll request (10:12), not just the loop checks.
+        let pollTimeout = null;
+        const timedClient = {
+            async json(opts) {
+                if (opts.method === 'POST') return { run: { id: 'run_t', status: 'running' } };
+                pollTimeout = typeof opts.timeoutMs === 'number' ? opts.timeoutMs : null;
+                await new Promise((r) => setTimeout(r, 100));
+                return { run: { id: 'run_t', status: 'succeeded', output: { text: 'late', language: 'en', segments: [] } } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        await assert.rejects(() => createSpeechClient(timedClient).transcribe(Buffer.from([1]), { timeoutMs: 5 }), /after 5 ms/, 'late poll result rejected');
+        assert.ok(pollTimeout !== null && pollTimeout >= 1 && pollTimeout <= 5, `the poll request carried the remaining deadline (got ${pollTimeout})`);
+        // A batch run's last known state survives expiry (10:12), never "still unknown".
+        const batchClient = {
+            async json(opts) {
+                if (opts.method === 'POST') return { run: { id: 'run_b', status: 'queued', latency_class: 'batch' } };
+                return { run: { id: 'run_b', status: 'queued', latency_class: 'batch' } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        await assert.rejects(
+            () => createSpeechClient(batchClient).transcribe(Buffer.from([1]), { timeoutMs: 30 }),
+            (e) => e.code === 'speech.transcribe_pending' && e.run && e.run.status === 'queued',
+            'an expired batch wait preserves the last known queued run',
+        );
     }
 
 

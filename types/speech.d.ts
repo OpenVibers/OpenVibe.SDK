@@ -14,7 +14,7 @@ export interface TranscribeRunEnvelope { run: { id?: string; status?: string; ou
 
 export interface SpeechClient {
     transcribe(audio: Buffer | Uint8Array | string, opts: { wait: false; mime?: string; language?: string; prompt?: string; temperature?: number; timeoutMs?: number; signal?: AbortSignal }): Promise<TranscribeRunEnvelope>;
-    transcribe(audio: Buffer | Uint8Array | string, opts?: { mime?: string; language?: string; prompt?: string; temperature?: number; wait?: boolean | number; timeoutMs?: number; signal?: AbortSignal }): Promise<TranscribeOutput>;
+    transcribe(audio: Buffer | Uint8Array | string, opts?: { mime?: string; language?: string; prompt?: string; temperature?: number; wait?: boolean | number; timeoutMs?: number; signal?: AbortSignal }): Promise<TranscribeOutput | TranscribeRunEnvelope>;
     tts(text: string, opts: { voice: string; model?: string; format?: string; speed?: number; on_behalf_of?: unknown; meta?: false; signal?: AbortSignal; timeoutMs?: number }): Promise<Buffer>;
     tts(text: string, opts: { meta: true; voice: string; model?: string; format?: string; speed?: number; on_behalf_of?: unknown; signal?: AbortSignal; timeoutMs?: number }): Promise<TtsAudio>;
     captions(objectId: string, opts?: { lang?: string; kind?: 'captions' | 'descriptions' }): Promise<CaptionsTrack>;
