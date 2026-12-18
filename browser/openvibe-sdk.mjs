@@ -3169,48 +3169,58 @@ function toBlob(file, contentType) {
     throw new TypeError('upload: pass a Blob/File, ArrayBuffer, typed array (Buffer) or string');
 }
 
+function finiteNumber(value) {
+    if (value == null || value === '' || typeof value === 'boolean') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+}
+
+/** One part in milliseconds, or null when its required time fields are missing/invalid (null is never zero). */
 function partTimesMs(part) {
     if (!part || typeof part !== 'object') return null;
-    if (part.start_ms != null || part.duration_ms != null || part.stream_offset_ms != null) {
-        return {
-            start: Number(part.start_ms) || 0, duration: Math.max(0, Number(part.duration_ms) || 0),
-            offset: part.stream_offset_ms == null || !Number.isFinite(Number(part.stream_offset_ms)) ? null : Number(part.stream_offset_ms),
-        };
-    }
-    if (part.start_sec != null || part.duration_sec != null || part.stream_offset_sec != null) {
-        return {
-            start: (Number(part.start_sec) || 0) * 1000, duration: Math.max(0, (Number(part.duration_sec) || 0) * 1000),
-            offset: part.stream_offset_sec == null || !Number.isFinite(Number(part.stream_offset_sec)) ? null : Number(part.stream_offset_sec) * 1000,
-        };
+    const msShape = Object.prototype.hasOwnProperty.call(part, 'start_ms')
+        || Object.prototype.hasOwnProperty.call(part, 'duration_ms')
+        || Object.prototype.hasOwnProperty.call(part, 'stream_offset_ms');
+    const scale = msShape ? 1 : 1000;
+    const start = finiteNumber(msShape ? part.start_ms : part.start_sec);
+    const duration = finiteNumber(msShape ? part.duration_ms : part.duration_sec);
+    if (start === null || duration === null || start < 0 || duration < 0) return null;
+    const rawOffset = msShape ? part.stream_offset_ms : part.stream_offset_sec;
+    const offsetValue = rawOffset == null ? null : finiteNumber(rawOffset);
+    if (rawOffset != null && offsetValue === null) return null;
+    return { start: start * scale, duration: duration * scale, offset: offsetValue == null ? null : offsetValue * scale };
+}
+
+/**
+ * Stream-time milliseconds → recording-time milliseconds, or null outside the half-open valid parts
+ * ([stream_offset_ms, stream_offset_ms + duration_ms)) and when the stream offset is unknown. `parts` are Media
+ * recording parts (`start_ms`, `duration_ms`, `stream_offset_ms`) or Live's seconds-shaped parts
+ * (`start_sec`, `duration_sec`, `stream_offset_sec`).
+ */
+function toRecordingTime(parts, streamMs) {
+    const s = finiteNumber(streamMs);
+    if (s === null) return null;
+    for (const raw of parts || []) {
+        const p = partTimesMs(raw);
+        if (!p || p.offset === null || p.duration <= 0) continue;
+        if (s >= p.offset && s < p.offset + p.duration) return p.start + (s - p.offset);
     }
     return null;
 }
 
 /**
- * Stream-time milliseconds → recording-time milliseconds, or null when the moment falls in a gap / has no known
- * stream offset. `parts` are Media recording parts (`start_ms`, `duration_ms`, `stream_offset_ms`) or Live's
- * seconds-shaped parts (`start_sec`, `duration_sec`, `stream_offset_sec`).
+ * Recording-time milliseconds → stream-time milliseconds, using the same half-open part intervals as
+ * toRecordingTime; null outside valid parts or when the stream offset is unknown.
  */
-function toRecordingTime(parts, streamMs) {
-    const s = Number(streamMs);
-    if (!Number.isFinite(s)) return null;
+function toStreamTime(parts, recordingMs) {
+    const t = finiteNumber(recordingMs);
+    if (t === null) return null;
     for (const raw of parts || []) {
         const p = partTimesMs(raw);
-        if (!p || p.offset == null || p.duration <= 0) continue;
-        if (s >= p.offset && s <= p.offset + p.duration) return Math.round((p.start + s - p.offset) * 1000) / 1000;
+        if (!p || p.offset === null || p.duration <= 0) continue;
+        if (t >= p.start && t < p.start + p.duration) return p.offset + (t - p.start);
     }
     return null;
-}
-
-/** Recording-time milliseconds → stream-time milliseconds (the part's place in the stream, else null). */
-function toStreamTime(parts, recordingMs) {
-    const t = Number(recordingMs);
-    if (!Number.isFinite(t)) return null;
-    const list = (parts || []).map(partTimesMs).filter(Boolean);
-    if (!list.length) return null;
-    const p = list.find((x) => t >= x.start && t < x.start + x.duration) || list[list.length - 1];
-    if (!p || p.offset == null) return null;
-    return Math.round((p.offset + t - p.start) * 1000) / 1000;
 }
 
 function createMediaClient(client, { app, apiKey, actingUserId, baseUrl, publicOrigin } = {}) {
@@ -3275,54 +3285,67 @@ function createMediaClient(client, { app, apiKey, actingUserId, baseUrl, publicO
         if (typeof ref === 'string' || typeof ref === 'number') return `/recordings/${encKey(ref)}`;
         throw new TypeError('recordings: pass a recording object id, a key or { id } / { key }');
     }
-    async function recordingKeyOf(ref, opts = {}) {
+    function requireAppAuthority(method, opts) {
+        const has = !!opts && Object.prototype.hasOwnProperty.call(opts, 'actingUserId');
+        const acting = has ? opts.actingUserId : actingUserId;
+        if (acting != null) {
+            throw new TypeError(`${method}: Media accepts app authority only; an acting user is not supported here`);
+        }
+    }
+    async function recordingKeyOf(ref, { actingUserId: acting, signal } = {}) {
         if (ref && typeof ref === 'object' && ref.key != null && ref.id == null) return String(ref.key);
         if (typeof ref === 'string' && !/^med_/.test(ref)) return ref;
         if (typeof ref === 'number') return String(ref);
-        const rec = await orNull(call({ path: `${base}${recordingPath(ref)}`, ...(opts.signal ? { signal: opts.signal } : {}) }));
+        const rec = await orNull(call({ path: `${base}${recordingPath(ref)}`, ...(signal ? { signal } : {}) }, { actingUserId: acting }));
         return rec && rec.key != null ? String(rec.key) : null;
     }
     const recordings = {
         /** A recording by med_ object id or key: { id, key, state, duration_ms, vod_id, parts[], … } or null. */
-        get: async (ref, { signal } = {}) => await orNull(call({ path: `${base}${recordingPath(ref)}`, ...(signal ? { signal } : {}) })),
+        get: async (ref, { actingUserId: acting, signal } = {}) => await orNull(call({
+            path: `${base}${recordingPath(ref)}`, ...(signal ? { signal } : {}),
+        }, { actingUserId: acting })),
         /**
          * PUT /recordings/:key with parts [{ vod_id, gap_before_ms?, stream_offset_ms? }], title?, state?.
-         * Returns the recording, or null when fewer than two parts were given. App key only on Media.
+         * Returns the recording, or null when fewer than two parts were given. App authority only on Media.
          */
-        async put(key, { parts = [], title, state, ...rest } = {}, { actingUserId: acting, signal } = {}) {
+        async put(key, { parts = [], title, state, ...rest } = {}, opts = {}) {
+            requireAppAuthority('recordings.put', opts);
+            const { signal } = opts;
             const out = await call({
                 method: 'PUT', path: `${base}/recordings/${encKey(key)}`,
                 json: { parts, ...(title !== undefined ? { title } : {}), ...(state !== undefined ? { state } : {}), ...rest },
                 ...(signal ? { signal } : {}),
-            }, { actingUserId: acting });
+            }, { actingUserId: null });
             return out && out.recording !== undefined ? out.recording : out;
         },
-        /** Close the recording (no more parts): answers the closed recording, or null when the key has none. */
-        async close(ref, { actingUserId: acting, signal } = {}) {
-            const key = await recordingKeyOf(ref, { signal });
+        /** Close the recording (no more parts): the closed recording, or null when the key has none. App authority only. */
+        async close(ref, opts = {}) {
+            requireAppAuthority('recordings.close', opts);
+            const { signal } = opts;
+            const key = await recordingKeyOf(ref, { actingUserId: null, signal });
             if (key == null) return null;
-            return await orNull(call({ method: 'POST', path: `${base}/recordings/${encKey(key)}/close`, ...(signal ? { signal } : {}) }, { actingUserId: acting }));
+            return await orNull(call({ method: 'POST', path: `${base}/recordings/${encKey(key)}/close`, ...(signal ? { signal } : {}) }, { actingUserId: null }));
         },
         /**
          * Cut a clip over a recording by recording time, across joins too.
          * `startMs`/`endMs` (or `start_ms`/`end_ms`) are milliseconds; `start`/`end` are seconds. The Media v1 clips
          * endpoint receives seconds with recording_time: 1. Returns the new clip (or { id, status, job_id }).
+         * `materialize` is not accepted: Media creates a virtual recording clip on this path.
          */
         async clip(ref, { startMs, endMs, start_ms, end_ms, start, end, title, description, userId, visibility, autoGenerated, materialize, signal, actingUserId: acting } = {}) {
-            const rec = await recordings.get(ref, { signal });
+            if (materialize) throw new TypeError('recordings.clip: materialize is not supported for recording clips; Media creates a virtual clip');
+            const rec = await recordings.get(ref, { actingUserId: acting, signal });
             if (!rec || rec.vod_id == null) return null;
-            const fromMs = startMs !== undefined ? Number(startMs) : start_ms !== undefined ? Number(start_ms)
-                : start !== undefined ? Number(start) * 1000 : NaN;
-            const toMs = endMs !== undefined ? Number(endMs) : end_ms !== undefined ? Number(end_ms)
-                : end !== undefined ? Number(end) * 1000 : NaN;
-            if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs < 0 || toMs <= fromMs) {
+            const fromMs = finiteNumber(startMs) ?? finiteNumber(start_ms) ?? (start !== undefined ? (finiteNumber(start) === null ? null : finiteNumber(start) * 1000) : null);
+            const toMs = finiteNumber(endMs) ?? finiteNumber(end_ms) ?? (end !== undefined ? (finiteNumber(end) === null ? null : finiteNumber(end) * 1000) : null);
+            if (fromMs === null || toMs === null || fromMs < 0 || toMs <= fromMs) {
                 throw new TypeError('recordings.clip: pass startMs/endMs (milliseconds) or start/end (seconds) with end after start');
             }
             const body = {
                 vod_id: Number(rec.vod_id), recording_time: 1, start_s: fromMs / 1000, end_s: toMs / 1000,
                 ...(title !== undefined ? { title } : {}), ...(description !== undefined ? { description } : {}),
                 ...(userId !== undefined ? { user_id: userId } : {}), ...(visibility !== undefined ? { visibility } : {}),
-                ...(autoGenerated ? { auto_generated: 1 } : {}), ...(materialize ? { materialize: 1 } : {}),
+                ...(autoGenerated ? { auto_generated: 1 } : {}),
             };
             return await call({ method: 'POST', path: `${base}/clips`, json: body, ...(signal ? { signal } : {}) }, { actingUserId: acting });
         },
