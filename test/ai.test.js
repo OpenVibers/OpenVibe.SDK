@@ -167,4 +167,43 @@ run([
             'the create-returned queued state rides the pending rejection, not a bare timeout');
         await srv.close();
     }],
+    ['preparation spends the wait budget: a delayed token provider cannot stretch a 30 ms wait (10:29)', async () => {
+        let hits = 0;
+        const srv = await stubServer(async (req, res) => { hits++; return send(res, 200, { run: { id: 'run_1', status: 'running' } }); });
+        const slowToken = async () => { await new Promise((r) => setTimeout(r, 140)); return 'tok'; };
+        const ai = createAiClient(createClient({ baseUrls: { ai: srv.url }, getToken: slowToken }));
+        const seed = { id: 'run_batch', status: 'queued', latency_class: 'batch' };
+        const started = Date.now();
+        const back = await ai.runs.waitFor('run_batch', { timeoutMs: 30, intervalMs: 5, initialRun: seed });
+        const elapsed = Date.now() - started;
+        assert.strictEqual(back, seed, 'deadline expiry during authentication still returns the last known batch state');
+        assert.ok(elapsed < 110, `authentication is bounded by the wait deadline, took ${elapsed} ms`);
+        assert.strictEqual(hits, 0, 'no request was made on an expired budget');
+        await srv.close();
+    }],
+    ['an abort during authentication lands immediately, not after the token provider answers (10:29)', async () => {
+        const srv = await stubServer(async (req, res) => send(res, 200, { run: { id: 'run_1', status: 'running' } }));
+        const slowToken = async () => { await new Promise((r) => setTimeout(r, 140)); return 'tok'; };
+        const ai = createAiClient(createClient({ baseUrls: { ai: srv.url }, getToken: slowToken }));
+        const ctrl = new AbortController();
+        const started = Date.now();
+        const waiting = ai.runs.waitFor('run_batch', { timeoutMs: 5000, intervalMs: 5, signal: ctrl.signal, initialRun: { id: 'run_batch', status: 'queued', latency_class: 'batch' } });
+        setTimeout(() => ctrl.abort(), 10);
+        await assert.rejects(waiting, (e) => e.code === 'sdk.aborted', 'cancellation during preparation surfaces as aborted');
+        const elapsed = Date.now() - started;
+        assert.ok(elapsed < 110, `abort did not wait for the token provider, took ${elapsed} ms`);
+        await srv.close();
+    }],
+    ['an abort during retry backoff lands immediately (10:29)', async () => {
+        const srv = await stubServer(async (req, res) => send(res, 503, { code: 'ai.busy' }));
+        const ai = createAiClient(createClient({ baseUrls: { ai: srv.url }, token: 't', retryDelayMs: 400 }));
+        const ctrl = new AbortController();
+        const started = Date.now();
+        const getting = ai.runs.get('run_1', { signal: ctrl.signal });
+        setTimeout(() => ctrl.abort(), 30);
+        await assert.rejects(getting, (e) => e.code === 'sdk.aborted', 'cancellation during backoff surfaces as aborted');
+        const elapsed = Date.now() - started;
+        assert.ok(elapsed < 150, `abort did not wait out the backoff, took ${elapsed} ms`);
+        await srv.close();
+    }],
 ]);
