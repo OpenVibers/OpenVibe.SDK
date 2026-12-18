@@ -106,4 +106,65 @@ run([
         assert.deepEqual(JSON.parse(String(srv.requests[1].body)), { text: 'long text' });
         await srv.close();
     }],
+    ['waitFor: one deadline bounds every poll fetch -- retries and backoff included (10:21)', async () => {
+        let gets = 0;
+        const srv = await stubServer(async (req, res) => {
+            const u = new URL(req.url, 'http://x');
+            if (u.pathname === '/api/v1/runs/run_slow') {
+                gets++;
+                res.on('error', () => {});
+                await new Promise((r) => setTimeout(r, 250));
+                return send(res, 200, { run: { id: 'run_slow', status: 'running' } });
+            }
+            return send(res, 404, {});
+        });
+        const ai = createAiClient(createClient({ baseUrls: { ai: srv.url }, token: 't' }));
+        const started = Date.now();
+        await assert.rejects(ai.runs.waitFor('run_slow', { timeoutMs: 30, intervalMs: 5 }), /still unknown after 30 ms/);
+        const elapsed = Date.now() - started;
+        assert.ok(elapsed < 120, `the wait stops at its deadline, took ${elapsed} ms`);
+        assert.ok(gets < 3, `retries share the deadline instead of re-arming it (${gets} GETs)`);
+        await srv.close();
+    }],
+    ['waitFor: a timed-out poll returns the last known batch state; cancellation and unrelated errors still surface (10:21)', async () => {
+        const srv = await stubServer(async (req, res) => {
+            const u = new URL(req.url, 'http://x');
+            if (u.pathname === '/api/v1/runs/run_batch') {
+                res.on('error', () => {});
+                await new Promise((r) => setTimeout(r, 250));
+                return send(res, 200, { run: { id: 'run_batch', status: 'running', latency_class: 'batch' } });
+            }
+            if (u.pathname === '/api/v1/runs/run_broken') return send(res, 500, { code: 'ai.broken' });
+            return send(res, 404, {});
+        });
+        const ai = createAiClient(createClient({ baseUrls: { ai: srv.url }, token: 't' }));
+        const seed = { id: 'run_batch', status: 'queued', latency_class: 'batch' };
+        const back = await ai.runs.waitFor('run_batch', { timeoutMs: 40, intervalMs: 5, initialRun: seed });
+        assert.strictEqual(back, seed, 'deadline expiry returns the last known batch state (the create state when no poll landed)');
+        const ctrl = new AbortController();
+        const aborted = ai.runs.waitFor('run_batch', { timeoutMs: 5000, intervalMs: 5, initialRun: seed, signal: ctrl.signal });
+        setTimeout(() => ctrl.abort(), 25);
+        await assert.rejects(aborted, (e) => e.code === 'sdk.aborted' || /aborted/.test(e.message), 'caller cancellation surfaces, never a preserved state');
+        await assert.rejects(ai.runs.waitFor('run_broken', { timeoutMs: 5000, intervalMs: 5, initialRun: seed }),
+            (e) => e.status === 500, 'an unrelated poll failure surfaces instead of the seed');
+        await srv.close();
+    }],
+    ['transcribe: a timed-out poll preserves the create-returned batch state as transcribe_pending (10:21)', async () => {
+        const { createSpeechClient } = require('../src/speech');
+        const srv = await stubServer(async (req, res) => {
+            const u = new URL(req.url, 'http://x');
+            if (req.method === 'POST' && u.pathname === '/api/v1/runs') return send(res, 202, { run: { id: 'run_t', status: 'queued', latency_class: 'batch' } });
+            if (u.pathname === '/api/v1/runs/run_t') {
+                res.on('error', () => {});
+                await new Promise((r) => setTimeout(r, 250));
+                return send(res, 200, { run: { id: 'run_t', status: 'running', latency_class: 'batch' } });
+            }
+            return send(res, 404, {});
+        });
+        const speech = createSpeechClient(createClient({ baseUrls: { ai: srv.url }, token: 't' }));
+        await assert.rejects(speech.transcribe(Buffer.from([1, 2, 3]), { timeoutMs: 60 }),
+            (e) => e.code === 'speech.transcribe_pending' && e.run && e.run.status === 'queued' && e.run.latency_class === 'batch',
+            'the create-returned queued state rides the pending rejection, not a bare timeout');
+        await srv.close();
+    }],
 ]);

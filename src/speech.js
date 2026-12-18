@@ -113,7 +113,7 @@ function createSpeechClient(client, defaults = {}) {
             const totalMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : 120000;
             const res = await aiClient().runs.create('ai.transcribe', input, {
                 ...(typeof opts.wait === 'number' ? { wait: opts.wait } : {}),
-                ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
+                ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs, deadlineMs: opts.timeoutMs } : {}),
                 signal: opts.signal,
             });
             if (opts.wait === false) return res;
@@ -127,7 +127,7 @@ function createSpeechClient(client, defaults = {}) {
             if (run && (run.status === 'failed' || run.status === 'cancelled')) throw rejected(run);
             if (run && (run.status === 'queued' || run.status === 'running')) {
                 const remaining = Math.max(0, totalMs - (Date.now() - startedAt));
-                const done = await aiClient().runs.waitFor(run.id, { timeoutMs: remaining, signal: opts.signal });
+                const done = await aiClient().runs.waitFor(run.id, { timeoutMs: remaining, signal: opts.signal, initialRun: run });
                 if (done && done.status === 'succeeded') return done.output !== undefined ? done.output : done;
                 if (done && (done.status === 'failed' || done.status === 'cancelled')) throw rejected(done);
                 // A batch run outlived the wait: its output does not exist yet -- say so with

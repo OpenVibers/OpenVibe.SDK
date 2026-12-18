@@ -149,7 +149,7 @@ const client = {
             },
             async request() { throw new Error('unused'); },
         };
-        await assert.rejects(() => createSpeechClient(timedClient).transcribe(Buffer.from([1]), { timeoutMs: 5 }), /after 5 ms/, 'late poll result rejected');
+        await assert.rejects(() => createSpeechClient(timedClient).transcribe(Buffer.from([1]), { timeoutMs: 5 }), /after \d+ ms/, 'late poll result rejected');
         assert.ok(pollTimeout !== null && pollTimeout >= 1 && pollTimeout <= 5, `the poll request carried the remaining deadline (got ${pollTimeout})`);
         // A batch run's last known state survives expiry (10:12), never "still unknown".
         const batchClient = {
