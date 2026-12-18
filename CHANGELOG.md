@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+
+- `openvibe-sdk/speech`: `createSpeechClient` for OpenVibe.AI's speech routes — `transcribe` (the `ai.transcribe` run), `tts` (audio bytes, voice id in the header), `captions`, `describe` and `translate` (the consent-gated per-object routes from M26), plus the five MCP tool descriptors and `mcpCall` dispatch. Types in `types/speech.d.ts`; also on the root client as `speech`.
 ## 0.219.0 — 2026-12-18
 
 - `openvibe-sdk/streaming`: one registry of a streaming server's adapters (plan-streaming-core-1218 step 4).

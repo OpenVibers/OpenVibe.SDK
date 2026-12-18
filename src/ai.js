@@ -38,7 +38,7 @@ const CLASSES = ['interactive', 'background', 'batch'];
 
 function createAiClient(client, defaults = {}) {
     const { baseUrl } = defaults;
-    const call = (opts, o = {}) => client.json({ service: 'ai', baseUrl, audience: 'openvibe.ai', ...opts, signal: o.signal });
+    const call = (opts, o = {}) => client.json({ service: 'ai', baseUrl, audience: 'openvibe.ai', ...opts, signal: o.signal, ...(typeof o.timeoutMs === 'number' ? { timeoutMs: o.timeoutMs } : {}), ...(typeof o.deadlineMs === 'number' ? { deadlineMs: o.deadlineMs } : {}) });
     const writeOpts = (o) => (o.idempotencyKey ? { idempotencyKey: o.idempotencyKey } : { idempotencyKey: false });
     const waitQuery = (o) => (o.wait != null ? { wait: Math.max(0, Math.floor(o.wait)) } : undefined);
     const orNull = (p) => p.catch((err) => { if (isOpenVibeError(err) && err.status === 404) return null; throw err; });
@@ -82,20 +82,71 @@ function createAiClient(client, defaults = {}) {
          * The answer comes later, with the run's completion event (ai.run.succeeded) or the webhook the run
          * was made with — a caller that wants the answer in hand reads it there, not from a wait.
          */
-        async waitFor(id, { intervalMs = 1000, timeoutMs = 120000, signal } = {}) {
+        async waitFor(id, { intervalMs = 1000, timeoutMs = 120000, signal, initialRun } = {}) {
             const until = Date.now() + timeoutMs;
+            const abortedError = () => {
+                const e = new Error('aborted');
+                e.code = 'sdk.aborted';
+                e.cause = signal && signal.reason !== undefined ? signal.reason : undefined;
+                return e;
+            };
+            let lastRun = initialRun || null;
+            // One deadline across the whole wait (10:07, 10:12): never START a poll once the
+            // budget is spent, each poll's own request gets only the REMAINING budget (so a
+            // slow GET aborts at the deadline instead of returning late), and a terminal answer
+            // landing after the deadline is late, not in-time -- except a batch run, which is
+            // never late: its last known state is preserved and returned.
+            const expired = (run) => {
+                if (run && run.latency_class === 'batch') return run;
+                throw new Error(`run ${id} still ${run ? run.status : 'unknown'} after ${timeoutMs} ms`);
+            };
             for (;;) {
-                const got = await runs.get(id, { signal });
+                if (signal && signal.aborted) throw abortedError();
+                if (Date.now() >= until) return expired(lastRun);
+                // ONE deadline for the whole poll request (10:21): remaining budget rides as
+                // BOTH the per-attempt timeout and the call deadline, so auth, retries and
+                // backoff inside the core client all stop at `until` -- a 30 ms wait cannot
+                // stretch into three timed-out GETs.
+                const remainingMs = Math.max(1, until - Date.now());
+                let got;
+                try {
+                    got = await runs.get(id, { signal, timeoutMs: remainingMs, deadlineMs: remainingMs });
+                } catch (err) {
+                    // A poll that spent the budget is an expiry, not a failure: the last
+                    // known state decides (a batch run returns as itself, seeded from
+                    // create when given). Caller cancellation and unrelated errors surface.
+                    if (signal && signal.aborted) throw err;
+                    if (err && (err.code === 'sdk.deadline_exceeded' || err.code === 'sdk.timeout')) return expired(lastRun);
+                    throw err;
+                }
                 const run = got && (got.run || got);
                 if (!run) throw new Error(`run ${id} not found`);
-                if (TERMINAL.has(run.status)) return run;
-                if (Date.now() + intervalMs > until) {
-                    // A batch run is not late: it may take hours. The pending run is the answer for now.
-                    if (run.latency_class === 'batch') return run;
-                    throw new Error(`run ${id} still ${run.status} after ${timeoutMs} ms`);
+                lastRun = run;
+                if (TERMINAL.has(run.status)) {
+                    if (Date.now() > until && run.latency_class !== 'batch') return expired(run);
+                    return run;
                 }
-                await new Promise((r) => setTimeout(r, intervalMs));
-                if (signal && signal.aborted) throw new Error('aborted');
+                const remaining = until - Date.now();
+                if (remaining <= 0) return expired(run);
+                // The poll sleep itself is cancellable (10:40): an abort wakes it now,
+                // never after intervalMs; the deadline cap is already folded into waitMs.
+                const waitMs = Math.min(intervalMs, remaining);
+                if (waitMs > 0) {
+                    try {
+                        await new Promise((resolve, reject) => {
+                            const onAbort = () => { clearTimeout(timer); reject(signal && signal.reason !== undefined ? signal.reason : new Error('aborted')); };
+                            const timer = setTimeout(() => { if (signal) signal.removeEventListener('abort', onAbort); resolve(); }, waitMs);
+                            if (signal) {
+                                if (signal.aborted) { clearTimeout(timer); reject(signal.reason !== undefined ? signal.reason : new Error('aborted')); return; }
+                                signal.addEventListener('abort', onAbort, { once: true });
+                            }
+                        });
+                    } catch (e) {
+                        if (signal && signal.aborted) throw abortedError();
+                        throw e;
+                    }
+                }
+                if (signal && signal.aborted) throw abortedError();
             }
         },
     };

@@ -15,7 +15,7 @@ const CODE_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/;
 
 class OpenVibeError extends Error {
     constructor({ message, code, status = 0, title, detail, type, requestId, traceId, errors, problem, retryable = false, cause, method, url } = {}) {
-        super(message || detail || title || code || 'OpenVibe request failed', cause ? { cause } : undefined);
+        super(message || detail || title || code || 'OpenVibe request failed', cause === undefined ? undefined : { cause });
         this.name = 'OpenVibeError';
         this.code = code || (status ? `http.${status}` : 'sdk.error');
         this.status = status;

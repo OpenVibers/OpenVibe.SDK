@@ -26,6 +26,13 @@ const RETRY_STATUS = new Set([408, 425, 429, 502, 503, 504]);
 const trimSlash = (s) => String(s).replace(/\/+$/, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Use the same caller cancellation error in preparation and during an active fetch. */
+function clientAbortError(signal, meta, label) {
+    const where = `${meta.method} ${(meta.url || '').split('?')[0]}`;
+    const reason = signal && signal.reason !== undefined ? signal.reason : new Error('aborted');
+    return new OpenVibeError({ ...meta, code: 'sdk.aborted', message: label ? `${where}: aborted during ${label}` : `${where}: aborted`, cause: reason });
+}
+
 function createClient(options = {}) {
     const shared = { discovery: null, discoveredAt: 0, inflight: null, warned: false };
     return build(normalize(options), shared, {});
@@ -171,6 +178,43 @@ function build(cfg, shared, ctx) {
         return Math.round(base / 2 + Math.random() * base / 2);
     }
 
+    /** Pre-aborted signals throw BEFORE preparation starts (10:40): no discovery, no token call. */
+    function throwIfAborted(signal, meta, label) {
+        if (signal && signal.aborted) throw clientAbortError(signal, meta, label);
+    }
+
+    /**
+     * Race a preparation promise against this call's deadline and the caller's signal
+     * (10:29): discovery, the token provider and token invalidation spend the SAME budget
+     * as the request itself. Without this a 140 ms token provider stretches a 30 ms wait
+     * to 145 ms, and an abort at 10 ms still waits for the provider to answer. The raced
+     * promise keeps running in the background; its late result is dropped and its
+     * rejection is handled here, so nothing rejects unobserved.
+     */
+    function boundedPrep(promise, deadline, signal, meta, label) {
+        const where = `${meta.method} ${(meta.url || '').split('?')[0]}`;
+        // Observe the raced promise FIRST (10:40): whichever side wins, its rejection is
+        // handled here -- a pre-aborted race must never leave the loser unobserved.
+        const observed = Promise.resolve(promise).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = (fn, v) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (signal) signal.removeEventListener('abort', onAbort);
+                fn(v);
+            };
+            const onAbort = () => finish(reject, clientAbortError(signal, meta, label));
+            const timer = setTimeout(() => finish(reject, new OpenVibeError({ ...meta, code: 'sdk.deadline_exceeded', message: `${where}: deadline exceeded during ${label}` })), Math.max(0, deadline - Date.now()));
+            if (signal) {
+                if (signal.aborted) { onAbort(); return; }
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            observed.then((r) => { if (r.ok) finish(resolve, r.v); else finish(reject, r.e); });
+        });
+    }
+
     function retryAfterMs(headers) {
         const v = headers && headers.get('retry-after');
         if (!v) return null;
@@ -192,7 +236,6 @@ function build(cfg, shared, ctx) {
      */
     async function request(opts = {}) {
         const method = String(opts.method || 'GET').toUpperCase();
-        const url = await buildUrl(opts);
         const retries = Math.max(0, opts.retries ?? cfg.retries);
         let idem = opts.idempotencyKey;
         if (idem === undefined && !IDEMPOTENT.has(method) && !opts.idempotent && retries > 0) idem = newIdempotencyKey();
@@ -204,7 +247,12 @@ function build(cfg, shared, ctx) {
         const deadline = Date.now() + (opts.deadlineMs ?? cfg.deadlineMs);
         const service = opts.service;
         const audience = opts.audience || (service ? audienceOf(service) : undefined);
-        const meta = { method, url, requestId, traceId: span.traceId };
+        const meta0 = { method, requestId, traceId: span.traceId };
+        // Preparation (discovery via buildUrl, then auth per attempt) runs inside the same
+        // deadline and caller cancellation as the request proper (10:29).
+        throwIfAborted(opts.signal, meta0, 'preparation');
+        const url = await boundedPrep(buildUrl(opts), deadline, opts.signal, meta0, 'preparation');
+        const meta = { ...meta0, url };
 
         let attempt = 0;
         let reauthed = false;
@@ -217,7 +265,8 @@ function build(cfg, shared, ctx) {
             headers.set('X-OpenVibe-Request-Id', requestId);
             if (idem) headers.set('Idempotency-Key', idem);
             if (opts.auth !== false && !headers.has('authorization')) {
-                const t = opts.token !== undefined ? opts.token : await tokenFor(service, audience);
+                if (opts.token === undefined) throwIfAborted(opts.signal, meta, 'authentication');
+                const t = opts.token !== undefined ? opts.token : await boundedPrep(tokenFor(service, audience), deadline, opts.signal, meta, 'authentication');
                 if (t) headers.set('Authorization', `Bearer ${t}`);
             }
             const body = encodeBody(opts, headers);
@@ -232,13 +281,14 @@ function build(cfg, shared, ctx) {
                 const wait = backoff(attempt + 1);
                 if (Date.now() + wait >= deadline) throw err;
                 attempt++;
-                await sleep(wait);
+                await boundedPrep(sleep(wait), deadline, opts.signal, meta, 'backoff');
                 continue;
             }
             const { res, data } = out;
             if (res.status === 401 && !reauthed && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
                 reauthed = true;     // a rejected token was never acted on: refresh it and try once more
-                await cfg.invalidateToken({ service, audience });
+                throwIfAborted(opts.signal, meta, 'token refresh');
+                await boundedPrep(cfg.invalidateToken({ service, audience }), deadline, opts.signal, meta, 'token refresh');
                 continue;
             }
             const retryable = RETRY_STATUS.has(res.status);
@@ -246,7 +296,7 @@ function build(cfg, shared, ctx) {
                 const wait = retryAfterMs(res.headers) ?? backoff(attempt + 1);
                 if (Date.now() + wait < deadline) {
                     attempt++;
-                    await sleep(wait);
+                    await boundedPrep(sleep(wait), deadline, opts.signal, meta, 'backoff');
                     continue;
                 }
             }
@@ -321,7 +371,7 @@ async function attemptOnce(fetchImpl, url, { method, headers, body, credentials,
         }
         return { res, data: await parseBody(res, responseType === 'response' ? undefined : responseType) };
     } catch (err) {
-        if (signal && signal.aborted) throw new OpenVibeError({ ...meta, code: 'sdk.aborted', message: `${method} ${url.split('?')[0]}: aborted`, cause: err });
+        if (signal && signal.aborted) throw clientAbortError(signal, meta);
         if (timedOut) throw new OpenVibeError({ ...meta, code: 'sdk.timeout', retryable: true, message: `${method} ${url.split('?')[0]}: no response within ${ms} ms`, cause: err });
         if (err && err.name === 'OpenVibeError') throw err;
         throw new OpenVibeError({ ...meta, code: 'sdk.network_error', retryable: true, message: `${method} ${url.split('?')[0]}: ${err && err.message ? err.message : 'network error'}`, cause: err });

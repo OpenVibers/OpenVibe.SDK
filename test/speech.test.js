@@ -1,0 +1,171 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { createSpeechClient, MCP_TOOLS } = require('../src/speech');
+
+const calls = [];
+const client = {
+    async json(opts) {
+        calls.push({ via: 'json', ...opts });
+        assert.equal(opts.path, '/api/v1/runs');
+        assert.equal(opts.json.workflow, 'ai.transcribe');
+        return { run: { id: 'run_1', status: 'succeeded', output: { text: 'hello world', language: 'en', segments: [{ start: 0, end: 1, text: 'hello world' }] } } };
+    },
+    async request(opts) {
+        calls.push({ via: 'request', ...opts });
+        if (opts.path === '/v1/audio/speech') {
+            return {
+                headers: { get: (h) => (h === 'content-type' ? 'audio/mpeg' : h === 'x-openvibe-run-id' ? 'run_tts_1' : null) },
+                data: new Uint8Array([82, 73, 70, 70]).buffer,
+            };
+        }
+        if (opts.path === '/v1/audio/captions') return { data: { object_id: opts.json.object_id, lang: opts.json.lang || 'en', kind: opts.json.kind || 'captions', found: false, segments: [] } };
+        if (opts.path === '/v1/audio/descriptions') return { data: { object_id: opts.json.object_id, lang: opts.json.lang || 'en', cues: [{ start: 0, end: 2, kind: 'sound', sound: 'waves' }], scene: 'none' } };
+        if (opts.path === '/v1/audio/translate') return { data: { object_id: opts.json.object_id, lang: opts.json.lang, source_lang: opts.json.source_lang || 'auto', segments: opts.json.segments.map((s) => ({ ...s, translation: s.text })), runs: ['run_t'] } };
+        throw new Error('unexpected path ' + opts.path);
+    },
+};
+
+(async () => {
+    const speech = createSpeechClient(client);
+
+    // transcribe: a Buffer becomes a data: URL inside the ai.transcribe run input, language pinned lower-case
+    const out = await speech.transcribe(Buffer.from([1, 2, 3]), { mime: 'audio/wav', language: 'EN' });
+    assert.equal(out.text, 'hello world');
+    const runCall = calls.find((c) => c.via === 'json');
+    assert.ok(runCall.json.input.audio.data_url.startsWith('data:audio/wav;base64,'));
+    assert.equal(runCall.json.input.language, 'en');
+    assert.equal(runCall.json.input.audio.mime, 'audio/wav');
+
+    // tts: bytes by default, meta on request; body carries text + voice only
+    const plain = await speech.tts('hello', { voice: 'voice-7' });
+    assert.ok(Buffer.isBuffer(plain));
+    assert.equal(plain[0], 82);
+    const meta = await speech.tts('hello', { voice: 'voice-7', meta: true });
+    assert.equal(meta.contentType, 'audio/mpeg');
+    assert.equal(meta.voice, 'voice-7');
+    const ttsCall = calls.filter((c) => c.path === '/v1/audio/speech')[0];
+    assert.equal(ttsCall.responseType, 'arrayBuffer');
+    assert.deepStrictEqual(ttsCall.json, { model: 'tts-1', input: 'hello', voice: 'voice-7', response_format: 'mp3' },
+        'the OpenAI shape the route actually reads (model + input + voice)');
+    assert.equal(meta.runId, 'run_tts_1');
+    await assert.rejects(() => speech.tts('hello'), /voice id is required/, 'no voice: refused client-side, the route has no default');
+    await assert.rejects(() => speech.tts('   '), /non-empty/);
+
+    // captions / describe / translate: object ids and segments pass through untouched; consent only when true
+    const caps = await speech.captions('obj_9', { lang: 'DE' });
+    assert.equal(caps.object_id, 'obj_9');
+    assert.equal(caps.found, false, 'no stored track yet says so plainly');
+    const capCall = calls.find((c) => c.path === '/v1/audio/captions');
+    assert.equal(capCall.json.lang, 'de');
+
+    const desc = await speech.describe('obj_9', { events: [{ start_sec: 0, end_sec: 2, label: 'Waves', confidence: 0.9 }], scene_notes: [{ start: 3, end: 5, text: 'a pier' }], duration: 60 }, { consent: true });
+    assert.equal(desc.cues[0].sound, 'waves');
+    const descCall = calls.find((c) => c.path === '/v1/audio/descriptions');
+    assert.equal(descCall.json.consent, true);
+    assert.equal(descCall.json.duration, 60);
+    assert.equal(descCall.json.events[0].label, 'Waves');
+
+    // Translate: start/end aliases fold to from/to, extras dropped, words untouched.
+    const tr = await speech.translate('obj_9', 'FR', [{ start: 0, end: 1, text: 'hi', extra: 'drop' }, { from: 2, to: 3, text: 'there', speaker: 'Ana' }]);
+    assert.equal(tr.lang, 'fr');
+    const trCall = calls.find((c) => c.path === '/v1/audio/translate');
+    assert.deepStrictEqual(trCall.json.segments, [{ from: 0, to: 1, text: 'hi' }, { from: 2, to: 3, text: 'there', speaker: 'Ana' }]);
+    assert.equal(trCall.json.consent, undefined);
+
+    // MCP: the tool list names the five operations; mcpCall dispatches by name
+    assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['speech_transcribe', 'speech_tts', 'speech_captions', 'speech_describe', 'speech_translate']);
+    const viaMcp = await speech.mcpCall('speech_tts', { text: 'hi', voice: 'voice-7' });
+    assert.equal(viaMcp.voice, 'voice-7');
+    assert.ok(viaMcp.audio_base64.length > 0);
+    await assert.rejects(() => speech.mcpCall('nope', {}), /unknown speech tool/);
+
+    // Base64 in is base64 out (09:57): a plain string is already-encoded audio, wrapped once --
+    // never re-encoded (which would double-encode the payload for direct and MCP callers).
+    {
+        const before = calls.length;
+        await speech.transcribe('AQID', { mime: 'audio/wav' });
+        const b64Call = calls.slice(before).find((c) => c.via === 'json');
+        assert.strictEqual(b64Call.json.input.audio.data_url, 'data:audio/wav;base64,AQID', 'a base64 string is wrapped, not re-encoded');
+        await speech.mcpCall('speech_transcribe', { audio_base64: 'AQID', mime: 'audio/wav' });
+        const mcpB64Call = calls.slice(before).filter((c) => c.via === 'json').pop();
+        assert.strictEqual(mcpB64Call.json.input.audio.data_url, 'data:audio/wav;base64,AQID', 'MCP audio_base64 is not double-encoded');
+        await assert.rejects(() => speech.transcribe('not base64!!', {}), (e) => e.code === 'speech.audio_invalid', 'a non-base64 string is refused, not encoded as binary text');
+    }
+
+    // Completion + deadline (09:57): a run still going after the server-side wait is polled to
+    // completion; timeoutMs reaches the underlying calls; wait:false opts out with the envelope.
+    {
+        let polls = 0;
+        const calls2 = [];
+        const client2 = {
+            async json(opts) {
+                calls2.push(opts);
+                if (opts.method === 'POST') return { run: { id: 'run_2', status: 'running' } };
+                polls++;
+                return { run: { id: 'run_2', status: polls >= 2 ? 'succeeded' : 'running', output: polls >= 2 ? { text: 'polled', language: 'en', segments: [] } : undefined } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        const speech2 = createSpeechClient(client2);
+        const polled = await speech2.transcribe(Buffer.from([1, 2, 3]), { wait: 10, timeoutMs: 30000 });
+        assert.strictEqual(polled.text, 'polled', 'a still-running run is polled to completion');
+        assert.ok(polls >= 2, 'waitFor polled the run');
+        const createCall = calls2.find((c) => c.method === 'POST');
+        assert.strictEqual(createCall.timeoutMs, 30000, 'timeoutMs reaches the underlying call');
+        const envelope = await speech2.transcribe(Buffer.from([1]), { wait: false });
+        assert.strictEqual(envelope.run.status, 'running', 'wait:false resolves the create envelope as-is');
+    }
+
+    // One deadline across creation + polling (10:07): a result landing after the budget
+    // expires is late, never a success; a failed run rejects instead of resolving null.
+    {
+        const slowClient = {
+            async json(opts) {
+                if (opts.method === 'POST') return { run: { id: 'run_slow', status: 'running' } };
+                await new Promise((r) => setTimeout(r, 100));
+                return { run: { id: 'run_slow', status: 'succeeded', output: { text: 'late', language: 'en', segments: [] } } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        const speechSlow = createSpeechClient(slowClient);
+        await assert.rejects(() => speechSlow.transcribe(Buffer.from([1]), { timeoutMs: 5 }), /still .* after \d+ ms/, 'a poll landing after the deadline is rejected as late');
+        const failClient = {
+            async json(opts) {
+                if (opts.method === 'POST') return { run: { id: 'run_f', status: 'running' } };
+                return { run: { id: 'run_f', status: 'failed', error: 'boom' } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        const speechFail = createSpeechClient(failClient);
+        await assert.rejects(() => speechFail.transcribe(Buffer.from([1]), { timeoutMs: 5000 }), (e) => e.code === 'speech.transcribe_failed' && e.run && e.run.status === 'failed', 'a failed run rejects, never resolves as a transcript');
+        // The remaining deadline rides each poll request (10:12), not just the loop checks.
+        let pollTimeout = null;
+        const timedClient = {
+            async json(opts) {
+                if (opts.method === 'POST') return { run: { id: 'run_t', status: 'running' } };
+                pollTimeout = typeof opts.timeoutMs === 'number' ? opts.timeoutMs : null;
+                await new Promise((r) => setTimeout(r, 100));
+                return { run: { id: 'run_t', status: 'succeeded', output: { text: 'late', language: 'en', segments: [] } } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        await assert.rejects(() => createSpeechClient(timedClient).transcribe(Buffer.from([1]), { timeoutMs: 5 }), /after \d+ ms/, 'late poll result rejected');
+        assert.ok(pollTimeout !== null && pollTimeout >= 1 && pollTimeout <= 5, `the poll request carried the remaining deadline (got ${pollTimeout})`);
+        // A batch run's last known state survives expiry (10:12), never "still unknown".
+        const batchClient = {
+            async json(opts) {
+                if (opts.method === 'POST') return { run: { id: 'run_b', status: 'queued', latency_class: 'batch' } };
+                return { run: { id: 'run_b', status: 'queued', latency_class: 'batch' } };
+            },
+            async request() { throw new Error('unused'); },
+        };
+        await assert.rejects(
+            () => createSpeechClient(batchClient).transcribe(Buffer.from([1]), { timeoutMs: 30 }),
+            (e) => e.code === 'speech.transcribe_pending' && e.run && e.run.status === 'queued',
+            'an expired batch wait preserves the last known queued run',
+        );
+    }
+
+
+    console.log('speech client: transcribe run, tts bytes+meta, captions/describe/translate shapes, MCP dispatch');
+})().catch((e) => { console.error(e); process.exitCode = 1; });
