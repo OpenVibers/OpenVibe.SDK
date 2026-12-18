@@ -61,8 +61,8 @@ function assertUserToken(tok) {
 
 /** Tool descriptors for an MCP server fronting upsert/resolve/mute (M28). */
 const MCP_TOOLS = [
-    { name: 'notifications_upsert', description: 'Create or update one keyed notification for a person: the same recipient and key is one row, updated in place (sightings count, last update). Only the first creation pushes to their browser.', inputSchema: { type: 'object', properties: { subject_id: { type: 'string' }, user_id: { type: 'integer' }, key: { type: 'string' }, type: { type: 'string' }, title: { type: 'string' }, message: { type: 'string' }, url: { type: 'string' }, category: { type: 'string' }, priority: { type: 'string' }, icon: { type: 'string' }, service: { type: 'string' }, state: { type: 'string', enum: ['active', 'resolved'] }, severity: { type: 'string', enum: ['info', 'warning', 'error'] }, actions: { type: 'array' }, expires_at: { type: 'string' } }, required: ['key'], anyOf: [{ required: ['subject_id'] }, { required: ['user_id'] }], additionalProperties: false } },
-    { name: 'notifications_resolve', description: 'Mark one keyed notification resolved for a person (shown resolved and read, optionally expiring later).', inputSchema: { type: 'object', properties: { subject_id: { type: 'string' }, user_id: { type: 'integer' }, key: { type: 'string' }, expires_at: { type: 'string' } }, required: ['key'], anyOf: [{ required: ['subject_id'] }, { required: ['user_id'] }], additionalProperties: false } },
+    { name: 'notifications_upsert', description: 'Create or update one keyed notification for a person: the same recipient and key is one row, updated in place (sightings count, last update). Only the first creation pushes to their browser.', inputSchema: { type: 'object', properties: { subject_id: { type: 'string' }, user_id: { type: 'integer' }, key: { type: 'string' }, type: { type: 'string' }, title: { type: 'string' }, message: { type: 'string' }, url: { type: 'string' }, category: { type: 'string' }, priority: { type: 'string' }, icon: { type: 'string' }, service: { type: 'string' }, state: { type: 'string', enum: ['active', 'resolved'] }, severity: { type: 'string', enum: ['info', 'warning', 'error'] }, actions: { type: 'array' }, expires_at: { type: 'string' } }, required: ['key'], oneOf: [{ required: ['subject_id'] }, { required: ['user_id'] }], additionalProperties: false } },
+    { name: 'notifications_resolve', description: 'Mark one keyed notification resolved for a person (shown resolved and read, optionally expiring later).', inputSchema: { type: 'object', properties: { subject_id: { type: 'string' }, user_id: { type: 'integer' }, key: { type: 'string' }, expires_at: { type: 'string' } }, required: ['key'], oneOf: [{ required: ['subject_id'] }, { required: ['user_id'] }], additionalProperties: false } },
     { name: 'notifications_mute', description: "Mute or unmute a notification key (within its service; a keyed mute requires service) or a whole type for the authenticated person: repeated sightings then never surface (or surface again). The person's identity comes from the authenticated request context, never from these arguments — a service token cannot mute for someone.", inputSchema: { type: 'object', properties: { operation: { type: 'string', enum: ['mute', 'unmute'] }, key: { type: 'string' }, type: { type: 'string' }, service: { type: 'string' } }, required: ['operation'], additionalProperties: false } },
 ];
 
@@ -71,8 +71,11 @@ function createNotificationsClient(client, { baseUrl } = {}) {
 
     /** The recipient's Network user id from { userId } or a resolved { subjectId }; null = unknown subject. */
     async function recipientId({ subjectId, userId } = {}, verb) {
+        // Exactly one selector (05:46): both would silently prefer userId and post to a
+        // different person than the subject said. Refused before any resolve/request.
+        if (subjectId != null && userId != null) throw new TypeError(`${verb}: pass exactly one of { subjectId } or { userId }, not both`);
         if (userId != null) return userId;
-        if (!subjectId) throw new TypeError(`${verb}: pass { subjectId } or { userId }`);
+        if (!subjectId) throw new TypeError(`${verb}: pass exactly one of { subjectId } or { userId }`);
         const who = await identity.resolve({ subjectId });
         return (!who || who.deleted || who.network_user_id == null) ? null : who.network_user_id;
     }

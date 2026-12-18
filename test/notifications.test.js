@@ -69,6 +69,18 @@ run([
         assert.deepEqual(await notifications.resolve({ subjectId: ANA, key: 'fresh:key' }), { resolved: true, notification: { id: 'n1', state: 'resolved' } });
         assert.deepEqual(await notifications.resolve({ userId: 5, key: 'gone:key' }), { resolved: false, reason: 'not_found' });
         assert.deepEqual(await notifications.resolve({ subjectId: GONE, key: 'fresh:key' }), { resolved: false, reason: 'unknown_subject' });
+        // Exactly one recipient selector (05:46): both are refused before any request
+        // leaves -- never "userId wins" behind the caller's back.
+        const beforeBoth = srv.requests.length;
+        await assert.rejects(notifications.upsert({ subjectId: ANA, userId: 5, key: 'fresh:key' }), TypeError);
+        await assert.rejects(notifications.resolve({ subjectId: ANA, userId: 5, key: 'fresh:key' }), TypeError);
+        await assert.rejects(notifications.push({ subjectId: ANA, userId: 5 }), TypeError);
+        assert.equal(srv.requests.length, beforeBoth, 'an ambiguous recipient makes no resolve and no post');
+        for (const toolName of ['notifications_upsert', 'notifications_resolve']) {
+            const schema = MCP_TOOLS.find((tool) => tool.name === toolName).inputSchema;
+            assert.deepEqual(schema.oneOf, [{ required: ['subject_id'] }, { required: ['user_id'] }], `${toolName} requires exactly one recipient selector`);
+            assert.ok(!schema.anyOf, `${toolName} no longer accepts both selectors`);
+        }
         const asPerson = createNotificationsClient(createClient({ baseUrls: { network: srv.url }, token: 'usr-token' }));
         await assert.rejects(asPerson.mute({ key: 'fresh:key' }), TypeError, 'a keyed mute without its service is refused');
         assert.deepEqual(await asPerson.mute({ key: 'fresh:key', service: 'live' }), { ok: true, mute: { key: 'fresh:key', service: 'live' } });
@@ -102,7 +114,7 @@ run([
         for (const tool of notifications.mcpTools) assert.strictEqual(tool.inputSchema.additionalProperties, false, `${tool.name} admits no undeclared field (no bearer smuggling)`);
         for (const name of ['notifications_upsert', 'notifications_resolve']) {
             const schema = notifications.mcpTools.find((tool) => tool.name === name).inputSchema;
-            assert.deepEqual(schema.anyOf, [{ required: ['subject_id'] }, { required: ['user_id'] }], `${name} requires a recipient selector`);
+            assert.deepEqual(schema.oneOf, [{ required: ['subject_id'] }, { required: ['user_id'] }], `${name} requires exactly one recipient selector (05:46)`);
         }
         const svcJwt = ['h', Buffer.from(JSON.stringify({ sub: 'svc:live', actor_type: 'service' })).toString('base64url'), 's'].join('.');
         const beforeSvc = srv.requests.length;
