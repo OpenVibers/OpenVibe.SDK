@@ -98,7 +98,7 @@ run([
                 { seq: 2, vod_id: 42, start_ms: 10500, duration_ms: 7000, gap_before_ms: 4000, stream_offset_ms: 709000 },
             ] };
         const srv = await stubServer((req, res, body) => {
-            requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: body.toString() });
+            requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, userId: req.headers['x-ov-user-id'], body: body.toString() });
             const url = req.url;
             if (req.method === 'GET' && url === '/api/v1/live/recordings/object/med_01K5RECORDING0000000000001') return send(res, 200, recording);
             if (req.method === 'GET' && url === '/api/v1/live/recordings/stream%3A2795') return send(res, 200, recording);
@@ -130,14 +130,48 @@ run([
         const clipSeconds = JSON.parse(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').at(-1).body);
         assert.deepEqual([clipSeconds.start_s, clipSeconds.end_s], [9, 13]);
         await assert.rejects(media.recordings.clip('stream:2795', { startMs: 5, endMs: 5 }), TypeError);
-        // Time conversion across the 4 s gap: 10500..14500 recording ms is not stream time (gap), then part 2 resumes.
+        await assert.rejects(media.recordings.clip('stream:2795', { startMs: 0, endMs: 1000, materialize: true }), TypeError);
+        // App-authority put/close reject an explicit acting user (never silently escalate it) and never send it.
+        await assert.rejects(media.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: 12 }), TypeError);
+        await assert.rejects(media.recordings.close('stream:2795', { actingUserId: 12 }), TypeError);
+        // clip uses the same per-call acting user for the recording lookup and the POST.
+        requests.length = 0;
+        await media.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: 33 });
+        assert.deepEqual(requests.map((r) => [r.method, r.url, r.userId]), [
+            ['GET', '/api/v1/live/recordings/stream%3A2795', '33'],
+            ['POST', '/api/v1/live/clips', '33'],
+        ]);
+        // An explicitly configured acting user is rejected too when put/close opts carry one.
+        const withActing = createMediaClient(createClient({ baseUrls: { media: srv.url } }), { app: 'live', apiKey: 'app-key', actingUserId: 5 });
+        await assert.rejects(withActing.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: 5 }), TypeError);
+        // Time conversions use half-open parts: both directions agree at the boundary, and a 4 s gap is null.
         const parts = recording.parts;
         assert.strictEqual(media.recordings.toRecordingTime(parts, 2500), 2500);
         assert.strictEqual(media.recordings.toRecordingTime(parts, 5000), 5000);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 10500), null, '10500 recording ms is the gap, not part 2');
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 11000), null);
         assert.strictEqual(media.recordings.toStreamTime(parts, 11000), 709500);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 709500), 11000);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 0), 0);
+        assert.strictEqual(media.recordings.toStreamTime(parts, 0), 0);
+        // Part [0, 10500) maps to recording time starting at 0; part 2 starts at recording 10500, stream 709000.
+        assert.strictEqual(media.recordings.toStreamTime(parts, 10500), 709000);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 709000), 10500);
+        assert.strictEqual(media.recordings.toStreamTime(parts, 17500), null, 'end is exclusive');
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 716000), null, 'end is exclusive');
+        assert.strictEqual(media.recordings.toRecordingTime(parts, -1), null);
+        assert.strictEqual(media.recordings.toStreamTime(parts, -1), null);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, NaN), null);
+        assert.strictEqual(media.recordings.toStreamTime(parts, NaN), null);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, null), null);
+        assert.strictEqual(media.recordings.toStreamTime(parts, null), null);
+        assert.strictEqual(media.recordings.toRecordingTime([{ start_ms: 0, duration_ms: 1000, stream_offset_ms: null }], 500), null);
+        assert.strictEqual(media.recordings.toStreamTime([{ start_ms: 0, duration_ms: 1000, stream_offset_ms: null }], 500), null);
+        assert.strictEqual(media.recordings.toRecordingTime([{ start_ms: 0, duration_ms: 1000, stream_offset_ms: 0 }], 500), 500);
         const secondsParts = [{ start_sec: 0, duration_sec: 10.5, stream_offset_sec: 0 }, { start_sec: 10.5, duration_sec: 7, stream_offset_sec: 709 }];
         assert.strictEqual(media.recordings.toRecordingTime(secondsParts, 709500), 11000);
         assert.strictEqual(media.recordings.toStreamTime(secondsParts, 11000), 709500);
+        assert.strictEqual(media.recordings.toRecordingTime(secondsParts, 10500), null);
         await srv.close();
     }],
 
