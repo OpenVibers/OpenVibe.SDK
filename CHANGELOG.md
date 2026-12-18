@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.221.0 — 2026-12-18
+
+- SDK: frames client (at, strip, search) (#341)
+
 ## 0.220.0 — 2026-12-18
 
 - Add views retention client and chat events to the SDK (#336)
