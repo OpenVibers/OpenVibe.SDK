@@ -76,6 +76,68 @@ function makeClient(reply) {
         });
     }
 
+    // Ready previews are validated nested: non-empty, same-object URLs, in-grid tiles and elapsed bounds.
+    {
+        const ready = {
+            status: 'ready', max_distance_ms: 10000,
+            sheets: [{
+                url: `/v1/frames/${OBJECT}/assets/s000.webp`, from_ms: 0, to_ms: 12000,
+                cols: 10, rows: 1, tile_w: 160, tile_h: 90,
+                tiles: [{ index: 0, at_ms: 0 }, { index: 1, at_ms: 4800 }, { index: 2, at_ms: 6100 }],
+            }],
+            recent: [{ at_ms: 11900, url: `/v1/frames/${OBJECT}/assets/f27.webp` }],
+            frame_url_template: `/v1/frames/${OBJECT}/image?at_ms={at_ms}`,
+        };
+        const { client } = makeClient(() => json({ object_id: OBJECT, from_ms: 0, to_ms: 12000, frames: ready }));
+        assert.deepStrictEqual(await client.frames(OBJECT).strip({ from_ms: 0, to_ms: 12000 }), {
+            object_id: OBJECT, from_ms: 0, to_ms: 12000, frames: ready,
+        });
+
+        const reject = async (frames) => {
+            const { client: c } = makeClient(() => json({ object_id: OBJECT, from_ms: 0, to_ms: 12000, frames }));
+            await assert.rejects(c.frames(OBJECT).strip({ from_ms: 0, to_ms: 12000 }), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+        };
+        await reject({ ...ready, sheets: [], recent: [], frames: undefined }); // empty ready looks successful but has no assets
+        await reject({ ...ready, sheets: [], recent: [] });
+        await reject({ ...ready, sheets: [{ ...ready.sheets[0], url: '/v1/frames/med_11111111111111111111111111/assets/s000.webp' }] });
+        await reject({ ...ready, sheets: [{ ...ready.sheets[0], tiles: [{ index: 0, at_ms: 0 }, { index: 0, at_ms: 4800 }] }] });
+        await reject({ ...ready, sheets: [{ ...ready.sheets[0], tiles: [{ index: 10, at_ms: 0 }] }] });
+        await reject({ ...ready, sheets: [{ ...ready.sheets[0], tiles: [{ index: 0, at_ms: 12000 }] }] });
+        await reject({ ...ready, recent: [{ at_ms: -1, url: ready.recent[0].url }] });
+        await reject({ ...ready, frame_url_template: `/v1/frames/med_11111111111111111111111111/image?at_ms={at_ms}` });
+        await reject({ status: 'pending', sheets: [] });
+        await reject({ status: 'unavailable', max_distance_ms: 1000 });
+        await reject({ status: 'ready', max_distance_ms: 10000, sheets: ready.sheets, recent: ready.recent,
+            frame_url_template: ready.frame_url_template, extra: true });
+    }
+
+    // Frame asset and result references must be for this exact canonical object, with no stray fields.
+    {
+        const { client } = makeClient(() => json({
+            object_id: OBJECT, at_ms: 10,
+            frame: { ...frame(10), url: '/v1/frames/med_11111111111111111111111111/assets/f.webp' },
+        }));
+        await assert.rejects(client.frames(OBJECT).at(10), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+        const { client: c2 } = makeClient(() => json({
+            object_id: OBJECT, at_ms: 10, frame: { ...frame(10), extra: true },
+        }));
+        await assert.rejects(c2.frames(OBJECT).at(10), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+    }
+
+    // Query length is Unicode code points, not UTF-16 units: 201 emoji pass, 401 are refused.
+    {
+        const emoji = '\u{1F916}';
+        const { client, seen } = makeClient(() => json({
+            object_id: OBJECT, from_ms: 0, to_ms: 60000, index_model: 'clip-local-example@1',
+            index_revision: 'idx-rev-a', coverage: 'none', matches: [], next_cursor: null,
+        }));
+        const query = emoji.repeat(201);
+        assert.strictEqual(query.length, 402);
+        await client.frames(OBJECT).search({ query, from_ms: 0, to_ms: 60000 });
+        assert.strictEqual(JSON.parse(seen[0].init.body).query, query);
+        await assert.rejects(client.frames(OBJECT).search({ query: emoji.repeat(401), from_ms: 0, to_ms: 60000 }), TypeError);
+    }
+
     // Argument checks refuse malformed offsets, windows, limits, queries and cursors before a request.
     {
         const { client, seen } = makeClient(() => json({}));
