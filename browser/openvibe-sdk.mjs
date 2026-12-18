@@ -268,6 +268,50 @@ function build(cfg, shared, ctx) {
         return Math.round(base / 2 + Math.random() * base / 2);
     }
 
+    /**
+     * Race a preparation promise against this call's deadline and the caller's signal
+     * (10:29): discovery, the token provider and token invalidation spend the SAME budget
+     * as the request itself. Without this a 140 ms token provider stretches a 30 ms wait
+     * to 145 ms, and an abort at 10 ms still waits for the provider to answer. The raced
+     * promise keeps running in the background; its late result is dropped and its
+     * rejection is handled here, so nothing rejects unobserved.
+     */
+    /** The caller's abort reason, preserved as the cause (10:40) -- never a generic text. */
+    function abortError(signal, meta, label) {
+        const where = `${meta.method} ${(meta.url || '').split('?')[0]}`;
+        const reason = signal && signal.reason !== undefined ? signal.reason : new Error('aborted');
+        return new OpenVibeError({ ...meta, code: 'sdk.aborted', message: label ? `${where}: aborted during ${label}` : `${where}: aborted`, cause: reason });
+    }
+
+    /** Pre-aborted signals throw BEFORE preparation starts (10:40): no discovery, no token call. */
+    function throwIfAborted(signal, meta, label) {
+        if (signal && signal.aborted) throw abortError(signal, meta, label);
+    }
+
+    function boundedPrep(promise, deadline, signal, meta, label) {
+        const where = `${meta.method} ${(meta.url || '').split('?')[0]}`;
+        // Observe the raced promise FIRST (10:40): whichever side wins, its rejection is
+        // handled here -- a pre-aborted race must never leave the loser unobserved.
+        const observed = Promise.resolve(promise).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = (fn, v) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (signal) signal.removeEventListener('abort', onAbort);
+                fn(v);
+            };
+            const onAbort = () => finish(reject, abortError(signal, meta, label));
+            const timer = setTimeout(() => finish(reject, new OpenVibeError({ ...meta, code: 'sdk.deadline_exceeded', message: `${where}: deadline exceeded during ${label}` })), Math.max(0, deadline - Date.now()));
+            if (signal) {
+                if (signal.aborted) { onAbort(); return; }
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            observed.then((r) => { if (r.ok) finish(resolve, r.v); else finish(reject, r.e); });
+        });
+    }
+
     function retryAfterMs(headers) {
         const v = headers && headers.get('retry-after');
         if (!v) return null;
@@ -289,7 +333,6 @@ function build(cfg, shared, ctx) {
      */
     async function request(opts = {}) {
         const method = String(opts.method || 'GET').toUpperCase();
-        const url = await buildUrl(opts);
         const retries = Math.max(0, opts.retries ?? cfg.retries);
         let idem = opts.idempotencyKey;
         if (idem === undefined && !IDEMPOTENT.has(method) && !opts.idempotent && retries > 0) idem = newIdempotencyKey();
@@ -301,7 +344,12 @@ function build(cfg, shared, ctx) {
         const deadline = Date.now() + (opts.deadlineMs ?? cfg.deadlineMs);
         const service = opts.service;
         const audience = opts.audience || (service ? audienceOf(service) : undefined);
-        const meta = { method, url, requestId, traceId: span.traceId };
+        const meta0 = { method, requestId, traceId: span.traceId };
+        // Preparation (discovery via buildUrl, then auth per attempt) runs inside the same
+        // deadline and caller cancellation as the request proper (10:29).
+        throwIfAborted(opts.signal, meta0, 'preparation');
+        const url = await boundedPrep(buildUrl(opts), deadline, opts.signal, meta0, 'preparation');
+        const meta = { ...meta0, url };
 
         let attempt = 0;
         let reauthed = false;
@@ -314,7 +362,8 @@ function build(cfg, shared, ctx) {
             headers.set('X-OpenVibe-Request-Id', requestId);
             if (idem) headers.set('Idempotency-Key', idem);
             if (opts.auth !== false && !headers.has('authorization')) {
-                const t = opts.token !== undefined ? opts.token : await tokenFor(service, audience);
+                if (opts.token === undefined) throwIfAborted(opts.signal, meta, 'authentication');
+                const t = opts.token !== undefined ? opts.token : await boundedPrep(tokenFor(service, audience), deadline, opts.signal, meta, 'authentication');
                 if (t) headers.set('Authorization', `Bearer ${t}`);
             }
             const body = encodeBody(opts, headers);
@@ -329,13 +378,14 @@ function build(cfg, shared, ctx) {
                 const wait = backoff(attempt + 1);
                 if (Date.now() + wait >= deadline) throw err;
                 attempt++;
-                await sleep(wait);
+                await boundedPrep(sleep(wait), deadline, opts.signal, meta, 'backoff');
                 continue;
             }
             const { res, data } = out;
             if (res.status === 401 && !reauthed && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
                 reauthed = true;     // a rejected token was never acted on: refresh it and try once more
-                await cfg.invalidateToken({ service, audience });
+                throwIfAborted(opts.signal, meta, 'token refresh');
+                await boundedPrep(cfg.invalidateToken({ service, audience }), deadline, opts.signal, meta, 'token refresh');
                 continue;
             }
             const retryable = RETRY_STATUS.has(res.status);
@@ -343,7 +393,7 @@ function build(cfg, shared, ctx) {
                 const wait = retryAfterMs(res.headers) ?? backoff(attempt + 1);
                 if (Date.now() + wait < deadline) {
                     attempt++;
-                    await sleep(wait);
+                    await boundedPrep(sleep(wait), deadline, opts.signal, meta, 'backoff');
                     continue;
                 }
             }
@@ -418,7 +468,7 @@ async function attemptOnce(fetchImpl, url, { method, headers, body, credentials,
         }
         return { res, data: await parseBody(res, responseType === 'response' ? undefined : responseType) };
     } catch (err) {
-        if (signal && signal.aborted) throw new OpenVibeError({ ...meta, code: 'sdk.aborted', message: `${method} ${url.split('?')[0]}: aborted`, cause: err });
+        if (signal && signal.aborted) throw abortError(signal, meta);
         if (timedOut) throw new OpenVibeError({ ...meta, code: 'sdk.timeout', retryable: true, message: `${method} ${url.split('?')[0]}: no response within ${ms} ms`, cause: err });
         if (err && err.name === 'OpenVibeError') throw err;
         throw new OpenVibeError({ ...meta, code: 'sdk.network_error', retryable: true, message: `${method} ${url.split('?')[0]}: ${err && err.message ? err.message : 'network error'}`, cause: err });
@@ -6847,7 +6897,7 @@ const CLASSES = ['interactive', 'background', 'batch'];
 
 function createAiClient(client, defaults = {}) {
     const { baseUrl } = defaults;
-    const call = (opts, o = {}) => client.json({ service: 'ai', baseUrl, audience: 'openvibe.ai', ...opts, signal: o.signal });
+    const call = (opts, o = {}) => client.json({ service: 'ai', baseUrl, audience: 'openvibe.ai', ...opts, signal: o.signal, ...(typeof o.timeoutMs === 'number' ? { timeoutMs: o.timeoutMs } : {}), ...(typeof o.deadlineMs === 'number' ? { deadlineMs: o.deadlineMs } : {}) });
     const writeOpts = (o) => (o.idempotencyKey ? { idempotencyKey: o.idempotencyKey } : { idempotencyKey: false });
     const waitQuery = (o) => (o.wait != null ? { wait: Math.max(0, Math.floor(o.wait)) } : undefined);
     const orNull = (p) => p.catch((err) => { if (isOpenVibeError(err) && err.status === 404) return null; throw err; });
@@ -6891,20 +6941,71 @@ function createAiClient(client, defaults = {}) {
          * The answer comes later, with the run's completion event (ai.run.succeeded) or the webhook the run
          * was made with — a caller that wants the answer in hand reads it there, not from a wait.
          */
-        async waitFor(id, { intervalMs = 1000, timeoutMs = 120000, signal } = {}) {
+        async waitFor(id, { intervalMs = 1000, timeoutMs = 120000, signal, initialRun } = {}) {
             const until = Date.now() + timeoutMs;
+            const abortedError = () => {
+                const e = new Error('aborted');
+                e.code = 'sdk.aborted';
+                e.cause = signal && signal.reason !== undefined ? signal.reason : undefined;
+                return e;
+            };
+            let lastRun = initialRun || null;
+            // One deadline across the whole wait (10:07, 10:12): never START a poll once the
+            // budget is spent, each poll's own request gets only the REMAINING budget (so a
+            // slow GET aborts at the deadline instead of returning late), and a terminal answer
+            // landing after the deadline is late, not in-time -- except a batch run, which is
+            // never late: its last known state is preserved and returned.
+            const expired = (run) => {
+                if (run && run.latency_class === 'batch') return run;
+                throw new Error(`run ${id} still ${run ? run.status : 'unknown'} after ${timeoutMs} ms`);
+            };
             for (;;) {
-                const got = await runs.get(id, { signal });
+                if (signal && signal.aborted) throw abortedError();
+                if (Date.now() >= until) return expired(lastRun);
+                // ONE deadline for the whole poll request (10:21): remaining budget rides as
+                // BOTH the per-attempt timeout and the call deadline, so auth, retries and
+                // backoff inside the core client all stop at `until` -- a 30 ms wait cannot
+                // stretch into three timed-out GETs.
+                const remainingMs = Math.max(1, until - Date.now());
+                let got;
+                try {
+                    got = await runs.get(id, { signal, timeoutMs: remainingMs, deadlineMs: remainingMs });
+                } catch (err) {
+                    // A poll that spent the budget is an expiry, not a failure: the last
+                    // known state decides (a batch run returns as itself, seeded from
+                    // create when given). Caller cancellation and unrelated errors surface.
+                    if (signal && signal.aborted) throw err;
+                    if (err && (err.code === 'sdk.deadline_exceeded' || err.code === 'sdk.timeout')) return expired(lastRun);
+                    throw err;
+                }
                 const run = got && (got.run || got);
                 if (!run) throw new Error(`run ${id} not found`);
-                if (TERMINAL.has(run.status)) return run;
-                if (Date.now() + intervalMs > until) {
-                    // A batch run is not late: it may take hours. The pending run is the answer for now.
-                    if (run.latency_class === 'batch') return run;
-                    throw new Error(`run ${id} still ${run.status} after ${timeoutMs} ms`);
+                lastRun = run;
+                if (TERMINAL.has(run.status)) {
+                    if (Date.now() > until && run.latency_class !== 'batch') return expired(run);
+                    return run;
                 }
-                await new Promise((r) => setTimeout(r, intervalMs));
-                if (signal && signal.aborted) throw new Error('aborted');
+                const remaining = until - Date.now();
+                if (remaining <= 0) return expired(run);
+                // The poll sleep itself is cancellable (10:40): an abort wakes it now,
+                // never after intervalMs; the deadline cap is already folded into waitMs.
+                const waitMs = Math.min(intervalMs, remaining);
+                if (waitMs > 0) {
+                    try {
+                        await new Promise((resolve, reject) => {
+                            const onAbort = () => { clearTimeout(timer); reject(signal && signal.reason !== undefined ? signal.reason : new Error('aborted')); };
+                            const timer = setTimeout(() => { if (signal) signal.removeEventListener('abort', onAbort); resolve(); }, waitMs);
+                            if (signal) {
+                                if (signal.aborted) { clearTimeout(timer); reject(signal.reason !== undefined ? signal.reason : new Error('aborted')); return; }
+                                signal.addEventListener('abort', onAbort, { once: true });
+                            }
+                        });
+                    } catch (e) {
+                        if (signal && signal.aborted) throw abortedError();
+                        throw e;
+                    }
+                }
+                if (signal && signal.aborted) throw abortedError();
             }
         },
     };
