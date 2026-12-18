@@ -97,6 +97,13 @@ run([
         await assert.rejects(notifications.mcpCall('notifications_mute', { operation: 'mute', key: 'fresh:key', service: 'live' }), (err) => err.code === 'notifications.user_token_required', 'no context token, no mute');
         await assert.rejects(notifications.mcpCall('notifications_mute', { operation: 'mute', key: 'fresh:key', service: 'live', user_token: 'usr-token' }), (err) => err.code === 'notifications.user_token_required', 'a token inside the arguments never satisfies the context');
         await assert.rejects(notifications.mcpCall('notifications_mute', { operation: 'maybe', key: 'fresh:key', service: 'live' }, { userToken: 'usr-token' }), (err) => err.code === 'notifications.tool_args');
+        await assert.rejects(notifications.mcpCall('notifications_upsert', { key: 'fresh:key' }), TypeError, 'an upsert with no recipient selector is refused at runtime too (02:28)');
+        await assert.rejects(notifications.mcpCall('notifications_resolve', { key: 'fresh:key' }), TypeError, 'a resolve with no recipient selector is refused at runtime too');
+        for (const tool of notifications.mcpTools) assert.strictEqual(tool.inputSchema.additionalProperties, false, `${tool.name} admits no undeclared field (no bearer smuggling)`);
+        for (const name of ['notifications_upsert', 'notifications_resolve']) {
+            const schema = notifications.mcpTools.find((tool) => tool.name === name).inputSchema;
+            assert.deepEqual(schema.anyOf, [{ required: ['subject_id'] }, { required: ['user_id'] }], `${name} requires a recipient selector`);
+        }
         const svcJwt = ['h', Buffer.from(JSON.stringify({ sub: 'svc:live', actor_type: 'service' })).toString('base64url'), 's'].join('.');
         const beforeSvc = srv.requests.length;
         await assert.rejects(notifications.mcpCall('notifications_mute', { operation: 'mute', key: 'fresh:key', service: 'live' }, { userToken: svcJwt }), (err) => err.code === 'notifications.user_token_required', 'a service-shaped context token is refused before any call');

@@ -52,18 +52,22 @@ export type MuteToolArgs =
 
 /** The authenticated request context around an MCP call: identity lives here, outside the
  * tool arguments (a bearer is never a tool argument). */
-export interface McpContext { userToken?: string }
+export interface McpContext { userToken: string }
+
+/** Who a keyed call is for: exactly one recipient selector (02:28 -- a call with
+ * neither is a compile error, matching the runtime's TypeError). */
+export type RecipientArgs = { subject_id: string; user_id?: undefined } | { user_id: number | string; subject_id?: undefined };
 
 /** Arguments of mcpCall('notifications_upsert', args) in the tools' snake_case wire shape. */
-export interface UpsertToolArgs {
-    subject_id?: string; user_id?: number | string; key: string;
+export type UpsertToolArgs = {
+    key: string;
     type?: string; title?: string; message?: string | null; url?: string;
     category?: string; priority?: string; icon?: string; service?: string;
     state?: 'active' | 'resolved'; severity?: 'info' | 'warning' | 'error' | null;
     actions?: Array<Record<string, unknown>> | null; expires_at?: string | null;
-}
+} & RecipientArgs;
 /** Arguments of mcpCall('notifications_resolve', args). */
-export interface ResolveToolArgs { subject_id?: string; user_id?: number | string; key: string; expires_at?: string }
+export type ResolveToolArgs = { key: string; expires_at?: string } & RecipientArgs;
 
 /** An MCP tool descriptor (openvibe-sdk/mcp list results carry these). */
 export interface McpTool {
