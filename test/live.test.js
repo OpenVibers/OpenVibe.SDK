@@ -9,6 +9,7 @@ const { createLiveClient } = require('../src/live');
 
 (async () => {
     const seen = [];
+    const BROADCAST_ID = 'med_01ARZ3NDEKTSV4RRFFQ69G5FAV';
     const server = http.createServer((req, res) => {
         let body = '';
         req.on('data', (c) => { body += c; });
@@ -22,6 +23,7 @@ const { createLiveClient } = require('../src/live');
                 return res.end('v=0\r\no=answer\r\n');
             }
             if (req.method === 'POST' && req.url === '/api/streams') return json(201, { stream: { id: 77 }, endpoint: { whipUrlBase: 'x' } });
+            if (req.url === '/api/v1/broadcasts' || req.url.startsWith('/api/v1/broadcasts/')) return json(200, { object_id: BROADCAST_ID, revision: 7, state: 'ended' });
             // A slot's profile: Live's own ingest (5), OpenRestream's (6), and one with no WHIP address (7).
             if (req.url === '/api/streams/managed/5/profile') return json(200, { managed_stream: { id: 5 }, stream_key: 'sk_live_5', whip_url_base: 'https://whip.example.test/', rtmp_url: 'rtmp://x/live' });
             if (req.url === '/api/streams/managed/6/profile') return json(200, { managed_stream: { id: 6 }, stream_key: null, whip_url_base: null, ingest_authority: 'openre', whip_url: 'https://openre.example.test/whip/k6' });
@@ -31,7 +33,7 @@ const { createLiveClient } = require('../src/live');
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${server.address().port}`;
-    const client = createClient({ baseUrls: { live: base }, token: 'person-token', retries: 2 });
+    const client = createClient({ baseUrls: { live: base, media: base }, token: 'person-token', retries: 2 });
     const live = createLiveClient(client);
     const last = () => seen[seen.length - 1];
 
@@ -48,6 +50,27 @@ const { createLiveClient } = require('../src/live');
             'GET /api/content/feed?type=vods&sort=new&cursor=abc&limit=30', 'GET /api/content/moments?window=week',
         ]);
         assert.ok(seen.every((s) => s.auth === 'Bearer person-token'), 'the person\'s token rides along (Live checks the issuer)');
+        // Canonical broadcast owner reads go to Media with the openvibe.media audience (never Live's own base route).
+        seen.length = 0;
+        assert.deepStrictEqual(await live.broadcast(BROADCAST_ID), { object_id: BROADCAST_ID, revision: 7, state: 'ended' });
+        await live.broadcasts.list({ limit: 2, before: BROADCAST_ID });
+        await live.broadcasts.get(BROADCAST_ID);
+        await live.broadcasts.parts(BROADCAST_ID);
+        await live.broadcasts.events(BROADCAST_ID, { limit: 3, cursor: 'next@abc' });
+        assert.deepStrictEqual(seen.map((s) => `${s.method} ${s.url}`), [
+            'GET /api/v1/broadcasts/' + BROADCAST_ID,
+            'GET /api/v1/broadcasts?limit=2&before=' + BROADCAST_ID,
+            'GET /api/v1/broadcasts/' + BROADCAST_ID,
+            'GET /api/v1/broadcasts/' + BROADCAST_ID + '/parts',
+            'GET /api/v1/broadcasts/' + BROADCAST_ID + '/events?limit=3&cursor=next%40abc',
+        ]);
+        assert.ok(seen.every((s) => s.auth === 'Bearer person-token' && s.method === 'GET'));
+        assert.throws(() => live.broadcast('med_short'), /broadcast id/);
+        assert.throws(() => live.broadcasts.parts('12; DROP'), /broadcast id/);
+        const askedAudiences = [];
+        const mediaClient = createClient({ baseUrls: { live: base, media: base }, tokenProvider: { getToken: async (ctx) => { askedAudiences.push(ctx); return 'owner-token'; } } });
+        await createLiveClient(mediaClient).broadcast(BROADCAST_ID);
+        assert.deepStrictEqual(askedAudiences[askedAudiences.length - 1], { service: 'media', audience: 'openvibe.media' }, 'owner broadcast reads ask for an openvibe.media token');
         assert.strictEqual(await live.channels.url('goosely'), `${base}/@goosely`);
         assert.throws(() => live.channels.get('no spaces'), /username/);
         assert.throws(() => live.streams.get('12; DROP'), /number/);
