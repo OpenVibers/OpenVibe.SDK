@@ -90,6 +90,127 @@ run([
         await srv.close();
     }],
 
+    ['recordings client: get by id/key, put, close, clip by recording time, time conversions', async () => {
+        const requests = [];
+        const recording = { id: 'med_01K5RECORDING0000000000001', key: 'stream:2795', state: 'open', duration_ms: 17500, duration_seconds: 18,
+            vod_id: 41, parts: [
+                { seq: 1, vod_id: 41, start_ms: 0, duration_ms: 10500, gap_before_ms: 0, stream_offset_ms: 0 },
+                { seq: 2, vod_id: 42, start_ms: 10500, duration_ms: 7000, gap_before_ms: 4000, stream_offset_ms: 709000 },
+            ] };
+        const srv = await stubServer((req, res, body) => {
+            requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, userId: req.headers['x-ov-user-id'], body: body.toString() });
+            const url = req.url;
+            if (req.method === 'GET' && url === '/api/v1/live/recordings/object/med_01K5RECORDING0000000000001') return send(res, 200, recording);
+            if (req.method === 'GET' && url === '/api/v1/live/recordings/stream%3A2795') return send(res, 200, recording);
+            if (req.method === 'GET' && url === '/api/v1/live/recordings/missing') return send(res, 404, { error: 'Recording not found' });
+            if (req.method === 'PUT' && url === '/api/v1/live/recordings/stream%3A2795') return send(res, 200, recording);
+            if (req.method === 'PUT' && url === '/api/v1/live/recordings/one') return send(res, 200, { recording: null });
+            if (req.method === 'POST' && url === '/api/v1/live/recordings/stream%3A2795/close') return send(res, 200, { ...recording, state: 'closed' });
+            if (req.method === 'POST' && url === '/api/v1/live/clips') return send(res, 201, { id: 77, status: 'processing', job_id: 'mjob_1', recording_id: recording.id, time_base: 'recording' });
+            return send(res, 404, { error: 'nope' });
+        });
+        const media = createMediaClient(createClient({ baseUrls: { media: srv.url } }), { app: 'live', apiKey: 'app-key' });
+        assert.deepEqual(await media.recordings.get(recording.id), recording);
+        assert.deepEqual(await media.recordings.get({ key: 'stream:2795' }), recording);
+        assert.deepEqual(await media.recordings.get('stream:2795'), recording);
+        assert.strictEqual(await media.recordings.get({ key: 'missing' }), null);
+        assert.strictEqual(await media.recordings.put('one', { parts: [{ vod_id: 41 }] }), null);
+        assert.deepEqual(await media.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42, gap_before_ms: 4000, stream_offset_ms: 709000 }], title: 'BIRD DRAMA' }), recording);
+        assert.strictEqual(JSON.parse(requests.find((r) => r.method === 'PUT' && r.url.endsWith('stream%3A2795')).body).parts.length, 2);
+        assert.strictEqual((await media.recordings.close('stream:2795')).state, 'closed');
+        assert.strictEqual(await media.recordings.close('nope'), null);
+        // By recording id: close and clip resolve the recording's key / first part vod_id first.
+        assert.strictEqual((await media.recordings.close(recording.id)).state, 'closed');
+        const clip = await media.recordings.clip(recording.id, { startMs: 9000, endMs: 13000, title: 'Across the join' });
+        assert.strictEqual(clip.id, 77);
+        const clipBody = JSON.parse(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').at(-1).body);
+        assert.deepEqual(clipBody, { vod_id: 41, recording_time: 1, start_s: 9, end_s: 13, title: 'Across the join' });
+        // `start`/`end` are seconds and produce the same request.
+        assert.strictEqual((await media.recordings.clip('stream:2795', { start: 9, end: 13 })).id, 77);
+        const clipSeconds = JSON.parse(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').at(-1).body);
+        assert.deepEqual([clipSeconds.start_s, clipSeconds.end_s], [9, 13]);
+        await assert.rejects(media.recordings.clip('stream:2795', { startMs: 5, endMs: 5 }), TypeError);
+        await assert.rejects(media.recordings.clip('stream:2795', { startMs: 0, endMs: 1000, materialize: true }), TypeError);
+        // The joined recording boundary is enforced before the POST (Media would silently trim a longer end).
+        const postsBeforeBoundary = requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').length;
+        await assert.rejects(media.recordings.clip('stream:2795', { startMs: 0, endMs: 17501 }), TypeError);
+        await assert.rejects(media.recordings.clip('stream:2795', { start: 0, end: 18 }), TypeError);
+        await media.recordings.clip('stream:2795', { startMs: 0, endMs: 17500 });
+        assert.strictEqual(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').length, postsBeforeBoundary + 1, 'an exact end boundary is allowed');
+        // App-authority put/close reject an explicit acting user (never silently escalate it) and never send it.
+        await assert.rejects(media.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: 12 }), TypeError);
+        await assert.rejects(media.recordings.close('stream:2795', { actingUserId: 12 }), TypeError);
+        // clip uses the same per-call acting user for the recording lookup and the POST.
+        requests.length = 0;
+        await media.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: 33 });
+        assert.deepEqual(requests.map((r) => [r.method, r.url, r.userId]), [
+            ['GET', '/api/v1/live/recordings/stream%3A2795', '33'],
+            ['POST', '/api/v1/live/clips', '33'],
+        ]);
+        // An explicitly configured acting user is rejected too when put/close opts carry one (even undefined/null);
+        // malformed acting ids never silently become empty headers (app authority) or drop the configured user.
+        const withActing = createMediaClient(createClient({ baseUrls: { media: srv.url } }), { app: 'live', apiKey: 'app-key', actingUserId: 5 });
+        await assert.rejects(withActing.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: 5 }), TypeError);
+        await assert.rejects(withActing.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: undefined }), TypeError);
+        await assert.rejects(withActing.recordings.close('stream:2795', { actingUserId: null }), TypeError);
+        // null/undefined per-call options keep the configured actor (an app-scoped client makes app calls instead).
+        requests.length = 0;
+        await withActing.recordings.get('stream:2795', { actingUserId: null });
+        await withActing.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: null, userId: 5 });
+        assert.deepEqual(requests.map((r) => [r.method, r.url, r.userId]), [
+            ['GET', '/api/v1/live/recordings/stream%3A2795', '5'],
+            ['GET', '/api/v1/live/recordings/stream%3A2795', '5'],
+            ['POST', '/api/v1/live/clips', '5'],
+        ], 'null per-call identity preserves the configured acting user');
+        await assert.rejects(withActing.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: null, userId: 9 }), TypeError);
+        await assert.rejects(withActing.files.delete('a', { actingUserId: '' }), TypeError);
+        await assert.rejects(withActing.files.delete('a', { actingUserId: 'abc' }), TypeError);
+        await assert.rejects(withActing.files.delete('a', { actingUserId: 0 }), TypeError);
+        await assert.rejects(withActing.files.delete('a', { actingUserId: 1.5 }), TypeError);
+        assert.throws(() => createMediaClient(createClient({ baseUrls: { media: srv.url } }), { app: 'live', apiKey: 'k', actingUserId: -1 }), TypeError);
+        // An explicit acting user is bound to clip attribution: a different body user_id is refused, a matching one sent.
+        await assert.rejects(withActing.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, userId: 9 }), TypeError);
+        await withActing.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, userId: 5 });
+        const attributed = JSON.parse(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').at(-1).body);
+        assert.strictEqual(attributed.user_id, 5, 'clip attribution uses the validated acting user');
+        // A per-call acting user keeps its validated id and binds attribution the same way.
+        await assert.rejects(media.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: 33, userId: 7 }), TypeError);
+        await media.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: 33, userId: 33 });
+        assert.deepStrictEqual(requests.slice(-2).map((r) => [r.method, r.url, r.userId]), [
+            ['GET', '/api/v1/live/recordings/stream%3A2795', '33'],
+            ['POST', '/api/v1/live/clips', '33'],
+        ], 'per-call identity and attribution stay bound');
+        // Time conversions use half-open parts: both directions agree at the boundary, and a 4 s gap is null.
+        const parts = recording.parts;
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 2500), 2500);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 5000), 5000);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 10500), null, '10500 recording ms is the gap, not part 2');
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 11000), null);
+        assert.strictEqual(media.recordings.toStreamTime(parts, 11000), 709500);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 709500), 11000);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 0), 0);
+        assert.strictEqual(media.recordings.toStreamTime(parts, 0), 0);
+        // Part [0, 10500) maps to recording time starting at 0; part 2 starts at recording 10500, stream 709000.
+        assert.strictEqual(media.recordings.toStreamTime(parts, 10500), 709000);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 709000), 10500);
+        assert.strictEqual(media.recordings.toStreamTime(parts, 17500), null, 'end is exclusive');
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 716000), null, 'end is exclusive');
+        assert.strictEqual(media.recordings.toRecordingTime(parts, -1), null);
+        assert.strictEqual(media.recordings.toStreamTime(parts, -1), null);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, NaN), null);
+        assert.strictEqual(media.recordings.toStreamTime(parts, NaN), null);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, null), null);
+        assert.strictEqual(media.recordings.toStreamTime(parts, null), null);
+        assert.strictEqual(media.recordings.toRecordingTime([{ start_ms: 0, duration_ms: 1000, stream_offset_ms: null }], 500), null);
+        assert.strictEqual(media.recordings.toStreamTime([{ start_ms: 0, duration_ms: 1000, stream_offset_ms: null }], 500), null);
+        assert.strictEqual(media.recordings.toRecordingTime([{ start_ms: 0, duration_ms: 1000, stream_offset_ms: 0 }], 500), 500);
+        const secondsParts = [{ start_sec: 0, duration_sec: 10.5, stream_offset_sec: 0 }, { start_sec: 10.5, duration_sec: 7, stream_offset_sec: 709 }];
+        assert.strictEqual(media.recordings.toRecordingTime(secondsParts, 709500), 11000);
+        assert.strictEqual(media.recordings.toStreamTime(secondsParts, 11000), 709500);
+        assert.strictEqual(media.recordings.toRecordingTime(secondsParts, 10500), null);
+        await srv.close();
+    }],
+
     ['public URL helpers', async () => {
         const u = mediaUrls();
         assert.equal(u.file('abc-x y.png'), 'https://openvibe.media/f/abc-x%20y.png');
