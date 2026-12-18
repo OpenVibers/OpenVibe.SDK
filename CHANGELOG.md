@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.220.0 — 2026-12-18
+
+- Add views retention client and chat events to the SDK (#336)
+- sdk.speech: transcribe, TTS, captions, descriptions, translate + MCP tools (M26) (#330)
+
 ## Unreleased
 
 - `openvibe-sdk/speech`: `createSpeechClient` for OpenVibe.AI's speech routes — `transcribe` (the `ai.transcribe` run), `tts` (audio bytes, voice id in the header), `captions`, `describe` and `translate` (the consent-gated per-object routes from M26), plus the five MCP tool descriptors and `mcpCall` dispatch. Types in `types/speech.d.ts`; also on the root client as `speech`.
