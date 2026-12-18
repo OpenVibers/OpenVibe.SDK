@@ -4581,13 +4581,14 @@ async function counts(refs, { token, real = false, fetchImpl = globalThis.fetch,
 /**
  * Read Media's aggregate at GET /api/v1/views/aggregate: per item, creator or site over `days`, with `real: true`
  * and a token (a service, an admin, or the creator for their own scope) for the real numbers. `creator`, `service`,
- * `kind`, `item_id`, `limit`, `offset_days`, `by_day`, `by_agent`, `by_hour` and `people` are Media's aggregate filters
- * (`by_agent`: which crawlers looked, `bots: [{ agent, views }]`; `by_hour`: the last 48 UTC hours, `hours`; `people`:
- * new vs returning people for the window, `people`, real answers only for one item or one creator).
+ * `kind`, `item_id`, `limit`, `offset_days`, `by_day`, `by_agent`, `by_hour`, `by_kind` and `people` are Media's aggregate filters
+ * (`by_agent`: which crawlers looked, `bots: [{ agent, views }]`; `by_hour`: the last 48 UTC hours, `hours`; `by_kind`:
+ * views by service and kind, `by_kind: [{ service, kind, views, …real }]`; `people`: new vs returning people for the
+ * window, `people`, real answers only for one item or one creator).
  */
 async function aggregate(options = {}) {
     const { scope, id, days, real = false, token, creator, service, kind, item_id, limit, offset_days, by_day = false, by_agent = false,
-        by_hour = false, people = false, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = options;
+        by_hour = false, by_kind = false, people = false, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = options;
     const s = scope == null ? 'item' : String(scope);
     if (!['item', 'creator', 'site'].includes(s)) throw new TypeError('views.aggregate: scope is item, creator or site');
     const q = new URLSearchParams();
@@ -4616,6 +4617,7 @@ async function aggregate(options = {}) {
     if (by_day) q.set('by_day', '1');
     if (by_agent) q.set('by_agent', '1');
     if (by_hour) q.set('by_hour', '1');
+    if (by_kind) q.set('by_kind', '1');
     if (people) q.set('people', '1');
     const base = trimSlash(baseUrl || MEDIA_URL);
     return await requestJson({ fetchImpl, url: `${base}/api/v1/views/aggregate?${q.toString()}`, token, signal });

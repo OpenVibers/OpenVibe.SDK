@@ -99,6 +99,11 @@ export interface ViewAggregateHour {
     engaged: number;
 }
 
+export interface ViewAggregateKind extends ViewAggregateTotals {
+    service: string;
+    kind: string;
+}
+
 export interface ViewAggregatePeople {
     total: number;
     new?: number;
@@ -120,6 +125,8 @@ export interface ViewAggregate {
     bots?: { agent: string; views: number }[];
     /** With `by_hour`: the last 48 UTC hours, oldest first, zero hours included; real answers only. */
     hours?: ViewAggregateHour[];
+    /** With `by_kind`: views grouped by service and kind; real fields on real answers only. */
+    by_kind?: ViewAggregateKind[];
     /** With `people`: new vs returning people for the window, or hidden below 5 people; real answers only. */
     people?: ViewAggregatePeople;
 }
@@ -181,6 +188,8 @@ export interface AggregateOptions extends ViewRequestOptions {
     by_agent?: boolean;
     /** Views by hour: adds `hours` (last 48 UTC hours) to a real answer for one item or one creator. */
     by_hour?: boolean;
+    /** Views by kind: adds `by_kind` grouped by service and kind; real fields on real answers only. */
+    by_kind?: boolean;
     /** New vs returning people: adds `people` to a real answer for one item or one creator. */
     people?: boolean;
 }
