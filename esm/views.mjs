@@ -2,8 +2,8 @@
 import cjs from '../src/views.js';
 
 export const {
-    createViewsClient, track, counts, aggregate, report, refOf,
-    eventOf, MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH, DAYS,
-    HOWS,
+    createViewsClient, track, counts, aggregate, retention, report,
+    refOf, eventOf, MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH,
+    DAYS, HOWS,
 } = cjs;
 export default cjs;

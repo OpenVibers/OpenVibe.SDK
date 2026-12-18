@@ -631,6 +631,7 @@
         "eventOf",
         "refOf",
         "report",
+        "retention",
         "track"
       ]
     },
@@ -2023,6 +2024,7 @@
         "me"
       ]
     },
+    "retention": "function",
     "track": "function"
   },
   "openvibe-sdk/vip": {
