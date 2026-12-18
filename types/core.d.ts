@@ -1,4 +1,5 @@
 import type { Problem } from './contracts';
+import type { FramesClient } from './frames';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -106,6 +107,8 @@ export interface Discovery {
 
 export interface OpenVibeClient {
     request<T = any>(opts: RequestOptions): Promise<ClientResponse<T>>;
+    /** Bind the Media on-demand frames API to one canonical object. */
+    frames(objectId: string): FramesClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
     discover(opts?: { force?: boolean }): Promise<Discovery>;
     discovery(): Discovery | null;

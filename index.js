@@ -51,6 +51,7 @@ module.exports = {
     agentsDispatch: require('./src/agents/dispatch'),
     agentsApi: require('./src/agents/api'),
     frame: require('./src/frame'),
+    frames: require('./src/frames'),
     tools: require('./src/tools'),
     projects: require('./src/projects'),
     resources: require('./src/resources'),

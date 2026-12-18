@@ -16,6 +16,7 @@ const { OpenVibeError } = require('./errors');
 const { startSpan, contextFromHeaders } = require('./trace');
 const { newIdempotencyKey, randomHex } = require('./ids');
 const { satisfies } = require('./semver');
+const { createFramesClient } = require('../frames');
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
 /** Contract releases this SDK version was built and tested against. */
@@ -310,6 +311,8 @@ function build(cfg, shared, ctx) {
 
     const client = {
         request,
+        /** Bind the Media on-demand frames API to one canonical object. */
+        frames: (objectId) => createFramesClient(client, objectId),
         /** request() but resolves to the parsed body only. */
         async json(opts) { return (await request(opts)).data; },
         discover,

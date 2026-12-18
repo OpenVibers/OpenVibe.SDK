@@ -41,6 +41,7 @@ module.exports = {
     jobs: require('./src/jobs'),
     agents: require('./src/agents'),
     frame: require('./src/frame'),
+    frames: require('./src/frames'),
     tools: require('./src/tools'),
     projects: require('./src/projects'),
     geo: require('./src/geo'),

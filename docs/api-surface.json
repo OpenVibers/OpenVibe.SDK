@@ -268,6 +268,11 @@
         "scriptUrls"
       ]
     },
+    "frames": {
+      "object": [
+        "createFramesClient"
+      ]
+    },
     "friends": {
       "object": [
         "createFriendsClient"
@@ -1327,6 +1332,9 @@
     "mountFrame": "function",
     "online": "function",
     "scriptUrls": "function"
+  },
+  "openvibe-sdk/frames": {
+    "createFramesClient": "function"
   },
   "openvibe-sdk/friends": {
     "createFriendsClient": "function"
