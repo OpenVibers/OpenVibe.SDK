@@ -131,6 +131,12 @@ run([
         assert.deepEqual([clipSeconds.start_s, clipSeconds.end_s], [9, 13]);
         await assert.rejects(media.recordings.clip('stream:2795', { startMs: 5, endMs: 5 }), TypeError);
         await assert.rejects(media.recordings.clip('stream:2795', { startMs: 0, endMs: 1000, materialize: true }), TypeError);
+        // The joined recording boundary is enforced before the POST (Media would silently trim a longer end).
+        const postsBeforeBoundary = requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').length;
+        await assert.rejects(media.recordings.clip('stream:2795', { startMs: 0, endMs: 17501 }), TypeError);
+        await assert.rejects(media.recordings.clip('stream:2795', { start: 0, end: 18 }), TypeError);
+        await media.recordings.clip('stream:2795', { startMs: 0, endMs: 17500 });
+        assert.strictEqual(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').length, postsBeforeBoundary + 1, 'an exact end boundary is allowed');
         // App-authority put/close reject an explicit acting user (never silently escalate it) and never send it.
         await assert.rejects(media.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: 12 }), TypeError);
         await assert.rejects(media.recordings.close('stream:2795', { actingUserId: 12 }), TypeError);
@@ -141,9 +147,29 @@ run([
             ['GET', '/api/v1/live/recordings/stream%3A2795', '33'],
             ['POST', '/api/v1/live/clips', '33'],
         ]);
-        // An explicitly configured acting user is rejected too when put/close opts carry one.
+        // An explicitly configured acting user is rejected too when put/close opts carry one (even undefined/null);
+        // malformed acting ids never silently become empty headers (app authority) or drop the configured user.
         const withActing = createMediaClient(createClient({ baseUrls: { media: srv.url } }), { app: 'live', apiKey: 'app-key', actingUserId: 5 });
         await assert.rejects(withActing.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: 5 }), TypeError);
+        await assert.rejects(withActing.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42 }] }, { actingUserId: undefined }), TypeError);
+        await assert.rejects(withActing.recordings.close('stream:2795', { actingUserId: null }), TypeError);
+        await assert.rejects(withActing.files.delete('a', { actingUserId: '' }), TypeError);
+        await assert.rejects(withActing.files.delete('a', { actingUserId: 'abc' }), TypeError);
+        await assert.rejects(withActing.files.delete('a', { actingUserId: 0 }), TypeError);
+        await assert.rejects(withActing.files.delete('a', { actingUserId: 1.5 }), TypeError);
+        assert.throws(() => createMediaClient(createClient({ baseUrls: { media: srv.url } }), { app: 'live', apiKey: 'k', actingUserId: -1 }), TypeError);
+        // An explicit acting user is bound to clip attribution: a different body user_id is refused, a matching one sent.
+        await assert.rejects(withActing.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, userId: 9 }), TypeError);
+        await withActing.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, userId: 5 });
+        const attributed = JSON.parse(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').at(-1).body);
+        assert.strictEqual(attributed.user_id, 5, 'clip attribution uses the validated acting user');
+        // A per-call acting user keeps its validated id and binds attribution the same way.
+        await assert.rejects(media.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: 33, userId: 7 }), TypeError);
+        await media.recordings.clip('stream:2795', { startMs: 1000, endMs: 2000, actingUserId: 33, userId: 33 });
+        assert.deepStrictEqual(requests.slice(-2).map((r) => [r.method, r.url, r.userId]), [
+            ['GET', '/api/v1/live/recordings/stream%3A2795', '33'],
+            ['POST', '/api/v1/live/clips', '33'],
+        ], 'per-call identity and attribution stay bound');
         // Time conversions use half-open parts: both directions agree at the boundary, and a 4 s gap is null.
         const parts = recording.parts;
         assert.strictEqual(media.recordings.toRecordingTime(parts, 2500), 2500);

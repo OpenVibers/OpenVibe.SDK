@@ -89,7 +89,8 @@ export interface MediaRecordingsClient {
     /**
      * Cut a clip over a recording by recording time, across joins too.
      * startMs/endMs (or start_ms/end_ms) are milliseconds; start/end are seconds. Materialization is not supported on
-     * recording clips (the Media endpoint always creates a virtual clip).
+     * recording clips (the Media endpoint always creates a virtual clip); an end past the recording duration is
+     * refused before the POST, and userId must match the effective acting user when one is set.
      */
     clip(ref: RecordingRef, opts: {
         startMs?: number; endMs?: number; start_ms?: number; end_ms?: number; start?: number; end?: number;
