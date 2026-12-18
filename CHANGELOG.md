@@ -3,6 +3,20 @@
 ## Unreleased
 
 - `openvibe-sdk/speech`: `createSpeechClient` for OpenVibe.AI's speech routes — `transcribe` (the `ai.transcribe` run), `tts` (audio bytes, voice id in the header), `captions`, `describe` and `translate` (the consent-gated per-object routes from M26), plus the five MCP tool descriptors and `mcpCall` dispatch. Types in `types/speech.d.ts`; also on the root client as `speech`.
+## 0.219.0 — 2026-12-18
+
+- `openvibe-sdk/streaming`: one registry of a streaming server's adapters (plan-streaming-core-1218 step 4).
+  - A server registers its ways in (`ingest({ kind, codecs, url, enabled })`) and out (`egress({ tech, latencyClass,
+    codecs, offer(stream, ctx) })`). The registry answers `capabilities()` as `streaming.capabilities@1` and
+    `offers(stream, ctx)` as `streaming.offer@1` (openvibe-contracts 0.475.0).
+  - A new method in or out is one registration. Transcoding defaults off and needs an explicit registry policy;
+    capabilities and play offers reflect the same setting.
+  - Ingest and direct playback URLs must follow the contract's endpoint and transport rules. A failing adapter
+    cannot discard unrelated choices. Unknown path costs, unsupported exchanges and DVR without a verified
+    timeline are omitted; no playable or seekable path is invented.
+  - The server supplies the current audience and an explicit authorization mode for protected streams. Descriptors
+    carry no credentials and do not authorize bytes, manifests or signaling.
+  - Browser-safe; available in the standalone browser bundle.
 
 ## 0.218.0 — 2026-12-16
 

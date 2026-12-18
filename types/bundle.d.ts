@@ -2,6 +2,7 @@ import * as usernames from './usernames';
 import * as userCard from './user-card';
 import * as player from './player';
 import * as agentSheet from './agent-sheet';
+import * as streaming from './streaming';
 /** browser/openvibe-sdk.mjs: one self-contained ES module with the browser-safe subpaths (same shape as the package's browser entry). */
 import * as auth from './auth-browser';
 import * as registry from './registry';
@@ -48,6 +49,7 @@ export const createWalletClient: typeof import('./wallet').createWalletClient;
 
 export * from './core';
 export * as agentSheet from './agent-sheet';
+export * as streaming from './streaming';
 export * as auth from './auth-browser';
 export * as registry from './registry';
 export * as modules from './modules';
@@ -97,6 +99,7 @@ declare const sdk: typeof core & {
     createWalletClient: typeof createWalletClient;
     usernames: typeof usernames;
     userCard: typeof userCard;
+    streaming: typeof streaming;
     player: typeof player;
     auth: typeof auth; registry: typeof registry; modules: typeof modules; realtime: typeof realtime;
     media: typeof media; composer: typeof composer; cam: typeof cam; mediaUpload: typeof mediaUpload; ui: typeof ui; uiLayout: typeof uiLayout; community: typeof community; homeFeed: typeof homeFeed; feed: typeof feed; views: typeof views; bot: typeof bot; search: typeof search; compare: typeof compare; meme: typeof meme; vision: typeof vision; themes: typeof themes; design: typeof design; redact: typeof redact; chat: typeof chat; ai: typeof ai; credentials: typeof credentials; jobs: typeof jobs; agents: typeof agents; agentsLoop: typeof agentsLoop; agentsDispatch: typeof agentsDispatch; agentsApi: typeof agentsApi; tools: typeof tools; projects: typeof projects; geo: typeof geo; history: typeof history; locker: typeof locker; trust: typeof trust; levels: typeof levels;

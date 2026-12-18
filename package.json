@@ -1,6 +1,6 @@
 {
   "name": "openvibe-sdk",
-  "version": "0.218.0",
+  "version": "0.219.0",
   "description": "Supported browser and server clients for the OpenVibe platform: auth (incl. developer apps), registry discovery, identity, user modules, events, realtime, media, community, Bot robots, search, chat, AI runs, Tools (registry, run API and jobs), VIP memberships and developer projects, the async PostgreSQL data layer (db) and the Valkey cache, limits store, queue and pub/sub, with deadlines, safe retries, problem errors and trace propagation.",
   "main": "index.js",
   "types": "types/index.d.ts",
@@ -492,6 +492,12 @@
       "import": "./esm/streams.mjs",
       "default": "./src/streams.js"
     },
+    "./streaming": {
+      "types": "./types/streaming.d.ts",
+      "browser": "./src/streaming.js",
+      "import": "./esm/streaming.mjs",
+      "default": "./src/streaming.js"
+    },
     "./inventory": {
       "types": "./types/inventory.d.ts",
       "browser": null,
@@ -848,8 +854,9 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",
     "iovalkey": "^0.4.0",
-    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.467.0.tar.gz",
-    "pg": "^8.23.0"
+    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.475.0.tar.gz",
+    "pg": "^8.23.0",
+    "typescript": "^5.9.3"
   },
   "peerDependencies": {
     "@electric-sql/pglite": "^0.5.8",

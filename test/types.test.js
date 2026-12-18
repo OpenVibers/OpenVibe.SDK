@@ -44,6 +44,52 @@ run([
         assert.deepEqual(missing, []);
     }],
 
+    ['notifications declarations match the runtime (keyed mute service, MCP context)', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'notifications').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { MuteInput, MuteToolArgs, McpContext, NotificationsClient } from '${imp}';`,
+                `declare const c: NotificationsClient;`,
+                `const a: MuteInput = { key: 'k', service: 'live' };`,
+                `const b: MuteInput = { type: 'T' };`,
+                `const args: MuteToolArgs = { operation: 'mute', key: 'k', service: 'live' };`,
+                `const ctx: McpContext = { userToken: 'tok' };`,
+                `c.mcpCall('notifications_mute', { operation: 'mute', key: 'k', service: 'live' }, ctx);`,
+                `c.mcpCall('notifications_mute', { operation: 'mute', type: 'T' }, ctx);`,
+                `// @ts-expect-error the mute overload requires the context argument`,
+                `c.mcpCall('notifications_mute', { operation: 'mute', key: 'k', service: 'live' });`,
+                `// @ts-expect-error a keyed mute through mcpCall requires its service`,
+                `c.mcpCall('notifications_mute', { operation: 'mute', key: 'k' }, ctx);`,
+                `// @ts-expect-error a bearer is never a tool argument`,
+                `c.mcpCall('notifications_mute', { operation: 'mute', type: 'T', user_token: 'tok' }, ctx);`,
+                `// @ts-expect-error a keyed mute requires its service`,
+                `const bad1: MuteInput = { key: 'k' };`,
+                `// @ts-expect-error keyed tool args require their service`,
+                `const bad2: MuteToolArgs = { operation: 'mute', key: 'k' };`,
+                `c.mcpCall('notifications_upsert', { key: 'k', subject_id: 'usr_x' });`,
+                `c.mcpCall('notifications_resolve', { key: 'k', user_id: 5 });`,
+                `// @ts-expect-error an empty context carries no person: the mute cannot compile`,
+                `c.mcpCall('notifications_mute', { operation: 'mute', key: 'k', service: 'live' }, {});`,
+                `// @ts-expect-error an upsert with no recipient selector cannot compile`,
+                `c.mcpCall('notifications_upsert', { key: 'k' });`,
+                `// @ts-expect-error a resolve with no recipient selector cannot compile`,
+                `c.mcpCall('notifications_resolve', { key: 'k' });`,
+                `// @ts-expect-error no bearer is ever a tool argument`,
+                `const bad3: MuteToolArgs = { operation: 'mute', type: 'T', user_token: 'tok' };`,
+                `// @ts-expect-error identity arrives as the typed context argument, not a string`,
+                `c.mcpCall('notifications_mute', {}, 'tok');`,
+                `void [a, b, args];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the notifications declarations compile as the runtime behaves');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['copied contract types match openvibe-contracts', async () => {
         const candidates = [
             path.join(ROOT, 'node_modules/openvibe-contracts/generated/typescript/index.d.ts'),

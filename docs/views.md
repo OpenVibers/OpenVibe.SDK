@@ -87,8 +87,10 @@ const mine = await aggregate({ scope: 'creator', id: subject, days: 7, real: tru
   `scope=creator`; a site's totals are open stats).
 - Optional filters: `creator` (one creator's items: `scope=item&creator=…` top items, `scope=site&creator=…` views
   by site), `service`, `kind`, `item_id` (for example a single item's views by site), `limit`, `offset_days` (the
-  window moved back, the period before), `by_day` (adds `daily: [{ day, views, …real }]`, oldest first) and `by_agent`
-  (adds `bots: [{ agent, views }]`, the crawlers that looked, in real answers for one item or one creator).
+  window moved back, the period before), `by_day` (adds `daily: [{ day, views, …real }]`, oldest first), `by_agent`
+  (adds `bots: [{ agent, views }]`, the crawlers that looked, in real answers for one item or one creator), `by_hour`
+  (adds `hours` for the last 48 UTC hours), `by_kind` (adds `by_kind: [{ service, kind, views, …real }]`, grouped by
+  service and kind) and `people` (adds `people` new vs returning for one item or one creator).
 
 ## `report.me({ token, days, fetchImpl, baseUrl, signal })`
 

@@ -524,6 +524,11 @@
       ]
     },
     "startSpan": "function",
+    "streaming": {
+      "object": [
+        "createStreamingRegistry"
+      ]
+    },
     "telemetry": {
       "object": [
         "createPgTelemetrySink",
@@ -1583,6 +1588,7 @@
     "noLooksTags": "function"
   },
   "openvibe-sdk/notifications": {
+    "MCP_TOOLS": "array",
     "createNotificationsClient": "function"
   },
   "openvibe-sdk/openre": {
@@ -1853,6 +1859,9 @@
   "openvibe-sdk/storage": {
     "storageOffer": "function",
     "validateStorageOffer": "function"
+  },
+  "openvibe-sdk/streaming": {
+    "createStreamingRegistry": "function"
   },
   "openvibe-sdk/streams": {
     "createStreamsClient": "function"
