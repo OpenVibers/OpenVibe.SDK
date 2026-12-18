@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.220.0 — 2026-12-18
+
+- Add views retention client and chat events to the SDK (#336)
+
 ## 0.219.0 — 2026-12-18
 
 - `openvibe-sdk/streaming`: one registry of a streaming server's adapters (plan-streaming-core-1218 step 4).
