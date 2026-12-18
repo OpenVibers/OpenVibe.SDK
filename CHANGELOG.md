@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.219.0 — 2026-12-18
+
+- `openvibe-sdk/streaming`: one registry of a streaming server's adapters (plan-streaming-core-1218 step 4).
+  - A server registers its ways in (`ingest({ kind, codecs, url, enabled })`) and out (`egress({ tech, latencyClass,
+    codecs, offer(stream, ctx) })`). The registry answers `capabilities()` as `streaming.capabilities@1` and
+    `offers(stream, ctx)` as `streaming.offer@1` (openvibe-contracts 0.475.0).
+  - A new method in or out is one registration.
+  - Ingest URLs are listed only where the contract can describe them.
+  - Offer URLs must be https/wss with no query, fragment or user info, or they drop out. An adapter that throws is
+    skipped.
+  - Audience and authorization come only from the caller, so no adapter can widen access.
+  - Browser-safe.
+
 ## 0.218.0 — 2026-12-16
 
 - Network username status, guarded change and recovery, private snapshot consumer, canonical public resolution, immutable DM selectors and strict display spelling. Friend writes reject invalid selectors locally. See [rollout and compatibility](docs/usernames.md).
