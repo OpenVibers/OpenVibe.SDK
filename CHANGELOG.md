@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.219.0 — 2026-12-18
+
+- SDK: forward Media views aggregate by_kind and type it (#333)
+- SDK notifications: keyed upsert, resolve, mute/unmute + MCP tools (#332)
+
 ## 0.218.0 — 2026-12-16
 
 - Network username status, guarded change and recovery, private snapshot consumer, canonical public resolution, immutable DM selectors and strict display spelling. Friend writes reject invalid selectors locally. See [rollout and compatibility](docs/usernames.md).
