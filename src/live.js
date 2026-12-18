@@ -147,7 +147,28 @@ function createLiveClient(client, { baseUrl } = {}) {
         },
     };
 
-    return { streams, slots, goLive, channels, content, whip };
+    // Canonical broadcast reads (Media owns them, `media.broadcast@1`; docs at openvibe.media/docs/broadcast-owner-reads):
+    // the person's owner token audience is openvibe.media, and a broadcast id is a canonical med_ object id. Read-only:
+    // creator joins and splits stay an explicit owner write and are not invented here.
+    const broadcastId = (objectId) => {
+        const v = String(objectId || '');
+        if (!/^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(v)) throw new TypeError('live.broadcast: pass a canonical broadcast id (med_…)');
+        return v;
+    };
+    const broadcastCall = ({ method = 'GET', ...opts }) => call({ ...opts, method, service: 'media', audience: 'openvibe.media', baseUrl: undefined });
+    /** One canonical broadcast for the signed-in person: sealed parts, gaps, revision and state (owner). */
+    const broadcast = (objectId, { signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}`, signal });
+    const broadcasts = {
+        /** The signed-in person's broadcasts, newest first → { broadcasts, next_before }. */
+        list: ({ limit, before, signal } = {}) => broadcastCall({ path: '/api/v1/broadcasts', query: { limit, before }, signal }),
+        get: broadcast,
+        /** Sealed parts and gaps at one revision → { object_id, revision, parts, gaps }. */
+        parts: (objectId, { signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}/parts`, signal }),
+        /** Verified part-boundary and gap events, newest cursor page (`media.timeline-event-list@1`). */
+        events: (objectId, { limit, cursor, signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}/events`, query: { limit, cursor }, signal }),
+    };
+
+    return { streams, slots, goLive, channels, content, whip, broadcast, broadcasts };
 }
 
 module.exports = { createLiveClient };

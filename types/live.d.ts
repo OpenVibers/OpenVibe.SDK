@@ -49,6 +49,14 @@ export interface LiveClient {
         feed(opts?: FeedOptions): Promise<{ items: LiveJson[]; next: string | null; [k: string]: unknown }>;
         moments(opts?: FeedOptions): Promise<{ items: LiveJson[]; next: string | null; [k: string]: unknown }>;
     };
+    /** One canonical broadcast for the signed-in person (Media owner read, audience openvibe.media). */
+    broadcast(objectId: string, opts?: Opts): Promise<LiveJson>;
+    broadcasts: {
+        list(opts?: Opts & { limit?: number; before?: string }): Promise<{ broadcasts: LiveJson[]; next_before: string | null; [k: string]: unknown }>;
+        get(objectId: string, opts?: Opts): Promise<LiveJson>;
+        parts(objectId: string, opts?: Opts): Promise<LiveJson>;
+        events(objectId: string, opts?: Opts & { limit?: number; cursor?: string }): Promise<LiveJson>;
+    };
     whip: {
         /** Where a slot publishes: Live's WHIP origin with the slot's key, or OpenRestream's WHIP URL (key null). */
         forSlot(slotId: number | string, opts?: Opts): Promise<{ url: string; key: string | null; authority: string }>;
