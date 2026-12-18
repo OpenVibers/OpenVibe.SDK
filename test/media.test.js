@@ -90,6 +90,57 @@ run([
         await srv.close();
     }],
 
+    ['recordings client: get by id/key, put, close, clip by recording time, time conversions', async () => {
+        const requests = [];
+        const recording = { id: 'med_01K5RECORDING0000000000001', key: 'stream:2795', state: 'open', duration_ms: 17500, duration_seconds: 18,
+            vod_id: 41, parts: [
+                { seq: 1, vod_id: 41, start_ms: 0, duration_ms: 10500, gap_before_ms: 0, stream_offset_ms: 0 },
+                { seq: 2, vod_id: 42, start_ms: 10500, duration_ms: 7000, gap_before_ms: 4000, stream_offset_ms: 709000 },
+            ] };
+        const srv = await stubServer((req, res, body) => {
+            requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: body.toString() });
+            const url = req.url;
+            if (req.method === 'GET' && url === '/api/v1/live/recordings/object/med_01K5RECORDING0000000000001') return send(res, 200, recording);
+            if (req.method === 'GET' && url === '/api/v1/live/recordings/stream%3A2795') return send(res, 200, recording);
+            if (req.method === 'GET' && url === '/api/v1/live/recordings/missing') return send(res, 404, { error: 'Recording not found' });
+            if (req.method === 'PUT' && url === '/api/v1/live/recordings/stream%3A2795') return send(res, 200, recording);
+            if (req.method === 'PUT' && url === '/api/v1/live/recordings/one') return send(res, 200, { recording: null });
+            if (req.method === 'POST' && url === '/api/v1/live/recordings/stream%3A2795/close') return send(res, 200, { ...recording, state: 'closed' });
+            if (req.method === 'POST' && url === '/api/v1/live/clips') return send(res, 201, { id: 77, status: 'processing', job_id: 'mjob_1', recording_id: recording.id, time_base: 'recording' });
+            return send(res, 404, { error: 'nope' });
+        });
+        const media = createMediaClient(createClient({ baseUrls: { media: srv.url } }), { app: 'live', apiKey: 'app-key' });
+        assert.deepEqual(await media.recordings.get(recording.id), recording);
+        assert.deepEqual(await media.recordings.get({ key: 'stream:2795' }), recording);
+        assert.deepEqual(await media.recordings.get('stream:2795'), recording);
+        assert.strictEqual(await media.recordings.get({ key: 'missing' }), null);
+        assert.strictEqual(await media.recordings.put('one', { parts: [{ vod_id: 41 }] }), null);
+        assert.deepEqual(await media.recordings.put('stream:2795', { parts: [{ vod_id: 41 }, { vod_id: 42, gap_before_ms: 4000, stream_offset_ms: 709000 }], title: 'BIRD DRAMA' }), recording);
+        assert.strictEqual(JSON.parse(requests.find((r) => r.method === 'PUT' && r.url.endsWith('stream%3A2795')).body).parts.length, 2);
+        assert.strictEqual((await media.recordings.close('stream:2795')).state, 'closed');
+        assert.strictEqual(await media.recordings.close('nope'), null);
+        // By recording id: close and clip resolve the recording's key / first part vod_id first.
+        assert.strictEqual((await media.recordings.close(recording.id)).state, 'closed');
+        const clip = await media.recordings.clip(recording.id, { startMs: 9000, endMs: 13000, title: 'Across the join' });
+        assert.strictEqual(clip.id, 77);
+        const clipBody = JSON.parse(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').at(-1).body);
+        assert.deepEqual(clipBody, { vod_id: 41, recording_time: 1, start_s: 9, end_s: 13, title: 'Across the join' });
+        // `start`/`end` are seconds and produce the same request.
+        assert.strictEqual((await media.recordings.clip('stream:2795', { start: 9, end: 13 })).id, 77);
+        const clipSeconds = JSON.parse(requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/live/clips').at(-1).body);
+        assert.deepEqual([clipSeconds.start_s, clipSeconds.end_s], [9, 13]);
+        await assert.rejects(media.recordings.clip('stream:2795', { startMs: 5, endMs: 5 }), TypeError);
+        // Time conversion across the 4 s gap: 10500..14500 recording ms is not stream time (gap), then part 2 resumes.
+        const parts = recording.parts;
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 2500), 2500);
+        assert.strictEqual(media.recordings.toRecordingTime(parts, 5000), 5000);
+        assert.strictEqual(media.recordings.toStreamTime(parts, 11000), 709500);
+        const secondsParts = [{ start_sec: 0, duration_sec: 10.5, stream_offset_sec: 0 }, { start_sec: 10.5, duration_sec: 7, stream_offset_sec: 709 }];
+        assert.strictEqual(media.recordings.toRecordingTime(secondsParts, 709500), 11000);
+        assert.strictEqual(media.recordings.toStreamTime(secondsParts, 11000), 709500);
+        await srv.close();
+    }],
+
     ['public URL helpers', async () => {
         const u = mediaUrls();
         assert.equal(u.file('abc-x y.png'), 'https://openvibe.media/f/abc-x%20y.png');
