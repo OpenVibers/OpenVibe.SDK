@@ -141,6 +141,7 @@ const ENTRIES = {
     'git.mjs': '../src/git.js',
     'vip.mjs': '../src/vip.js',
     'frame.mjs': '../src/frame.js',
+    'frames.mjs': '../src/frames.js',
     'menu.mjs': '../src/menu/index.js',
     'home-feed.mjs': '../src/home-feed.js',
     'feed.mjs': '../src/feed.js',

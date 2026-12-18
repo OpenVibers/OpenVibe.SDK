@@ -428,6 +428,12 @@
       "import": "./esm/frame.mjs",
       "default": "./src/frame.js"
     },
+    "./frames": {
+      "types": "./types/frames.d.ts",
+      "browser": "./src/frames.js",
+      "import": "./esm/frames.mjs",
+      "default": "./src/frames.js"
+    },
     "./menu": {
       "types": "./types/menu.d.ts",
       "browser": null,

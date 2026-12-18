@@ -36,6 +36,7 @@ export * as agentsLoop from './agents-loop';
 export * as agentsDispatch from './agents-dispatch';
 export * as agentsApi from './agents-api';
 export * as frame from './frame';
+export * as frames from './frames';
 export * as tools from './tools';
 export * as projects from './projects';
 export * as resources from './resources';
