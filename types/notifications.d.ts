@@ -37,13 +37,22 @@ export type ResolveInput = ({ subjectId: string; userId?: undefined } | { userId
 export type ResolveResult =
     | { resolved: true; notification: Record<string, unknown> }
     | { resolved: false; reason: 'not_found' | 'unknown_subject' };
-/** Mute one key (within its service) or type for the person. `userToken` is that person's own
- * access token (required when the client carries a service token; a principal-shaped token is
- * refused client-side). */
-export interface MuteInput { key?: string; type?: string; service?: string; userToken?: string }
+/** Mute one key (within its service — a keyed mute REQUIRES the service) or a whole type, for
+ * the person. `userToken` is that person's own access token (required when the client carries a
+ * service token; a principal-shaped token is refused client-side). */
+export type MuteInput =
+    | { key: string; service: string; type?: string; userToken?: string }
+    | { type: string; key?: undefined; service?: string; userToken?: string };
 
-/** Arguments of mcpCall('notifications_mute', args): typed dispatch, token enforced. */
-export interface MuteToolArgs { operation: 'mute' | 'unmute'; key?: string; type?: string; service?: string; user_token: string }
+/** Arguments of mcpCall('notifications_mute', args): typed dispatch. A keyed mute requires its
+ * service. The person's identity is NEVER an argument: it arrives as McpContext.userToken. */
+export type MuteToolArgs =
+    | { operation: 'mute' | 'unmute'; key: string; service: string; type?: string }
+    | { operation: 'mute' | 'unmute'; type: string; key?: undefined; service?: string };
+
+/** The authenticated request context around an MCP call: identity lives here, outside the
+ * tool arguments (a bearer is never a tool argument). */
+export interface McpContext { userToken?: string }
 
 /** An MCP tool descriptor (openvibe-sdk/mcp list results carry these). */
 export interface McpTool {
@@ -62,6 +71,6 @@ export interface NotificationsClient {
     unmute(input: MuteInput): Promise<Record<string, unknown>>;
     mcpTools: McpTool[];
     /** Callable MCP dispatch: notifications_upsert / notifications_resolve / notifications_mute by name. */
-    mcpCall(name: string, args?: Record<string, unknown>): Promise<unknown>;
+    mcpCall(name: string, args?: Record<string, unknown>, ctx?: McpContext): Promise<unknown>;
 }
 export declare function createNotificationsClient(client: OpenVibeClient, opts?: { baseUrl?: string }): NotificationsClient;
