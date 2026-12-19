@@ -1,6 +1,7 @@
 import type { OpenVibeClient } from './core';
 
 export type FrameMime = 'image/webp' | 'image/avif' | 'image/jpeg';
+export type FrameImageFormat = 'webp' | 'jpeg' | 'avif';
 export type FrameReason =
     | 'base' | 'scene' | 'chat_activity' | 'audio_activity' | 'viewer_activity'
     | 'static' | 'marker' | 'clip' | 'thumbnail' | 'retention' | 'rebuilt';
@@ -70,9 +71,16 @@ export interface FrameSearchResult {
     next_cursor: string | null;
 }
 
+export interface FrameImage {
+    bytes: ArrayBuffer;
+    mime: FrameMime;
+    format: FrameImageFormat;
+}
+
 export interface FramesClient {
     readonly objectId: string;
     at(atMs: number, opts?: { signal?: AbortSignal }): Promise<FramesAtResult>;
+    image(atMs: number, opts?: { format?: FrameImageFormat; signal?: AbortSignal }): Promise<FrameImage>;
     strip(range: FrameStripRange, opts?: { signal?: AbortSignal }): Promise<FramesStripResult>;
     search(request: FrameSearchRequest, opts?: { signal?: AbortSignal }): Promise<FrameSearchResult>;
 }

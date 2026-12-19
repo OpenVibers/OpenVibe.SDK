@@ -14,6 +14,8 @@
 
 ## Unreleased
 
+- `openvibe-sdk/frames`: `client.frames(objectId).image(at_ms, {format})` returns `{bytes, mime, format}` from Media's image route for WebP, JPEG or AVIF, with elapsed-offset, format, status and content-type checks.
+
 - `openvibe-sdk/speech`: `transcribeObject(objectId, {lang, words, start_sec, seconds, low_power, timeoutMs, deadlineMs})` for OpenVibe.AI's `POST /v1/audio/transcribe` (Media object speech-to-text with words and run id), plus the `speech_transcribe_object` MCP tool. Validates the route/workflow contract (two-letter language or `auto`, finite `start_sec` 0–36000, whole `seconds` 1–36000, booleans) and uses the route's own 65 s attempt / 130 s total limits, extendable via `timeoutMs`/`deadlineMs`.
 
 ## 0.224.0 — 2026-12-18

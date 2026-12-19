@@ -9,6 +9,7 @@ const ASSET_URL = /^\/v1\/frames\/med_[0-9A-HJKMNP-TV-Z]{26}\/assets\/[A-Za-z0-9
 const CURSOR = /^[A-Za-z0-9._~-]{8,512}$/;
 const REASONS = new Set(['base', 'scene', 'chat_activity', 'audio_activity', 'viewer_activity', 'static', 'marker', 'clip', 'thumbnail', 'retention', 'rebuilt']);
 const MIME = new Set(['image/webp', 'image/avif', 'image/jpeg']);
+const MIME_OF = { webp: 'image/webp', jpeg: 'image/jpeg', avif: 'image/avif' };
 const MAX = Number.MAX_SAFE_INTEGER;
 const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
@@ -132,6 +133,23 @@ function readStrip(response, object, from, to) {
         || !validPreview(data.frames, object)) invalid(response, 'frame strip result');
     return data;
 }
+function imageFormat(value) {
+    if (value === undefined) return 'webp';
+    if (typeof value === 'string') {
+        const raw = value.trim().toLowerCase();
+        if (raw === 'jpg') return 'jpeg';
+        if (raw === 'webp' || raw === 'jpeg' || raw === 'avif') return raw;
+    }
+    throw new TypeError('image format must be webp, jpeg or avif');
+}
+function readImage(response, format) {
+    const mime = MIME_OF[format];
+    const type = String((response && response.headers && response.headers.get && response.headers.get('content-type')) || '').split(';')[0].trim().toLowerCase();
+    if (!response || response.status !== 200 || type !== mime || !(response.data instanceof ArrayBuffer) || response.data.byteLength < 1) {
+        invalid(response, 'frame image');
+    }
+    return { bytes: response.data, mime, format };
+}
 function readSearch(response, object, from, to) {
     const data = readJson(response, 'frame search result');
     if (!exact(data, ['object_id', 'from_ms', 'to_ms', 'index_model', 'index_revision', 'coverage', 'matches', 'next_cursor'])
@@ -167,6 +185,15 @@ function createFramesClient(client, sourceId) {
             const query = { from_ms: from, to_ms: to, ...(limit === undefined ? {} : { limit }) };
             const response = await call({ path: `${base}/strip`, query, signal });
             return readStrip(response, source, from, to);
+        },
+        async image(atMs, { format, signal } = {}) {
+            const elapsed = offset(atMs, 'at_ms');
+            const fmt = imageFormat(format);
+            const response = await call({
+                path: `${base}/image`, query: { at_ms: elapsed, format: fmt },
+                responseType: 'arrayBuffer', headers: { Accept: MIME_OF[fmt] }, signal,
+            });
+            return readImage(response, fmt);
         },
         async search(request, { signal } = {}) {
             if (!record(request)) throw new TypeError('search needs { query, from_ms, to_ms }');
