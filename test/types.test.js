@@ -106,11 +106,12 @@ run([
                 `const one = c.archive.message('c12', { context: 5 });`,
                 `const person = c.archive.person('alice', { platform: 'twitch' });`,
                 `const viaMcp = c.mcpCall('chat_archive_search', { q: 'hello' });`,
+                `const delegated = c.archive.messages({ scope: 'global' }, { token: 'chat-token', chatToken: 'chat-token-2' });`,
                 `// @ts-expect-error search needs q`,
                 `c.archive.search({});`,
                 `// @ts-expect-error the MCP search tool needs q`,
                 `c.mcpCall('chat_archive_search', {});`,
-                `void [page, hits, one, person, viaMcp, MCP_TOOLS];`,
+                `void [page, hits, one, person, viaMcp, delegated, MCP_TOOLS];`,
             ].join('\n'));
             const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
             const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));

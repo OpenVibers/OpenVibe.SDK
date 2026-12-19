@@ -172,6 +172,7 @@ export interface ChatMcpTool {
     description: string;
     inputSchema: Record<string, unknown>;
 }
+export type ChatArchiveOpts = Opts & { token?: string; chatToken?: string; userToken?: string };
 
 export interface ChatClient {
     /** The typed address previews a message carries (chat.embed@1): [] when it has none. */
@@ -179,14 +180,14 @@ export interface ChatClient {
     history: ChatHistoryHelper;
     /** Public OpenVibe.Chat archive (read-only; no token needed). */
     archive: {
-        messages(query?: ChatArchiveRequest, opts?: Opts): Promise<ChatArchiveMessagesResult>;
-        search(query: ChatArchiveSearchRequest | string, opts?: Opts): Promise<ChatArchiveMessagesResult>;
-        message(ref: string, query?: { context?: number } | number, opts?: Opts): Promise<ChatArchiveMessageResult | null>;
-        person(name: string, query?: { platform?: string; cursor?: string; limit?: number; order?: 'asc' | 'desc' }, opts?: Opts): Promise<ChatArchivePersonResult>;
+        messages(query?: ChatArchiveRequest, opts?: ChatArchiveOpts): Promise<ChatArchiveMessagesResult>;
+        search(query: ChatArchiveSearchRequest | string, opts?: ChatArchiveOpts): Promise<ChatArchiveMessagesResult>;
+        message(ref: string, query?: { context?: number } | number, opts?: ChatArchiveOpts): Promise<ChatArchiveMessageResult | null>;
+        person(name: string, query?: { platform?: string; cursor?: string; limit?: number; order?: 'asc' | 'desc' }, opts?: ChatArchiveOpts): Promise<ChatArchivePersonResult>;
     };
     /** The MCP tool list fronting the public archive. */
     mcpTools: ChatMcpTool[];
-    mcpCall(name: 'chat_archive_search', args: ChatArchiveSearchRequest, opts?: Opts): Promise<ChatArchiveMessagesResult>;
+    mcpCall(name: 'chat_archive_search', args: ChatArchiveSearchRequest, opts?: ChatArchiveOpts): Promise<ChatArchiveMessagesResult>;
     people: {
         memory(username: string, query?: { channel?: string; level?: 'day' | 'week' | 'month' }, opts?: Opts): Promise<PersonMemoryResult>;
         forget(username: string, opts?: Opts): Promise<{ deleted: boolean; opted_out: boolean }>;

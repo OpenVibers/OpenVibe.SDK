@@ -16,9 +16,10 @@
  * null from get().
  *
  * Public archive (plan-public-chat-1218, pieces 3 and 4): `archive.messages`, `.search`, `.message` and
- * `.person` read OpenVibe.Chat's public archive without needing a token (a token may raise the rate limit).
- * The `chat_archive_search` MCP tool exposes the same whole-word search to agents; each result carries its
- * permalink ref (`/logs/m/<ref>`).
+ * `.person` read OpenVibe.Chat's public archive anonymously by default (the shared client's login is never
+ * attached, so it never spends that account's quota); pass `{ token }` (or `{ chatToken }`) to delegate an
+ * explicit Chat token for a higher rate tier. The `chat_archive_search` MCP tool exposes the same whole-word
+ * search to agents; each result carries its permalink ref (`/logs/m/<ref>`).
  *
  * The rest of Chat as a platform (Chat's docs/platform.md): `vibe` (a person's chats with Vibe, OpenVibe's
  * assistant), `inboxes` (support inboxes: the team's side) and `feeds` (live activity such as vibe coding: the
@@ -71,11 +72,11 @@ const MCP_TOOLS = [
             type: 'object',
             properties: {
                 q: { type: 'string', minLength: 1, description: 'Whole-word search words.' },
-                scope: { type: 'string', enum: ['global', 'room', 'channel'] },
-                roomSlug: { type: 'string' },
-                serverSlug: { type: 'string' },
-                channelSlug: { type: 'string' },
-                channel: { type: 'string' },
+                scope: { type: 'string', enum: ['global', 'room', 'channel'], description: 'Channel scope is empty until Live confirms which streams are public.' },
+                roomSlug: { type: 'string', description: 'Standalone room slug (with scope=room or no scope).' },
+                serverSlug: { type: 'string', description: 'Public server slug; required with channelSlug or channel.' },
+                channelSlug: { type: 'string', description: 'A public server channel slug (needs serverSlug).' },
+                channel: { type: 'string', description: 'Stream channel username for channel scope; Chat requires serverSlug with it and stream channel archive remains empty until Live confirms publicity.' },
                 person: { type: 'string' },
                 platform: { type: 'string' },
                 after: { type: 'string' },
@@ -85,6 +86,7 @@ const MCP_TOOLS = [
                 limit: { type: 'integer', minimum: 1, maximum: 200 },
             },
             required: ['q'],
+            dependentRequired: { channel: ['serverSlug'], channelSlug: ['serverSlug'] },
             additionalProperties: false,
         },
     },
@@ -100,29 +102,46 @@ function createChatClient(client, defaults = {}) {
     const inbox = (id) => `/api/chat/inboxes/${enc(id)}`;
     const feed = (id) => `/api/chat/feeds/${enc(id)}`;
     const archiveQuery = (query) => (query && typeof query === 'object' && !Array.isArray(query) ? query : {});
+    /** Public archive reads are anonymous unless the caller explicitly delegates a Chat token for this call. */
+    const archiveCall = (opts, o = {}) => {
+        const token = o && typeof o === 'object'
+            ? [o.token, o.chatToken, o.userToken].find((t) => typeof t === 'string' && t) || null
+            : null;
+        return call({ ...opts, credentials: 'omit', ...(token ? { token } : { auth: false }) }, o);
+    };
+    const archiveListQuery = (query, verb) => {
+        const q = archiveQuery(query);
+        if (q.scope !== undefined && !['global', 'room', 'channel'].includes(q.scope)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: scope must be global, room or channel` });
+        if (q.order !== undefined && !['asc', 'desc'].includes(q.order)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: order must be asc or desc` });
+        if (q.limit !== undefined && (!Number.isInteger(q.limit) || q.limit < 1)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: limit must be a positive integer` });
+        if (q.scope === 'global' && (q.roomSlug || q.serverSlug || q.channelSlug || q.channel)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: room or channel filters need scope=room or no scope, not scope=global` });
+        if (q.roomSlug && q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: roomSlug names a standalone room; pair serverSlug with channelSlug instead` });
+        if ((q.channelSlug || q.channel) && !q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channel lookups need serverSlug (Chat requires serverSlug with channel or channelSlug; stream channel scope is empty until Live confirms publicity)` });
+        return q;
+    };
     const archive = {
-        /** Keyset-paged public archive messages; query: scope, roomSlug, serverSlug, channelSlug, channel, person, platform, after, before, cursor, order, limit. */
-        messages: async (query = {}, o = {}) => call({ path: '/api/v1/archive/messages', query: archiveQuery(query) }, o),
-        /** Whole-word search over the public archive; q is required (a string is accepted as q). */
+        /** Keyset-paged public archive messages; query: scope, roomSlug, serverSlug, channelSlug, channel, person, platform, after, before, cursor, order, limit. Anonymous unless opts.token/chatToken is given. */
+        messages: async (query = {}, o = {}) => archiveCall({ path: '/api/v1/archive/messages', query: archiveListQuery(query, 'archive.messages') }, o),
+        /** Whole-word search over the public archive; q is required (a string is accepted as q). Anonymous unless opts.token/chatToken is given. */
         search: async (query = {}, o = {}) => {
             if (typeof query === 'string') query = { q: query };
-            const q = archiveQuery(query);
+            const q = archiveListQuery(query, 'archive.search');
             if (typeof q.q !== 'string' || !q.q.trim()) throw new OpenVibeError({ code: 'chat.archive_query_required', message: 'archive.search: q is required' });
-            return call({ path: '/api/v1/archive/search', query: q }, o);
+            return archiveCall({ path: '/api/v1/archive/search', query: q }, o);
         },
-        /** One public archived message with its neighbours ({ context }); null when it is not (or no longer) public. */
+        /** One public archived message with its neighbours ({ context }); null when it is not (or no longer) public. Anonymous by default. */
         message: async (id, query = {}, o = {}) => {
             const ref = String(id == null ? '' : id);
             if (!/^[cr][0-9]+$/.test(ref)) throw new OpenVibeError({ code: 'chat.archive_ref_invalid', message: 'archive.message: ref must look like c<id> or r<id>' });
             const q = typeof query === 'number' ? { context: query } : archiveQuery(query);
             if (q.context !== undefined && (!Number.isInteger(q.context) || q.context < 0)) throw new OpenVibeError({ code: 'chat.archive_context_invalid', message: 'archive.message: context must be a non-negative integer' });
-            return orNull(call({ path: `/api/v1/archive/messages/${enc(ref)}`, query: q }, o));
+            return orNull(archiveCall({ path: `/api/v1/archive/messages/${enc(ref)}`, query: q }, o));
         },
-        /** One person's public archive identity, counts and newest page (username, display name, relay name or subject id). */
+        /** One person's public archive identity, counts and newest page (username, display name, relay name or subject id). Anonymous by default. */
         person: async (name, query = {}, o = {}) => {
             const ref = String(name == null ? '' : name).trim();
             if (!ref) throw new OpenVibeError({ code: 'chat.archive_name_required', message: 'archive.person: a name, username, relay name or subject id is required' });
-            return call({ path: `/api/v1/archive/people/${enc(ref)}`, query: archiveQuery(query) }, o);
+            return archiveCall({ path: `/api/v1/archive/people/${enc(ref)}`, query: archiveQuery(query) }, o);
         },
     };
 
