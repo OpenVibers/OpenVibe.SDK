@@ -193,7 +193,7 @@ function build(cfg, shared, ctx) {
         if (fresh && !force) return fresh;
         if (!shared.inflight) {
             shared.inflight = (async () => {
-                const { data } = await request({ url: cfg.discoveryUrl, auth: false });
+                const { data } = await request({ url: cfg.discoveryUrl, auth: false, credentials: 'omit', stripHeaders: ['authorization', 'cookie'] });
                 if (!data || typeof data !== 'object' || !Array.isArray(data.services)) {
                     throw new OpenVibeError({ code: 'sdk.bad_response', message: `${cfg.discoveryUrl} is not an OpenVibe platform descriptor` });
                 }
@@ -327,7 +327,7 @@ function build(cfg, shared, ctx) {
     /**
      * request({ service | baseUrl | url, path, method, query, json | form | urlencoded | body,
      *           headers, token, auth, audience, idempotencyKey, idempotent, retries, timeoutMs,
-     *           deadlineMs, signal, traceparent, requestId, responseType })
+     *           deadlineMs, signal, traceparent, requestId, responseType, stripHeaders })
      *   -> { status, headers, data, requestId, traceId, traceparent, attempts }
      *
      * responseType 'response' (streams, downloads): a 2xx resolves with `data` and `response` set
@@ -357,10 +357,14 @@ function build(cfg, shared, ctx) {
 
         let attempt = 0;
         let reauthed = false;
+        const stripHeaders = new Set(Array.isArray(opts.stripHeaders) ? opts.stripHeaders.map((h) => String(h).toLowerCase()) : []);
         for (;;) {
             const headers = new Headers({ Accept: 'application/json' });
             for (const src of [cfg.headers, ctx.headers, opts.headers]) {
-                for (const [k, v] of Object.entries(src || {})) if (v !== undefined && v !== null) headers.set(k, String(v));
+                for (const [k, v] of Object.entries(src || {})) {
+                    if (v === undefined || v === null || stripHeaders.has(k.toLowerCase())) continue;
+                    headers.set(k, String(v));
+                }
             }
             headers.set('traceparent', span.traceparent);
             headers.set('X-OpenVibe-Request-Id', requestId);
@@ -7071,9 +7075,9 @@ const MCP_TOOLS = [
                 q: { type: 'string', minLength: 1, description: 'Whole-word search words.' },
                 scope: { type: 'string', enum: ['global', 'room', 'channel'], description: 'Channel scope is empty until Live confirms which streams are public.' },
                 roomSlug: { type: 'string', description: 'Standalone room slug (with scope=room or no scope).' },
-                serverSlug: { type: 'string', description: 'Public server slug; required with channelSlug or channel.' },
-                channelSlug: { type: 'string', description: 'A public server channel slug (needs serverSlug).' },
-                channel: { type: 'string', description: 'Stream channel username for channel scope; Chat requires serverSlug with it and stream channel archive remains empty until Live confirms publicity.' },
+                serverSlug: { type: 'string', description: 'Public server slug; required with channelSlug.' },
+                channelSlug: { type: 'string', description: 'A public server channel slug (needs serverSlug; a server room, never a Live username).' },
+                channel: { type: 'string', description: 'Stream channel username for channel scope (distinct from channelSlug; stream channel scope is empty until Live confirms publicity).' },
                 person: { type: 'string' },
                 platform: { type: 'string' },
                 after: { type: 'string' },
@@ -7083,7 +7087,7 @@ const MCP_TOOLS = [
                 limit: { type: 'integer', minimum: 1, maximum: 200 },
             },
             required: ['q'],
-            dependentRequired: { channel: ['serverSlug'], channelSlug: ['serverSlug'] },
+            dependentRequired: { channelSlug: ['serverSlug'] },
             additionalProperties: false,
         },
     },
@@ -7104,7 +7108,7 @@ function createChatClient(client, defaults = {}) {
         const token = o && typeof o === 'object'
             ? [o.token, o.chatToken, o.userToken].find((t) => typeof t === 'string' && t) || null
             : null;
-        return call({ ...opts, credentials: 'omit', ...(token ? { token } : { auth: false }) }, o);
+        return call({ ...opts, credentials: 'omit', stripHeaders: ['authorization', 'cookie'], ...(token ? { token } : { auth: false }) }, o);
     };
     const archiveListQuery = (query, verb) => {
         const q = archiveQuery(query);
@@ -7113,7 +7117,7 @@ function createChatClient(client, defaults = {}) {
         if (q.limit !== undefined && (!Number.isInteger(q.limit) || q.limit < 1)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: limit must be a positive integer` });
         if (q.scope === 'global' && (q.roomSlug || q.serverSlug || q.channelSlug || q.channel)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: room or channel filters need scope=room or no scope, not scope=global` });
         if (q.roomSlug && q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: roomSlug names a standalone room; pair serverSlug with channelSlug instead` });
-        if ((q.channelSlug || q.channel) && !q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channel lookups need serverSlug (Chat requires serverSlug with channel or channelSlug; stream channel scope is empty until Live confirms publicity)` });
+        if (q.channelSlug && !q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channelSlug is a server room channel and needs serverSlug (use channel for a Live username)` });
         return q;
     };
     const archive = {

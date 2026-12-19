@@ -133,7 +133,7 @@ run([
     }],
     ['public archive reads: messages, search, one message (null when absent), a person, and the MCP search tool', async () => {
         const srv = await chatStub();
-        const chat = createChatClient(createClient({ baseUrls: { chat: srv.url }, token: 'person-token' }));
+        const chat = createChatClient(createClient({ baseUrls: { chat: srv.url }, token: 'person-token', headers: { Authorization: 'Bearer inherited-login', Cookie: 'sid=inherited' } }));
         await chat.archive.messages({ scope: 'global', order: 'desc', limit: 5 });
         await chat.archive.messages({ roomSlug: 'builders', after: '2026-12-01' });
         await chat.archive.search({ q: '2GPSupreme', person: 'alice', platform: 'twitch' });
@@ -143,7 +143,7 @@ run([
         assert.equal(await chat.archive.message('c404'), null, 'an absent or removed message is null');
         await chat.archive.person('alice', { platform: 'twitch', limit: 20 });
         await chat.archive.person('Alice Smith');
-        await chat.archive.messages({ scope: 'channel', channel: 'alice', serverSlug: 'open-lab' });
+        await chat.archive.messages({ scope: 'channel', channel: 'alice' });
         await chat.archive.messages({ scope: 'room', serverSlug: 'open-lab', channelSlug: 'general' });
         assert.deepEqual(srv.requests.map((r) => [r.method, r.url]), [
             ['GET', '/api/v1/archive/messages?scope=global&order=desc&limit=5'],
@@ -155,16 +155,15 @@ run([
             ['GET', '/api/v1/archive/messages/c404'],
             ['GET', '/api/v1/archive/people/alice?platform=twitch&limit=20'],
             ['GET', '/api/v1/archive/people/Alice%20Smith'],
-            ['GET', '/api/v1/archive/messages?scope=channel&channel=alice&serverSlug=open-lab'],
+            ['GET', '/api/v1/archive/messages?scope=channel&channel=alice'],
             ['GET', '/api/v1/archive/messages?scope=room&serverSlug=open-lab&channelSlug=general'],
         ]);
-        assert.ok(srv.requests.every((r) => r.headers.authorization === undefined), 'public archive reads never attach the shared client\'s login');
+        assert.ok(srv.requests.every((r) => r.headers.authorization === undefined && r.headers.cookie === undefined), 'public archive reads strip inherited Authorization and Cookie headers');
         await assert.rejects(() => chat.archive.search({}), (err) => err.code === 'chat.archive_query_required');
         await assert.rejects(() => chat.archive.message('bad'), (err) => err.code === 'chat.archive_ref_invalid');
         await assert.rejects(() => chat.archive.message('c12', { context: -1 }), (err) => err.code === 'chat.archive_context_invalid');
         await assert.rejects(() => chat.archive.person('  '), (err) => err.code === 'chat.archive_name_required');
-        await assert.rejects(() => chat.archive.messages({ scope: 'channel', channel: 'alice' }), (err) => err.code === 'chat.archive_query_invalid' && /serverSlug/.test(err.message), 'a channel lookup without serverSlug is refused before Chat\'s 400');
-        await assert.rejects(() => chat.archive.search({ q: 'hello', channelSlug: 'general' }), (err) => err.code === 'chat.archive_query_invalid' && /serverSlug/.test(err.message));
+        await assert.rejects(() => chat.archive.search({ q: 'hello', channelSlug: 'general' }), (err) => err.code === 'chat.archive_query_invalid' && /serverSlug/.test(err.message), 'a server channel slug without serverSlug is refused');
         await assert.rejects(() => chat.archive.messages({ scope: 'global', roomSlug: 'builders' }), (err) => err.code === 'chat.archive_query_invalid');
         await assert.rejects(() => chat.archive.messages({ roomSlug: 'builders', serverSlug: 'open-lab' }), (err) => err.code === 'chat.archive_query_invalid');
         await assert.rejects(() => chat.archive.messages({ scope: 'everywhere' }), (err) => err.code === 'chat.archive_query_invalid');
@@ -172,21 +171,24 @@ run([
         assert.equal(chat.mcpTools, MCP_TOOLS);
         assert.deepEqual(MCP_TOOLS[0].inputSchema.required, ['q']);
         assert.strictEqual(MCP_TOOLS[0].inputSchema.additionalProperties, false);
-        assert.deepEqual(MCP_TOOLS[0].inputSchema.dependentRequired, { channel: ['serverSlug'], channelSlug: ['serverSlug'] });
+        assert.deepEqual(MCP_TOOLS[0].inputSchema.dependentRequired, { channelSlug: ['serverSlug'] });
         await chat.mcpCall('chat_archive_search', { q: 'hello', scope: 'global', ignored: 'x' });
         assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=hello&scope=global');
         assert.equal(srv.requests[srv.requests.length - 1].headers.authorization, undefined, 'the MCP search is anonymous by default');
-        await chat.mcpCall('chat_archive_search', { q: 'hello', scope: 'channel', channel: 'alice', serverSlug: 'open-lab' });
-        assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=hello&scope=channel&serverSlug=open-lab&channel=alice');
-        await assert.rejects(() => chat.mcpCall('chat_archive_search', { q: 'hello', channel: 'alice' }), (err) => err.code === 'chat.archive_query_invalid');
+        assert.equal(srv.requests[srv.requests.length - 1].headers.cookie, undefined, 'the MCP search strips inherited cookies');
+        await chat.mcpCall('chat_archive_search', { q: 'hello', scope: 'channel', channel: 'alice' });
+        assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=hello&scope=channel&channel=alice');
+        await assert.rejects(() => chat.mcpCall('chat_archive_search', { q: 'hello', channelSlug: 'general' }), (err) => err.code === 'chat.archive_query_invalid');
         await assert.rejects(() => chat.mcpCall('nope', {}), (err) => err.code === 'chat.tool_unknown');
         await assert.rejects(() => chat.mcpCall('chat_archive_search', {}), (err) => err.code === 'chat.archive_query_required');
         await chat.archive.messages({ scope: 'global' }, { token: 'delegated-chat-token' });
-        assert.equal(srv.requests[srv.requests.length - 1].headers.authorization, 'Bearer delegated-chat-token', 'an explicit token is delegated');
+        assert.equal(srv.requests[srv.requests.length - 1].headers.authorization, 'Bearer delegated-chat-token', 'an explicit token is delegated even over an inherited Authorization header');
+        assert.equal(srv.requests[srv.requests.length - 1].headers.cookie, undefined);
         await chat.archive.search({ q: 'hello' }, { chatToken: 'delegated-chat-token-2' });
         assert.equal(srv.requests[srv.requests.length - 1].headers.authorization, 'Bearer delegated-chat-token-2');
         await chat.mcpCall('chat_archive_search', { q: 'hello' }, { token: 'delegated-chat-token-3' });
         assert.equal(srv.requests[srv.requests.length - 1].headers.authorization, 'Bearer delegated-chat-token-3', 'explicit MCP delegation sends that token');
+        assert.equal(srv.requests[srv.requests.length - 1].headers.cookie, undefined);
         await srv.close();
     }],
     ['a failed send is not retried; a room you may not read is null', async () => {
