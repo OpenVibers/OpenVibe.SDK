@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `openvibe-sdk/speech`: `transcribeObject(objectId, {lang, words, start_sec, seconds, low_power})` for OpenVibe.AI's `POST /v1/audio/transcribe` (Media object speech-to-text with words and run id), plus the `speech_transcribe_object` MCP tool.
+
 ## 0.224.0 — 2026-12-18
 
 - db: idle pooled clients no longer keep the process alive (test:pg files waited 30 s each) (#348)

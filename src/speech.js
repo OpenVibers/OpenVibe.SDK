@@ -2,6 +2,7 @@
  * Client for OpenVibe.AI speech routes (M26, speech map steps 3-7):
  *
  *   speech.transcribe(audio, opts)  ai.transcribe run (live.stt via the router) -> {text, language, segments}
+ *   speech.transcribeObject(objectId, opts)  POST /v1/audio/transcribe -> {object_id, lang, language, text, segments, run_id}
  *   speech.tts(text, {voice})        POST /v1/audio/speech          -> Buffer (audio bytes), or {buffer, contentType, voice, runId} with meta
  *   speech.captions(objectId, opts)  POST /v1/audio/captions        -> the stored track ({found:false} when none built yet)
  *   speech.describe(objectId, in)    POST /v1/audio/descriptions    -> {cues, scene} (sound cues from classifier events; scene lines model-rewritten only with consent)
@@ -72,6 +73,7 @@ const segmentsOf = (value) => {
 
 const MCP_TOOLS = [
     { name: 'speech_transcribe', description: 'Transcribe audio to text with timestamps and the detected (or pinned) language.', inputSchema: { type: 'object', properties: { audio_base64: { type: 'string' }, mime: { type: 'string' }, language: { type: 'string' }, wait: { type: 'number' }, timeoutMs: { type: 'number' } }, required: ['audio_base64'] } },
+    { name: 'speech_transcribe_object', description: 'Transcribe one Media object (audio or video) to text with timestamps, words and the detected or pinned language.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, lang: { type: 'string' }, words: { type: 'boolean' }, start_sec: { type: 'number' }, seconds: { type: 'number' }, low_power: { type: 'boolean' } }, required: ['object_id'] } },
     { name: 'speech_tts', description: 'Synthesize speech from text. Returns audio bytes (base64) and the voice used.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, voice: { type: 'string' }, language: { type: 'string' }, speed: { type: 'number' } }, required: ['text'] } },
     { name: 'speech_captions', description: 'Read the captions or descriptions track for a Media object id.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, lang: { type: 'string' }, kind: { type: 'string', enum: ['captions', 'descriptions'] } }, required: ['object_id'] } },
     { name: 'speech_describe', description: 'Build an audio-description track for a Media object from classifier events and scene notes. The model rewrites scene notes only with consent.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, events: { type: 'array' }, scene_notes: { type: 'array' }, speech_spans: { type: 'array' }, duration: { type: 'number' }, consent: { type: 'boolean' } }, required: ['object_id'] } },
@@ -137,6 +139,25 @@ function createSpeechClient(client, defaults = {}) {
                 throw err;
             }
             return (run && run.output !== undefined) ? run.output : (res && res.output !== undefined ? res.output : res);
+        },
+
+        /**
+         * Transcribe one Media object (audio or video) through POST /v1/audio/transcribe: the caller's
+         * access is checked by AI before the run and again at processing time. Resolves
+         * {object_id, lang, language, text, segments, run_id}. opts: { lang (or language), words,
+         * start_sec, seconds (whole 1-36000), low_power, signal, timeoutMs }.
+         */
+        async transcribeObject(objectId, opts = {}) {
+            if (!objectId) throw new OpenVibeError({ code: 'speech.object_required', message: 'transcribeObject(objectId, opts): an object id is required' });
+            const body = { object_id: String(objectId) };
+            const lang = opts.lang ?? opts.language;
+            if (lang != null && lang !== '') body.lang = String(lang).toLowerCase().slice(0, 20);
+            if (typeof opts.words === 'boolean') body.words = opts.words;
+            if (opts.start_sec != null) body.start_sec = Number(opts.start_sec);
+            if (opts.seconds != null) body.seconds = Number(opts.seconds);
+            if (typeof opts.low_power === 'boolean') body.low_power = opts.low_power;
+            const { data } = await request('/v1/audio/transcribe', body, opts);
+            return data;
         },
 
         /**
@@ -316,6 +337,7 @@ function createSpeechClient(client, defaults = {}) {
         async mcpCall(name, args = {}) {
             switch (name) {
                 case 'speech_transcribe': return speech.transcribe(args.audio_base64 || args.audio, { mime: args.mime, language: args.language, wait: args.wait, timeoutMs: args.timeoutMs });
+                case 'speech_transcribe_object': return speech.transcribeObject(args.object_id, { lang: args.lang, words: args.words, start_sec: args.start_sec, seconds: args.seconds, low_power: args.low_power });
                 case 'speech_tts': {
                     const made = await speech.tts(args.text, { voice: args.voice, language: args.language, speed: args.speed, meta: true });
                     return { audio_base64: made.buffer.toString('base64'), content_type: made.contentType, voice: made.voice };

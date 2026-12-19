@@ -10,11 +10,26 @@ export interface TranslateSegment extends SpeechSegment { from?: number; to?: nu
 export interface TranslateResult { object_id: string; lang: string; source_lang: string; segments: TranslateSegment[]; runs: string[]; [field: string]: unknown; }
 export interface SpeechMcpTool { name: string; description: string; inputSchema: Record<string, unknown>; }
 
+export interface TranscribeWord { start: number; end: number; text: string; }
+export interface TranscribeObjectSegment { start?: number; end?: number; text: string; words?: TranscribeWord[]; [field: string]: unknown; }
+export interface TranscribeObjectResult {
+    object_id: string;
+    lang: string;
+    language: string;
+    text: string;
+    segments: TranscribeObjectSegment[];
+    floor?: { rule: string | null; detail: string | null };
+    run_id: string | null;
+    [field: string]: unknown;
+}
+export interface TranscribeObjectOpts { lang?: string; language?: string; words?: boolean; start_sec?: number; seconds?: number; low_power?: boolean; signal?: AbortSignal; timeoutMs?: number; }
+
 export interface TranscribeRunEnvelope { run: { id?: string; status?: string; output?: TranscribeOutput; [field: string]: unknown }; [field: string]: unknown; }
 
 export interface SpeechClient {
     transcribe(audio: Buffer | Uint8Array | string, opts: { wait: false; mime?: string; language?: string; prompt?: string; temperature?: number; timeoutMs?: number; signal?: AbortSignal }): Promise<TranscribeRunEnvelope>;
     transcribe(audio: Buffer | Uint8Array | string, opts?: { mime?: string; language?: string; prompt?: string; temperature?: number; wait?: boolean | number; timeoutMs?: number; signal?: AbortSignal }): Promise<TranscribeOutput | TranscribeRunEnvelope>;
+    transcribeObject(objectId: string, opts?: TranscribeObjectOpts): Promise<TranscribeObjectResult>;
     tts(text: string, opts: { voice: string; model?: string; format?: string; speed?: number; on_behalf_of?: unknown; meta?: false; signal?: AbortSignal; timeoutMs?: number }): Promise<Buffer>;
     tts(text: string, opts: { meta: true; voice: string; model?: string; format?: string; speed?: number; on_behalf_of?: unknown; signal?: AbortSignal; timeoutMs?: number }): Promise<TtsAudio>;
     captions(objectId: string, opts?: { lang?: string; kind?: 'captions' | 'descriptions' }): Promise<CaptionsTrack>;

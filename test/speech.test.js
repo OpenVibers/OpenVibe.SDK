@@ -18,6 +18,7 @@ const client = {
                 data: new Uint8Array([82, 73, 70, 70]).buffer,
             };
         }
+        if (opts.path === '/v1/audio/transcribe') return { data: { object_id: opts.json.object_id, lang: opts.json.lang || 'auto', language: 'en', text: 'from the object', segments: [{ start: 0, end: 1.5, text: 'from the object', words: [{ start: 0, end: 0.5, text: 'from' }, { start: 0.5, end: 1.5, text: 'the object' }] }], run_id: 'run_obj_1' } };
         if (opts.path === '/v1/audio/captions') return { data: { object_id: opts.json.object_id, lang: opts.json.lang || 'en', kind: opts.json.kind || 'captions', found: false, segments: [] } };
         if (opts.path === '/v1/audio/descriptions') return { data: { object_id: opts.json.object_id, lang: opts.json.lang || 'en', cues: [{ start: 0, end: 2, kind: 'sound', sound: 'waves' }], scene: 'none' } };
         if (opts.path === '/v1/audio/translate') return { data: { object_id: opts.json.object_id, lang: opts.json.lang, source_lang: opts.json.source_lang || 'auto', segments: opts.json.segments.map((s) => ({ ...s, translation: s.text })), runs: ['run_t'] } };
@@ -51,6 +52,18 @@ const client = {
     await assert.rejects(() => speech.tts('hello'), /voice id is required/, 'no voice: refused client-side, the route has no default');
     await assert.rejects(() => speech.tts('   '), /non-empty/);
 
+    // transcribeObject: POST /v1/audio/transcribe with the route's fields, lowercased lang, words range and run id
+    const objTx = await speech.transcribeObject('med_01JAB2C3D4E5F6G7H8J9K0MNPQ', { lang: 'PT-BR', words: true, start_sec: 2, seconds: 30, low_power: true });
+    assert.equal(objTx.object_id, 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ');
+    assert.equal(objTx.text, 'from the object');
+    assert.equal(objTx.run_id, 'run_obj_1');
+    const objTxCall = calls.find((c) => c.path === '/v1/audio/transcribe');
+    assert.deepStrictEqual(objTxCall.json, { object_id: 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ', lang: 'pt-br', words: true, start_sec: 2, seconds: 30, low_power: true });
+    const objMin = await speech.transcribeObject('med_01JAB2C3D4E5F6G7H8J9K0MNPQ');
+    assert.deepStrictEqual(calls.filter((c) => c.path === '/v1/audio/transcribe').at(-1).json, { object_id: 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ' }, 'optional fields are omitted when absent');
+    assert.equal(objMin.language, 'en');
+    await assert.rejects(() => speech.transcribeObject(''), (e) => e.code === 'speech.object_required');
+
     // captions / describe / translate: object ids and segments pass through untouched; consent only when true
     const caps = await speech.captions('obj_9', { lang: 'DE' });
     assert.equal(caps.object_id, 'obj_9');
@@ -73,9 +86,12 @@ const client = {
     assert.equal(trCall.json.consent, undefined);
 
     // MCP: the tool list names the five operations; mcpCall dispatches by name
-    assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['speech_transcribe', 'speech_tts', 'speech_captions', 'speech_describe', 'speech_translate']);
+    assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['speech_transcribe', 'speech_transcribe_object', 'speech_tts', 'speech_captions', 'speech_describe', 'speech_translate']);
     const viaMcp = await speech.mcpCall('speech_tts', { text: 'hi', voice: 'voice-7' });
     assert.equal(viaMcp.voice, 'voice-7');
+    const viaMcpObj = await speech.mcpCall('speech_transcribe_object', { object_id: 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ', words: true });
+    assert.equal(viaMcpObj.text, 'from the object');
+    assert.equal(calls.filter((c) => c.path === '/v1/audio/transcribe').at(-1).json.words, true);
     assert.ok(viaMcp.audio_base64.length > 0);
     await assert.rejects(() => speech.mcpCall('nope', {}), /unknown speech tool/);
 
