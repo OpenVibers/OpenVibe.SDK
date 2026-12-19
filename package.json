@@ -446,6 +446,12 @@
       "import": "./esm/transcript.mjs",
       "default": "./src/transcript.js"
     },
+    "./moments": {
+      "types": "./types/moments.d.ts",
+      "browser": "./src/moments.js",
+      "import": "./esm/moments.mjs",
+      "default": "./src/moments.js"
+    },
     "./menu": {
       "types": "./types/menu.d.ts",
       "browser": null,
