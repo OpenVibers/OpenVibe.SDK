@@ -1,6 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { createSpeechClient, MCP_TOOLS } = require('../src/speech');
+const { createClient } = require('../src/core');
+const { stubServer, send } = require('./helpers');
 
 const calls = [];
 const client = {
@@ -52,17 +54,51 @@ const client = {
     await assert.rejects(() => speech.tts('hello'), /voice id is required/, 'no voice: refused client-side, the route has no default');
     await assert.rejects(() => speech.tts('   '), /non-empty/);
 
-    // transcribeObject: POST /v1/audio/transcribe with the route's fields, lowercased lang, words range and run id
-    const objTx = await speech.transcribeObject('med_01JAB2C3D4E5F6G7H8J9K0MNPQ', { lang: 'PT-BR', words: true, start_sec: 2, seconds: 30, low_power: true });
-    assert.equal(objTx.object_id, 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ');
+    // transcribeObject: POST /v1/audio/transcribe with the route's fields, lowercased two-letter lang,
+    // finite ranges, booleans, run id, and the route's own long-wait limits (AI waits 60 s by default).
+    const OBJ = 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ';
+    const objTx = await speech.transcribeObject(OBJ, { lang: 'PT', words: true, start_sec: 2, seconds: 30, low_power: true });
+    assert.equal(objTx.object_id, OBJ);
     assert.equal(objTx.text, 'from the object');
     assert.equal(objTx.run_id, 'run_obj_1');
     const objTxCall = calls.find((c) => c.path === '/v1/audio/transcribe');
-    assert.deepStrictEqual(objTxCall.json, { object_id: 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ', lang: 'pt-br', words: true, start_sec: 2, seconds: 30, low_power: true });
-    const objMin = await speech.transcribeObject('med_01JAB2C3D4E5F6G7H8J9K0MNPQ');
-    assert.deepStrictEqual(calls.filter((c) => c.path === '/v1/audio/transcribe').at(-1).json, { object_id: 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ' }, 'optional fields are omitted when absent');
+    assert.deepStrictEqual(objTxCall.json, { object_id: OBJ, lang: 'pt', words: true, start_sec: 2, seconds: 30, low_power: true });
+    assert.equal(objTxCall.timeoutMs, 65000, 'the route sets its own per-attempt timeout above AI\'s 60 s wait');
+    assert.equal(objTxCall.deadlineMs, 130000, 'the route sets its own total deadline');
+    const objMin = await speech.transcribeObject(OBJ);
+    assert.deepStrictEqual(calls.filter((c) => c.path === '/v1/audio/transcribe').at(-1).json, { object_id: OBJ }, 'optional fields are omitted when absent');
     assert.equal(objMin.language, 'en');
     await assert.rejects(() => speech.transcribeObject(''), (e) => e.code === 'speech.object_required');
+    await assert.rejects(() => speech.transcribeObject('bad id'), (e) => e.code === 'speech.input_invalid' && /objectId/.test(e.message));
+    // The live.media.transcribe workflow schema is language: ^(auto|[a-z]{2})$ -- pt-BR/pseudo/long
+    // tags must be refused, never truncated or forwarded for the server to reject.
+    const beforeBad = calls.length;
+    const badInputs = [
+        ['regional tag pt-BR', { lang: 'PT-BR' }, /two-letter/],
+        ['three-letter language', { language: 'fil' }, /two-letter/],
+        ['overlong language', { lang: 'a'.repeat(30) }, /two-letter/],
+        ['non-string language', { lang: 7 }, /string/],
+        ['NaN start_sec', { start_sec: NaN }, /start_sec/],
+        ['Infinity start_sec', { start_sec: Infinity }, /start_sec/],
+        ['negative start_sec', { start_sec: -1 }, /start_sec/],
+        ['start_sec past 36000', { start_sec: 36001 }, /start_sec/],
+        ['string start_sec', { start_sec: '2' }, /start_sec/],
+        ['NaN seconds', { seconds: NaN }, /seconds/],
+        ['fractional seconds', { seconds: 1.5 }, /seconds/],
+        ['zero seconds', { seconds: 0 }, /seconds/],
+        ['seconds past 36000', { seconds: 36001 }, /seconds/],
+        ['non-boolean words', { words: 'yes' }, /words/],
+        ['non-boolean low_power', { low_power: 1 }, /low_power/],
+        ['non-positive timeoutMs', { timeoutMs: 0 }, /timeoutMs/],
+        ['nonfinite deadlineMs', { deadlineMs: Infinity }, /deadlineMs/],
+    ];
+    for (const [what, bad, re] of badInputs) {
+        await assert.rejects(() => speech.transcribeObject(OBJ, bad), (e) => e.code === 'speech.input_invalid' && re.test(e.message), what);
+    }
+    assert.equal(calls.length, beforeBad, 'invalid transcribeObject inputs are refused client-side, never sent');
+    const autoTx = await speech.transcribeObject(OBJ, { lang: 'AUTO' });
+    assert.equal(autoTx.lang, 'auto');
+    assert.equal(calls.filter((c) => c.path === '/v1/audio/transcribe').at(-1).json.lang, 'auto');
 
     // captions / describe / translate: object ids and segments pass through untouched; consent only when true
     const caps = await speech.captions('obj_9', { lang: 'DE' });
@@ -85,13 +121,20 @@ const client = {
     assert.deepStrictEqual(trCall.json.segments, [{ from: 0, to: 1, text: 'hi' }, { from: 2, to: 3, text: 'there', speaker: 'Ana' }]);
     assert.equal(trCall.json.consent, undefined);
 
-    // MCP: the tool list names the five operations; mcpCall dispatches by name
+    // MCP: the tool list names the six operations; mcpCall dispatches by name and can extend the deadline
     assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['speech_transcribe', 'speech_transcribe_object', 'speech_tts', 'speech_captions', 'speech_describe', 'speech_translate']);
+    const txTool = MCP_TOOLS.find((t) => t.name === 'speech_transcribe_object');
+    assert.ok(txTool.inputSchema.properties.timeoutMs, 'the MCP tool exposes timeoutMs');
+    assert.ok(txTool.inputSchema.properties.deadlineMs, 'the MCP tool exposes deadlineMs');
     const viaMcp = await speech.mcpCall('speech_tts', { text: 'hi', voice: 'voice-7' });
     assert.equal(viaMcp.voice, 'voice-7');
-    const viaMcpObj = await speech.mcpCall('speech_transcribe_object', { object_id: 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ', words: true });
+    const viaMcpObj = await speech.mcpCall('speech_transcribe_object', { object_id: OBJ, words: true });
     assert.equal(viaMcpObj.text, 'from the object');
     assert.equal(calls.filter((c) => c.path === '/v1/audio/transcribe').at(-1).json.words, true);
+    await speech.mcpCall('speech_transcribe_object', { object_id: OBJ, timeoutMs: 90000, deadlineMs: 180000 });
+    const mcpExtended = calls.filter((c) => c.path === '/v1/audio/transcribe').at(-1);
+    assert.equal(mcpExtended.timeoutMs, 90000);
+    assert.equal(mcpExtended.deadlineMs, 180000);
     assert.ok(viaMcp.audio_base64.length > 0);
     await assert.rejects(() => speech.mcpCall('nope', {}), /unknown speech tool/);
 
@@ -182,6 +225,28 @@ const client = {
         );
     }
 
+
+    // Slow response through the real core transport: the route must not inherit the core client's
+    // 10 s/30 s defaults (here scaled to 20 ms), and an explicit deadline must still be honoured.
+    {
+        const slowSrv = await stubServer(async (req, res, body) => {
+            const b = JSON.parse(String(body || '{}'));
+            await new Promise((r) => setTimeout(r, 80));
+            return send(res, 200, { object_id: b.object_id, lang: b.lang || 'auto', language: 'en', text: 'slow object', segments: [{ start: 0, end: 1, text: 'slow object' }], run_id: 'run_slow_obj' });
+        });
+        try {
+            const real = createSpeechClient(createClient({ baseUrls: { ai: slowSrv.url }, token: 't', timeoutMs: 20, deadlineMs: 20, retries: 0 }));
+            const got = await real.transcribeObject(OBJ, { lang: 'EN', words: true });
+            assert.equal(got.text, 'slow object');
+            assert.equal(got.run_id, 'run_slow_obj');
+            assert.deepStrictEqual(JSON.parse(String(slowSrv.requests[0].body)), { object_id: OBJ, lang: 'en', words: true });
+            await assert.rejects(
+                () => real.transcribeObject(OBJ, { timeoutMs: 20, deadlineMs: 20 }),
+                (e) => e.code === 'sdk.timeout' || e.code === 'sdk.deadline_exceeded',
+                'an explicit short timeout/deadline still wins over the route defaults',
+            );
+        } finally { await slowSrv.close(); }
+    }
 
     console.log('speech client: transcribe run, tts bytes+meta, captions/describe/translate shapes, MCP dispatch');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

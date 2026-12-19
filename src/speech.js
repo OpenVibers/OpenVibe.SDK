@@ -3,6 +3,7 @@
  *
  *   speech.transcribe(audio, opts)  ai.transcribe run (live.stt via the router) -> {text, language, segments}
  *   speech.transcribeObject(objectId, opts)  POST /v1/audio/transcribe -> {object_id, lang, language, text, segments, run_id}
+ *     (opts: lang/language, words, start_sec 0..36000, seconds 1..36000 whole, low_power, timeoutMs, deadlineMs)
  *   speech.tts(text, {voice})        POST /v1/audio/speech          -> Buffer (audio bytes), or {buffer, contentType, voice, runId} with meta
  *   speech.captions(objectId, opts)  POST /v1/audio/captions        -> the stored track ({found:false} when none built yet)
  *   speech.describe(objectId, in)    POST /v1/audio/descriptions    -> {cues, scene} (sound cues from classifier events; scene lines model-rewritten only with consent)
@@ -37,6 +38,25 @@ const MIME_BY_EXT = {
     wav: 'audio/wav', wave: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', opus: 'audio/opus',
     m4a: 'audio/mp4', mp4: 'audio/mp4', webm: 'audio/webm', flac: 'audio/flac',
 };
+
+// POST /v1/audio/transcribe waits for its run server-side (AI_MAX_WAIT_MS, 60 s by default),
+// while the core client defaults to 10 s per attempt and 30 s in all. The route therefore sets
+// both limits itself, with room for a second attempt inside the total deadline; callers (and the
+// MCP tool) can extend either one with timeoutMs/deadlineMs.
+const TRANSCRIBE_TIMEOUT_MS = 65000;
+const TRANSCRIBE_DEADLINE_MS = 130000;
+const OBJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$/;
+// The route lowercases lang and forwards it to the live.media.transcribe workflow, whose schema is
+// language: ^(auto|[a-z]{2})$ -- regional tags like pt-br pass the route's format check but fail
+// the workflow, so the client refuses them up front instead of truncating or passing them on.
+const SPEECH_LANG_RE = /^(?:auto|[a-z]{2})$/;
+const inputError = (message) => new OpenVibeError({ code: 'speech.input_invalid', message });
+
+function positiveMs(value, name) {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) throw inputError(`transcribeObject: ${name} must be a positive finite number of milliseconds`);
+    return value;
+}
 
 function audioDataUrl(audio, mime) {
     if (typeof audio === 'string') {
@@ -73,7 +93,7 @@ const segmentsOf = (value) => {
 
 const MCP_TOOLS = [
     { name: 'speech_transcribe', description: 'Transcribe audio to text with timestamps and the detected (or pinned) language.', inputSchema: { type: 'object', properties: { audio_base64: { type: 'string' }, mime: { type: 'string' }, language: { type: 'string' }, wait: { type: 'number' }, timeoutMs: { type: 'number' } }, required: ['audio_base64'] } },
-    { name: 'speech_transcribe_object', description: 'Transcribe one Media object (audio or video) to text with timestamps, words and the detected or pinned language.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, lang: { type: 'string' }, words: { type: 'boolean' }, start_sec: { type: 'number' }, seconds: { type: 'number' }, low_power: { type: 'boolean' } }, required: ['object_id'] } },
+    { name: 'speech_transcribe_object', description: 'Transcribe one Media object (audio or video) to text with timestamps, words and the detected or pinned language.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, lang: { type: 'string', description: 'Two-letter language like en or pt, or auto (regional tags like pt-BR are not accepted)' }, words: { type: 'boolean' }, start_sec: { type: 'number' }, seconds: { type: 'number' }, low_power: { type: 'boolean' }, timeoutMs: { type: 'number' }, deadlineMs: { type: 'number' } }, required: ['object_id'] } },
     { name: 'speech_tts', description: 'Synthesize speech from text. Returns audio bytes (base64) and the voice used.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, voice: { type: 'string' }, language: { type: 'string' }, speed: { type: 'number' } }, required: ['text'] } },
     { name: 'speech_captions', description: 'Read the captions or descriptions track for a Media object id.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, lang: { type: 'string' }, kind: { type: 'string', enum: ['captions', 'descriptions'] } }, required: ['object_id'] } },
     { name: 'speech_describe', description: 'Build an audio-description track for a Media object from classifier events and scene notes. The model rewrites scene notes only with consent.', inputSchema: { type: 'object', properties: { object_id: { type: 'string' }, events: { type: 'array' }, scene_notes: { type: 'array' }, speech_spans: { type: 'array' }, duration: { type: 'number' }, consent: { type: 'boolean' } }, required: ['object_id'] } },
@@ -93,6 +113,7 @@ function createSpeechClient(client, defaults = {}) {
             ...(opts.signal ? { signal: opts.signal } : {}),
             ...(opts.audience ? { audience: opts.audience } : {}),
             ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+            ...(opts.deadlineMs ? { deadlineMs: opts.deadlineMs } : {}),
         });
     }
 
@@ -149,14 +170,42 @@ function createSpeechClient(client, defaults = {}) {
          */
         async transcribeObject(objectId, opts = {}) {
             if (!objectId) throw new OpenVibeError({ code: 'speech.object_required', message: 'transcribeObject(objectId, opts): an object id is required' });
-            const body = { object_id: String(objectId) };
-            const lang = opts.lang ?? opts.language;
-            if (lang != null && lang !== '') body.lang = String(lang).toLowerCase().slice(0, 20);
-            if (typeof opts.words === 'boolean') body.words = opts.words;
-            if (opts.start_sec != null) body.start_sec = Number(opts.start_sec);
-            if (opts.seconds != null) body.seconds = Number(opts.seconds);
-            if (typeof opts.low_power === 'boolean') body.low_power = opts.low_power;
-            const { data } = await request('/v1/audio/transcribe', body, opts);
+            if (typeof objectId !== 'string' || !OBJECT_ID_RE.test(objectId)) {
+                throw inputError('transcribeObject: objectId must be a Media object id');
+            }
+            const body = { object_id: objectId };
+            const rawLang = opts.lang ?? opts.language;
+            if (rawLang != null && rawLang !== '') {
+                if (typeof rawLang !== 'string') throw inputError('transcribeObject: lang must be a string');
+                const lang = rawLang.toLowerCase();
+                if (lang.length > 20 || !SPEECH_LANG_RE.test(lang)) {
+                    throw inputError('transcribeObject: lang must be a two-letter language like "en" or "pt", or "auto"');
+                }
+                body.lang = lang;
+            }
+            if (opts.words !== undefined) {
+                if (typeof opts.words !== 'boolean') throw inputError('transcribeObject: words must be true or false');
+                body.words = opts.words;
+            }
+            if (opts.start_sec !== undefined && opts.start_sec !== null) {
+                if (typeof opts.start_sec !== 'number' || !Number.isFinite(opts.start_sec) || opts.start_sec < 0 || opts.start_sec > 36000) {
+                    throw inputError('transcribeObject: start_sec must be a finite number from 0 to 36000');
+                }
+                body.start_sec = opts.start_sec;
+            }
+            if (opts.seconds !== undefined && opts.seconds !== null) {
+                if (typeof opts.seconds !== 'number' || !Number.isInteger(opts.seconds) || opts.seconds < 1 || opts.seconds > 36000) {
+                    throw inputError('transcribeObject: seconds must be a whole number from 1 to 36000');
+                }
+                body.seconds = opts.seconds;
+            }
+            if (opts.low_power !== undefined) {
+                if (typeof opts.low_power !== 'boolean') throw inputError('transcribeObject: low_power must be true or false');
+                body.low_power = opts.low_power;
+            }
+            const timeoutMs = positiveMs(opts.timeoutMs, 'timeoutMs') ?? TRANSCRIBE_TIMEOUT_MS;
+            const deadlineMs = positiveMs(opts.deadlineMs, 'deadlineMs') ?? Math.max(TRANSCRIBE_DEADLINE_MS, timeoutMs);
+            const { data } = await request('/v1/audio/transcribe', body, { ...opts, timeoutMs, deadlineMs });
             return data;
         },
 
@@ -337,7 +386,7 @@ function createSpeechClient(client, defaults = {}) {
         async mcpCall(name, args = {}) {
             switch (name) {
                 case 'speech_transcribe': return speech.transcribe(args.audio_base64 || args.audio, { mime: args.mime, language: args.language, wait: args.wait, timeoutMs: args.timeoutMs });
-                case 'speech_transcribe_object': return speech.transcribeObject(args.object_id, { lang: args.lang, words: args.words, start_sec: args.start_sec, seconds: args.seconds, low_power: args.low_power });
+                case 'speech_transcribe_object': return speech.transcribeObject(args.object_id, { lang: args.lang, words: args.words, start_sec: args.start_sec, seconds: args.seconds, low_power: args.low_power, timeoutMs: args.timeoutMs, deadlineMs: args.deadlineMs });
                 case 'speech_tts': {
                     const made = await speech.tts(args.text, { voice: args.voice, language: args.language, speed: args.speed, meta: true });
                     return { audio_base64: made.buffer.toString('base64'), content_type: made.contentType, voice: made.voice };

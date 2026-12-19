@@ -22,7 +22,7 @@ export interface TranscribeObjectResult {
     run_id: string | null;
     [field: string]: unknown;
 }
-export interface TranscribeObjectOpts { lang?: string; language?: string; words?: boolean; start_sec?: number; seconds?: number; low_power?: boolean; signal?: AbortSignal; timeoutMs?: number; }
+export interface TranscribeObjectOpts { lang?: string; language?: string; words?: boolean; start_sec?: number; seconds?: number; low_power?: boolean; signal?: AbortSignal; timeoutMs?: number; deadlineMs?: number; }
 
 export interface TranscribeRunEnvelope { run: { id?: string; status?: string; output?: TranscribeOutput; [field: string]: unknown }; [field: string]: unknown; }
 
