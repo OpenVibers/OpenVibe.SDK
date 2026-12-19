@@ -110,10 +110,12 @@ export interface PersonMemoryResult {
 
 export type ChatArchiveScope = 'global' | 'room' | 'channel';
 export interface ChatArchiveRequest {
+    /** Live channel scope is reserved: reports chat.archive_channel_unsupported until Live archives are available. */
     scope?: ChatArchiveScope;
     roomSlug?: string;
     serverSlug?: string;
     channelSlug?: string;
+    /** Reserved Live username for scope=channel, never a server channel slug. */
     channel?: string;
     person?: string;
     platform?: string;

@@ -143,7 +143,6 @@ run([
         assert.equal(await chat.archive.message('c404'), null, 'an absent or removed message is null');
         await chat.archive.person('alice', { platform: 'twitch', limit: 20 });
         await chat.archive.person('Alice Smith');
-        await chat.archive.messages({ scope: 'channel', channel: 'alice' });
         await chat.archive.messages({ scope: 'room', serverSlug: 'open-lab', channelSlug: 'general' });
         assert.deepEqual(srv.requests.map((r) => [r.method, r.url]), [
             ['GET', '/api/v1/archive/messages?scope=global&order=desc&limit=5'],
@@ -155,7 +154,6 @@ run([
             ['GET', '/api/v1/archive/messages/c404'],
             ['GET', '/api/v1/archive/people/alice?platform=twitch&limit=20'],
             ['GET', '/api/v1/archive/people/Alice%20Smith'],
-            ['GET', '/api/v1/archive/messages?scope=channel&channel=alice'],
             ['GET', '/api/v1/archive/messages?scope=room&serverSlug=open-lab&channelSlug=general'],
         ]);
         assert.ok(srv.requests.every((r) => r.headers.authorization === undefined && r.headers.cookie === undefined), 'public archive reads strip inherited Authorization and Cookie headers');
@@ -176,8 +174,6 @@ run([
         assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=hello&scope=global');
         assert.equal(srv.requests[srv.requests.length - 1].headers.authorization, undefined, 'the MCP search is anonymous by default');
         assert.equal(srv.requests[srv.requests.length - 1].headers.cookie, undefined, 'the MCP search strips inherited cookies');
-        await chat.mcpCall('chat_archive_search', { q: 'hello', scope: 'channel', channel: 'alice' });
-        assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=hello&scope=channel&channel=alice');
         await assert.rejects(() => chat.mcpCall('chat_archive_search', { q: 'hello', channelSlug: 'general' }), (err) => err.code === 'chat.archive_query_invalid');
         await assert.rejects(() => chat.mcpCall('nope', {}), (err) => err.code === 'chat.tool_unknown');
         await assert.rejects(() => chat.mcpCall('chat_archive_search', {}), (err) => err.code === 'chat.archive_query_required');
@@ -191,38 +187,30 @@ run([
         assert.equal(srv.requests[srv.requests.length - 1].headers.cookie, undefined);
         await srv.close();
     }],
-    ['archive reads keep Live channel separate from server channelSlug against the actual route validation', async () => {
-        // Mirrors OpenVibe.Chat #932's server/archive/api.js query parser (channel aliased into
-        // channelSlug and refused without serverSlug) plus its 200 envelope.
-        const route = await stubServer((req, res) => {
-            const u = new URL(req.url, 'http://x');
-            const q = u.searchParams;
-            const text = (k) => (q.get(k) == null || q.get(k) === '' ? undefined : q.get(k));
-            const scope = q.get('scope') == null ? undefined : String(q.get('scope'));
-            const order = q.get('order') == null ? undefined : String(q.get('order'));
-            if (scope !== undefined && !['global', 'room', 'channel'].includes(scope)) return send(res, 400, { ok: false, error: 'scope must be global, room or channel' });
-            if (order !== undefined && !['asc', 'desc'].includes(order)) return send(res, 400, { ok: false, error: 'order must be asc or desc' });
-            const channelSlug = text('channelSlug') || text('channel');
-            if (scope === 'global' && (text('roomSlug') || text('serverSlug') || channelSlug)) return send(res, 400, { ok: false, error: 'room filters need scope=room or no scope, not scope=global' });
-            if (text('roomSlug') && text('serverSlug')) return send(res, 400, { ok: false, error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' });
-            if (channelSlug && !text('serverSlug')) return send(res, 400, { ok: false, error: 'channelSlug needs serverSlug' });
-            return send(res, 200, { ok: true, messages: [], nextCursor: null });
-        });
-        const chat = createChatClient(createClient({ baseUrls: { chat: route.url } }));
-        const byChannel = await chat.archive.messages({ scope: 'channel', channel: 'alice' });
-        assert.deepStrictEqual(byChannel, { ok: true, messages: [], nextCursor: null }, 'messages GET for a Live channel succeeds against the actual route');
-        const searchByChannel = await chat.archive.search({ q: 'hello', scope: 'channel', channel: 'alice' });
-        assert.deepStrictEqual(searchByChannel, { ok: true, messages: [], nextCursor: null }, 'search GET for a Live channel succeeds against the actual route');
-        const serverChannel = await chat.archive.messages({ scope: 'room', serverSlug: 'open-lab', channelSlug: 'general' });
-        assert.equal(serverChannel.ok, true, 'server channel keeps serverSlug + channelSlug together');
-        const urls = route.requests.map((r) => r.url);
-        assert.ok(urls.includes('/api/v1/archive/messages?scope=channel&channel=alice'), 'Live channel is requested first without channelSlug');
-        assert.ok(urls.includes('/api/v1/archive/messages?scope=channel'), 'the legacy alias refusal repeats the empty channel scope');
-        assert.ok(urls.includes('/api/v1/archive/search?q=hello&scope=channel&channel=alice'));
-        assert.ok(urls.includes('/api/v1/archive/search?q=hello&scope=channel'));
-        assert.ok(urls.includes('/api/v1/archive/messages?scope=room&serverSlug=open-lab&channelSlug=general'));
-        assert.ok(!urls.some((u) => u.includes('channel=alice') && u.includes('serverSlug=')), 'a Live channel never invents serverSlug');
-        await route.close();
+    ['unsupported Live channel queries never drop the filter or contact discovery or Chat', async () => {
+        const requests = [];
+        const client = createClient({ fetch: async (url) => { requests.push(url); throw new Error('unexpected request'); }, retries: 0 });
+        const chat = createChatClient(client);
+        const live = { scope: 'channel', channel: 'alice' };
+        const unsupported = (err) => err.code === 'chat.archive_channel_unsupported';
+        const invalid = (err) => err.code === 'chat.archive_query_invalid';
+        for (const query of [live, { scope: 'channel' }]) {
+            await assert.rejects(() => chat.archive.messages(query), unsupported);
+            await assert.rejects(() => chat.archive.search({ ...query, q: 'hello' }), unsupported);
+            await assert.rejects(() => chat.mcpCall('chat_archive_search', { ...query, q: 'hello' }, { token: 'delegated-token' }), unsupported);
+        }
+        for (const query of [
+            { ...live, roomSlug: 'builders' }, { ...live, serverSlug: 'open-lab' },
+            { scope: 'channel', serverSlug: 'open-lab', channelSlug: 'general' },
+            { channel: 'alice' }, { scope: 'room', serverSlug: 'open-lab', channel: 'alice' },
+        ]) {
+            await assert.rejects(() => chat.archive.messages(query), invalid);
+            await assert.rejects(() => chat.archive.search({ ...query, q: 'hello' }), invalid);
+            await assert.rejects(() => chat.mcpCall('chat_archive_search', { ...query, q: 'hello' }), invalid);
+        }
+        assert.deepEqual(MCP_TOOLS[0].inputSchema.properties.scope.enum, ['global', 'room']);
+        assert.equal(Object.hasOwn(MCP_TOOLS[0].inputSchema.properties, 'channel'), false);
+        assert.deepEqual(requests, [], 'no discovery, unfiltered retry or fallback room reads');
     }],
     ['a failed send is not retried; a room you may not read is null', async () => {
         const srv = await chatStub();

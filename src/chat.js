@@ -19,7 +19,8 @@
  * `.person` read OpenVibe.Chat's public archive anonymously by default (the shared client's login is never
  * attached, so it never spends that account's quota); pass `{ token }` (or `{ chatToken }`) to delegate an
  * explicit Chat token for a higher rate tier. The `chat_archive_search` MCP tool exposes the same whole-word
- * search to agents; each result carries its permalink ref (`/logs/m/<ref>`).
+ * search to agents; each result carries its permalink ref (`/logs/m/<ref>`). Live channel archive
+ * reads are not available yet; global and public room reads are unchanged.
  *
  * The rest of Chat as a platform (Chat's docs/platform.md): `vibe` (a person's chats with Vibe, OpenVibe's
  * assistant), `inboxes` (support inboxes: the team's side) and `feeds` (live activity such as vibe coding: the
@@ -72,11 +73,10 @@ const MCP_TOOLS = [
             type: 'object',
             properties: {
                 q: { type: 'string', minLength: 1, description: 'Whole-word search words.' },
-                scope: { type: 'string', enum: ['global', 'room', 'channel'], description: 'Channel scope is empty until Live confirms which streams are public.' },
+                scope: { type: 'string', enum: ['global', 'room'], description: 'Global chat or public rooms. Live channel archives are not available yet.' },
                 roomSlug: { type: 'string', description: 'Standalone room slug (with scope=room or no scope).' },
                 serverSlug: { type: 'string', description: 'Public server slug; required with channelSlug.' },
                 channelSlug: { type: 'string', description: 'A public server channel slug (needs serverSlug; a server room, never a Live username).' },
-                channel: { type: 'string', description: 'Stream channel username for channel scope (distinct from channelSlug; stream channel scope is empty until Live confirms publicity).' },
                 person: { type: 'string' },
                 platform: { type: 'string' },
                 after: { type: 'string' },
@@ -109,44 +109,29 @@ function createChatClient(client, defaults = {}) {
             : null;
         return call({ ...opts, credentials: 'omit', stripHeaders: ['authorization', 'cookie'], ...(token ? { token } : { auth: false }) }, o);
     };
-    /**
-     * Read the archive, tolerating OpenVibe.Chat's first API build where `channel` was folded
-     * into `channelSlug` and refused without `serverSlug` (channel scope is empty until Live
-     * confirms public streams). The first request still keeps `channel` separate; only that
-     * exact legacy refusal repeats the scope without the folded alias.
-     */
-    const archiveRead = async (opts, o) => {
-        try {
-            return await archiveCall(opts, o);
-        } catch (err) {
-            const q = opts && opts.query;
-            if (isOpenVibeError(err) && err.status === 400 && q && q.scope === 'channel' && q.channel
-                && !q.channelSlug && !q.serverSlug && /channelSlug needs serverSlug/i.test(String(err.detail || ''))) {
-                const { channel: _channel, ...rest } = q;
-                return await archiveCall({ ...opts, query: rest }, o);
-            }
-            throw err;
-        }
-    };
     const archiveListQuery = (query, verb) => {
         const q = archiveQuery(query);
         if (q.scope !== undefined && !['global', 'room', 'channel'].includes(q.scope)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: scope must be global, room or channel` });
         if (q.order !== undefined && !['asc', 'desc'].includes(q.order)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: order must be asc or desc` });
         if (q.limit !== undefined && (!Number.isInteger(q.limit) || q.limit < 1)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: limit must be a positive integer` });
-        if (q.scope === 'global' && (q.roomSlug || q.serverSlug || q.channelSlug || q.channel)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: room or channel filters need scope=room or no scope, not scope=global` });
+        const roomFilter = q.roomSlug || q.serverSlug || q.channelSlug;
+        if (q.scope === 'channel' && roomFilter) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: Live channel scope cannot be combined with roomSlug, serverSlug or channelSlug` });
+        if (q.channel != null && q.scope !== 'channel') throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channel names a Live username and requires scope=channel` });
+        if (q.scope === 'channel') throw new OpenVibeError({ code: 'chat.archive_channel_unsupported', message: `${verb}: Live channel archives are not available yet` });
+        if (q.scope === 'global' && roomFilter) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: room or server-channel filters need scope=room or no scope, not scope=global` });
         if (q.roomSlug && q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: roomSlug names a standalone room; pair serverSlug with channelSlug instead` });
-        if (q.channelSlug && !q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channelSlug is a server room channel and needs serverSlug (use channel for a Live username)` });
+        if (q.channelSlug && !q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channelSlug is a server room channel and needs serverSlug` });
         return q;
     };
     const archive = {
-        /** Keyset-paged public archive messages; query: scope, roomSlug, serverSlug, channelSlug, channel, person, platform, after, before, cursor, order, limit. Anonymous unless opts.token/chatToken is given. */
-        messages: async (query = {}, o = {}) => archiveRead({ path: '/api/v1/archive/messages', query: archiveListQuery(query, 'archive.messages') }, o),
+        /** Keyset-paged Global or public room archive messages. Anonymous unless opts.token/chatToken is given. */
+        messages: async (query = {}, o = {}) => archiveCall({ path: '/api/v1/archive/messages', query: archiveListQuery(query, 'archive.messages') }, o),
         /** Whole-word search over the public archive; q is required (a string is accepted as q). Anonymous unless opts.token/chatToken is given. */
         search: async (query = {}, o = {}) => {
             if (typeof query === 'string') query = { q: query };
             const q = archiveListQuery(query, 'archive.search');
             if (typeof q.q !== 'string' || !q.q.trim()) throw new OpenVibeError({ code: 'chat.archive_query_required', message: 'archive.search: q is required' });
-            return archiveRead({ path: '/api/v1/archive/search', query: q }, o);
+            return archiveCall({ path: '/api/v1/archive/search', query: q }, o);
         },
         /** One public archived message with its neighbours ({ context }); null when it is not (or no longer) public. Anonymous by default. */
         message: async (id, query = {}, o = {}) => {
@@ -178,6 +163,7 @@ function createChatClient(client, defaults = {}) {
             if (name !== 'chat_archive_search') throw new OpenVibeError({ code: 'chat.tool_unknown', message: `unknown chat tool: ${name}` });
             const a = archiveQuery(args);
             const query = {};
+            // Forward the reserved Live field to validation too; omitting it would broaden a direct MCP call.
             for (const k of ['q', 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'person', 'platform', 'after', 'before', 'cursor', 'order', 'limit']) {
                 if (a[k] !== undefined) query[k] = a[k];
             }
