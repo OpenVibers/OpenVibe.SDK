@@ -119,6 +119,33 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['frames declarations compile: image accepts the documented jpg input and returns the canonical format', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'frames').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { FrameImage, FramesClient } from '${imp}';`,
+                `declare const c: FramesClient;`,
+                `const webp = c.image(0);`,
+                `const jpg = c.image(1000, { format: 'jpg' });`,
+                `const jpeg = c.image(1000, { format: 'jpeg' });`,
+                `const out: Promise<FrameImage> = jpg;`,
+                `const canonical: FrameImage['format'] = 'jpeg';`,
+                `// @ts-expect-error gif is not a frame image format`,
+                `c.image(0, { format: 'gif' });`,
+                `// @ts-expect-error jpg is normalized to jpeg in the result`,
+                `const bad: FrameImage['format'] = 'jpg';`,
+                `void [webp, jpg, jpeg, out, canonical, bad];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the frames declarations compile as the runtime behaves');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['copied contract types match openvibe-contracts', async () => {
         const candidates = [
             path.join(ROOT, 'node_modules/openvibe-contracts/generated/typescript/index.d.ts'),

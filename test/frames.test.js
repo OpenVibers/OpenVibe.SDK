@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('assert');
+const framesModule = require('../src/frames');
 let createClient;
 let OpenVibeError;
 let createFramesClient;
@@ -12,6 +13,7 @@ const frame = (at) => ({
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
     status, headers: { 'content-type': 'application/json; charset=utf-8' },
 });
+const binary = (bytes, type, status = 200) => new Response(bytes, { status, headers: { 'content-type': type } });
 
 function makeClient(reply) {
     const seen = [];
@@ -31,7 +33,7 @@ function makeClient(reply) {
 async function runSuite(mod, label) {
     createClient = mod.createClient;
     OpenVibeError = mod.OpenVibeError;
-    createFramesClient = mod.createFramesClient || (mod.frames && mod.frames.createFramesClient);
+    createFramesClient = mod.createFramesClient || (mod.frames && mod.frames.createFramesClient) || framesModule.createFramesClient;
     // at(): elapsed query only, bearer owner token, contract result validated.
     {
         const { client, seen } = makeClient(() => json({ object_id: OBJECT, at_ms: 1200, frame: frame(1200) }));
@@ -127,6 +129,49 @@ async function runSuite(mod, label) {
         await assert.rejects(c2.frames(OBJECT).at(10), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
     }
 
+    // image(): raw WebP/JPEG/AVIF bytes with format alias, MIME check and elapsed offset query.
+    {
+        const made = makeClient((req) => {
+            if (req.url.includes('format=jpeg')) return binary(new Uint8Array([0xff, 0xd8, 0xff]), 'image/jpeg');
+            if (req.url.includes('format=avif')) return binary(new Uint8Array([0, 0, 0, 28]), 'image/avif');
+            return binary(new Uint8Array([82, 73, 70, 70]), 'image/webp');
+        });
+        const imgClient = made.client, imgSeen = made.seen;
+        const webp = await imgClient.frames(OBJECT).image(1200);
+        assert.deepStrictEqual(new Uint8Array(webp.bytes), new Uint8Array([82, 73, 70, 70]));
+        assert.deepStrictEqual([webp.mime, webp.format], ['image/webp', 'webp']);
+        let url = new URL(imgSeen[0].url);
+        assert.strictEqual(url.origin + url.pathname, `https://media.example/v1/frames/${OBJECT}/image`);
+        assert.strictEqual(url.searchParams.get('at_ms'), '1200');
+        assert.strictEqual(url.searchParams.get('format'), 'webp');
+        assert.strictEqual(imgSeen[0].init.method, 'GET');
+        assert.strictEqual(imgSeen[0].init.headers.get('accept'), 'image/webp');
+        assert.strictEqual(imgSeen[0].init.headers.get('authorization'), 'Bearer owner-token');
+        assert.strictEqual(imgSeen[0].init.redirect, 'manual');
+        const jpeg = await imgClient.frames(OBJECT).image(1500, { format: 'jpg' });
+        assert.deepStrictEqual([jpeg.mime, jpeg.format], ['image/jpeg', 'jpeg']);
+        url = new URL(imgSeen[1].url);
+        assert.strictEqual(url.searchParams.get('at_ms'), '1500');
+        assert.strictEqual(url.searchParams.get('format'), 'jpeg', 'jpg is an alias for the canonical jpeg format');
+        assert.strictEqual(imgSeen[1].init.headers.get('accept'), 'image/jpeg');
+        const avif = await imgClient.frames(OBJECT).image(1800, { format: 'avif' });
+        assert.deepStrictEqual([avif.mime, avif.format], ['image/avif', 'avif']);
+        assert.strictEqual(new URL(imgSeen[2].url).searchParams.get('format'), 'avif');
+    }
+    {
+        const wrongType = makeClient(() => binary(new Uint8Array([1]), 'image/png')).client;
+        await assert.rejects(wrongType.frames(OBJECT).image(0), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+        const empty = makeClient(() => binary(new ArrayBuffer(0), 'image/webp')).client;
+        await assert.rejects(empty.frames(OBJECT).image(0), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+        const missing = makeClient(() => binary(new Uint8Array([1]), 'image/webp', 404)).client;
+        await assert.rejects(missing.frames(OBJECT).image(0), (err) => err instanceof OpenVibeError && err.status === 404);
+        const problem = makeClient(() => new Response(JSON.stringify({
+            type: 'about:blank', title: 'Frame unavailable', status: 503, code: 'frames.unavailable', detail: 'Frame is unavailable',
+        }), { status: 503, headers: { 'content-type': 'application/problem+json' } })).client;
+        await assert.rejects(problem.frames(OBJECT).image(0), (err) => err instanceof OpenVibeError
+            && err.status === 503 && err.code === 'frames.unavailable' && err.detail === 'Frame is unavailable');
+    }
+
     // Query length is Unicode code points, not UTF-16 units: 201 emoji pass, 401 are refused.
     {
         const emoji = '\u{1F916}';
@@ -148,6 +193,9 @@ async function runSuite(mod, label) {
         const bad = [
             () => api.at(-1),
             () => api.at(1.5),
+            () => api.image(-1),
+            () => api.image(1.5),
+            () => api.image(0, { format: 'gif' }),
             () => api.strip({ from_ms: 5, to_ms: 5 }),
             () => api.strip({ from_ms: 0, to_ms: 4 * 3_600_000 + 1 }),
             () => api.strip({ from_ms: 0, to_ms: 10, limit: 61 }),
@@ -173,7 +221,7 @@ async function runSuite(mod, label) {
         await assert.rejects(c2.frames(OBJECT).search({ query: 'x', from_ms: 0, to_ms: 10 }), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
     }
 
-    console.log(`frames sdk (${label}): at/strip/search requests, validation and argument checks pass`);
+    console.log(`frames sdk (${label}): at/image/strip/search requests, validation and argument checks pass`);
 }
 
 (async () => {
