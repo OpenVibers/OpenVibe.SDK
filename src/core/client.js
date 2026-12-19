@@ -18,6 +18,7 @@ const { newIdempotencyKey, randomHex } = require('./ids');
 const { satisfies } = require('./semver');
 const { createFramesClient } = require('../frames');
 const { createTranscriptClient } = require('../transcript');
+const { createTimelineClient } = require('../timeline');
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
 /** Contract releases this SDK version was built and tested against. */
@@ -316,6 +317,8 @@ function build(cfg, shared, ctx) {
         frames: (objectId) => createFramesClient(client, objectId),
         /** Bind the Media transcript, translated captions and audio events API to one canonical object. */
         transcript: (objectId) => createTranscriptClient(client, objectId),
+        /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
+        timeline: (objectId) => createTimelineClient(client, objectId),
         /** request() but resolves to the parsed body only. */
         async json(opts) { return (await request(opts)).data; },
         discover,

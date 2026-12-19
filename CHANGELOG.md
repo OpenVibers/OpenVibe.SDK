@@ -14,6 +14,7 @@
 
 ## Unreleased
 
+- `openvibe-sdk/timeline`: canonical Media timeline client (`createTimelineClient` / `client.timeline(objectId)`): `get()`/`snapshot()`, `hls()`, `storyboard()` and creator `markers.set/remove` for highlight, chapter and restart markers, with contract response and argument checks.
 - `openvibe-sdk/speech`: `transcribeObject(objectId, {lang, words, start_sec, seconds, low_power, timeoutMs, deadlineMs})` for OpenVibe.AI's `POST /v1/audio/transcribe` (Media object speech-to-text with words and run id), plus the `speech_transcribe_object` MCP tool. Validates the route/workflow contract (two-letter language or `auto`, finite `start_sec` 0–36000, whole `seconds` 1–36000, booleans) and uses the route's own 65 s attempt / 130 s total limits, extendable via `timeoutMs`/`deadlineMs`.
 
 ## 0.224.0 — 2026-12-18
@@ -39,6 +40,7 @@
 
 ## Unreleased
 
+- `openvibe-sdk/timeline`: canonical Media timeline client (`createTimelineClient` / `client.timeline(objectId)`): `get()`/`snapshot()`, `hls()`, `storyboard()` and creator `markers.set/remove` for highlight, chapter and restart markers, with contract response and argument checks.
 - `openvibe-sdk/speech`: `createSpeechClient` for OpenVibe.AI's speech routes — `transcribe` (the `ai.transcribe` run), `tts` (audio bytes, voice id in the header), `captions`, `describe` and `translate` (the consent-gated per-object routes from M26), plus the five MCP tool descriptors and `mcpCall` dispatch. Types in `types/speech.d.ts`; also on the root client as `speech`.
 ## 0.219.0 — 2026-12-18
 
