@@ -278,7 +278,10 @@ function pgAdapter({ url, max, service, queryTimeoutMs, log }) {
             return pg.types.getTypeParser(oid, format);
         },
     };
-    const pool = new pg.Pool({ connectionString: url, max, application_name: service, idleTimeoutMillis: 30000, connectionTimeoutMillis: 5000, query_timeout: queryTimeoutMs, types, keepAlive: true });
+    // allowExitOnIdle (12-18): idle pooled clients no longer keep the process alive. A server stays up on its listener;
+    // a script or a test file now exits when its work is done instead of 30 s later, when idleTimeoutMillis closes the
+    // last client (OpenVibe.Media's test:pg files sat at ~30.7 s where the same tests take ~1.5 s: 105 of 195 files).
+    const pool = new pg.Pool({ connectionString: url, max, application_name: service, idleTimeoutMillis: 30000, allowExitOnIdle: true, connectionTimeoutMillis: 5000, query_timeout: queryTimeoutMs, types, keepAlive: true });
     pool.on('error', (err) => log.error(`[db] idle client error: ${err.message}`));
     return {
         store: 'postgresql',
