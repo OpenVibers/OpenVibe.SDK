@@ -144,6 +144,7 @@ const ENTRIES = {
     'frame.mjs': '../src/frame.js',
     'frames.mjs': '../src/frames.js',
     'transcript.mjs': '../src/transcript.js',
+    'clip.mjs': '../src/clip.js',
     'menu.mjs': '../src/menu/index.js',
     'home-feed.mjs': '../src/home-feed.js',
     'feed.mjs': '../src/feed.js',
