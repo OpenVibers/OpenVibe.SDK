@@ -125,14 +125,14 @@ run([
             time: new Date(TIME).toISOString(), site: SITE, route: '/items/:slug', method: 'GET',
             status: 201, bytes: 18, kind: 'page', client_class: 'browser', device_class: 'desktop',
             referrer_host: 'news.example.test', utm: { source: 'launch', campaign: 'summer_2026' },
-            country: 'US', account: ACCOUNT,
+            country: 'US', account: ACCOUNT, anonymous: false,
         });
         for (const raw of ['private-', 'incoming-not', '198.51.100.1', '192.0.2.1', 'raw-ua-marker', 'verifiedPeer']) {
             assert.ok(!JSON.stringify(event).includes(raw), raw);
         }
         await m.stop();
     }],
-    ['trusts authenticated classification and configured edge only; respects DNT/GPC and own ingest', async () => {
+    ['trusts authenticated classification and configured edge only; does not count its own ingest', async () => {
         let identifications = 0;
         const { middleware: m, all } = setup({
             identify(req) {
@@ -156,10 +156,7 @@ run([
         } } });
         emit(m, { req: { authenticated: true } });
         emit(m, { req: { url: '/invalid-account', headers: { referer: 'https://user@example.test/private' } } });
-        emit(m, { req: { url: '/private', headers: { dnt: '1' } } });
-        emit(m, { req: { url: '/private', headers: { 'sec-gpc': '1' } } });
         emit(m, { req: { url: PATH + '/?diagnostic=fixture' } });
-        assert.equal(m.recordUpgrade({ method: 'GET', headers: { 'sec-gpc': '1' } }, { status: 101, durationMs: 1 }), false);
         await m.flush();
         const events = all();
         assert.equal(identifications, 10);
@@ -168,6 +165,62 @@ run([
         assert.deepEqual(events.slice(-2).map((e) => [e.client_class, e.account, e.referrer_host]), [
             ['api_key', ACCOUNT, null], ['unknown', null, null],
         ]);
+        await m.stop();
+    }],
+    ['DNT and GPC still count, but neither resolves nor updates any person or attribution state', async () => {
+        let now = TIME;
+        let accounts = 0;
+        let addresses = 0;
+        const { middleware: m, all } = setup({
+            now: () => now,
+            identify() { accounts++; return { account: ACCOUNT, clientClass: 'api_key' }; },
+            clientIp(req) { addresses++; return req.socket.remoteAddress; },
+            countryHeader: 'cf-ipcountry', isTrustedEdge: (req) => req.peerVerified === true,
+            utmAllowlist: { source: ['newsletter'] },
+        });
+        emit(m, { req: { url: '/items/id?utm_source=newsletter', headers: { dnt: '0', 'sec-gpc': '0' } } });
+        now += 29 * 60 * 1000;
+        for (const header of [{ dnt: '1' }, { 'sec-gpc': '1' }]) {
+            emit(m, { req: {
+                peerVerified: true, originalUrl: '/items/private-item?utm_source=newsletter',
+                headers: {
+                    ...header, referer: 'https://private-source.test/link', 'cf-ipcountry': 'GB',
+                    'user-agent': 'Mozilla/5.0 (Linux; Android 15) Chrome/126 Mobile',
+                    authorization: 'Bearer private-incoming',
+                },
+            }, dispatch: (req, res) => {
+                req.route = { path: '/items/:id' };
+                res.statusCode = 203;
+                res.end('ok');
+            } });
+        }
+        // The same rule applies to the separate, explicit WebSocket handshake hook.
+        assert.equal(m.recordUpgrade({ method: 'GET', headers: { 'sec-gpc': '1', 'user-agent': 'Googlebot/2.1' } }, {
+            route: '/socket/:room', status: 101, durationMs: 2,
+        }), true);
+        now += 60 * 1000;
+        emit(m);
+        await m.flush();
+        assert.deepEqual([accounts, addresses], [2, 2], 'neither identity nor the client address hook is used for anonymous requests');
+        assert.deepEqual(m.stats(), { captured: 5, delivered: 5, dropped: 0, failedBatches: 0, buffered: 0 });
+        const [first, dnt, gpc, socket, after] = all();
+        assert.deepEqual([first.anonymous, first.account, first.utm.source], [false, ACCOUNT, 'newsletter']);
+        assert.equal(first.visitor, after.visitor);
+        assert.notEqual(first.session, after.session, 'anonymous activity did not stretch the 30-minute session');
+        for (const anonymous of [dnt, gpc, socket]) {
+            assert.deepEqual([anonymous.anonymous, anonymous.visitor, anonymous.session,
+                anonymous.account, anonymous.referrer_host, anonymous.utm], [true, null, null, null, null, {}]);
+            assert.match(anonymous.id, UUID);
+            assert.doesNotMatch(JSON.stringify(anonymous), /private-|newsletter/);
+        }
+        for (const event of [dnt, gpc]) {
+            assert.deepEqual([event.site, event.route, event.method, event.status, event.bytes, event.kind,
+                event.client_class, event.device_class, event.country],
+            [SITE, '/items/:id', 'GET', 203, 2, 'page', 'browser', 'mobile', 'GB']);
+            assert.equal(event.time, new Date(TIME + (29 * 60 * 1000)).toISOString());
+            assert.ok(Number.isSafeInteger(event.duration_ms) && event.duration_ms >= 0);
+        }
+        assert.equal(socket.client_class, 'bot');
         await m.stop();
     }],
     ['classifies HTTP kinds and explicit WebSocket handshakes without saving concrete paths', async () => {

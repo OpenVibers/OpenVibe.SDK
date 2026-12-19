@@ -3,7 +3,7 @@ export type AnalyticsClientClass = 'browser' | 'link' | 'android' | 'cli' | 'api
 export type AnalyticsDeviceClass = 'desktop' | 'mobile' | 'tablet' | 'other' | 'unknown';
 export type AnalyticsUtmKey = 'source' | 'medium' | 'campaign' | 'term' | 'content';
 
-export interface AnalyticsEvent {
+interface AnalyticsEventBase {
     id: string;
     time: string;
     site: string;
@@ -15,13 +15,16 @@ export interface AnalyticsEvent {
     kind: AnalyticsKind;
     client_class: AnalyticsClientClass;
     device_class: AnalyticsDeviceClass;
-    referrer_host: string | null;
-    utm: Partial<Record<AnalyticsUtmKey, string>>;
     country: string | null;
-    visitor: string | null;
-    session: string | null;
-    account: string | null;
 }
+
+/** DNT/GPC events retain only coarse request metadata, never visit or attribution data. */
+export type AnalyticsEvent = AnalyticsEventBase & (
+    | { anonymous: true; referrer_host: null; utm: Partial<Record<AnalyticsUtmKey, never>>;
+        visitor: null; session: null; account: null }
+    | { anonymous: false; referrer_host: string | null; utm: Partial<Record<AnalyticsUtmKey, string>>;
+        visitor: string | null; session: string | null; account: string | null }
+);
 
 export interface AnalyticsRequest {
     method?: string;

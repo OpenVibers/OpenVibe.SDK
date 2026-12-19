@@ -545,7 +545,7 @@ The setup does not mount new endpoints or grant permissions.
 
 A POST is JSON `{ events: [...] }`. Each event contains `id`, `time` (UTC finish timestamp),
 `site`, `route`, `method`, `status`, `duration_ms`, `bytes`, `kind`, `client_class`,
-`device_class`, `referrer_host`, `utm`, `country`, `visitor`, `session` and `account`.
+`device_class`, `country`, `anonymous`, `referrer_host`, `utm`, `visitor`, `session` and `account`.
 
 - **Route and kind:** only a bounded Express `req.route.path` string is emitted. Unknown/static,
   RegExp and array routes use `null`. Mounted routers may need a synchronous
@@ -562,9 +562,12 @@ A POST is JSON `{ events: [...] }`. Each event contains `id`, `time` (UTC finish
   Node handles WebSocket upgrades outside Express: call `collectTraffic.recordUpgrade(req,
   {route: '/socket/:room', status: 101, durationMs})` once when the existing handshake completes.
   It does not attach an upgrade listener or count frames.
-- **Privacy:** `DNT: 1` or `Sec-GPC: 1` opts out. No request/response body, raw client address,
-  user agent, credentials, request or referrer URL, raw query string, or header map is retained.
-  Referrer attribution is only a hostname. UTM is empty by default; `utmAllowlist: {
+- **Privacy:** `DNT: 1` or `Sec-GPC: 1` still counts the request, with `anonymous: true`. The
+  collector skips visitor/IP and authenticated account resolution, never extends a session, and
+  omits attribution (`visitor`, `session`, `account` and `referrer_host` are null; `utm` is empty).
+  Only non-anonymous events can contribute visitors or sessions. No request/response body, raw client
+  address, user agent, credentials, request or referrer URL, raw query string, or header map is retained.
+  For non-anonymous requests referrer attribution is only a hostname. UTM is empty by default; `utmAllowlist: {
   source: ['newsletter'], campaign: ['launch'] }` permits only the exact, predefined campaign
   labels for source, medium, campaign, term, and content. Reject duplicate fields; never put
   emails, tokens or individual IDs in the configuration.

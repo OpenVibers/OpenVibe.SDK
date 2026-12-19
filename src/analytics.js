@@ -358,12 +358,12 @@ function collect(options = {}) {
         return id;
     }
 
-    function exempt(req) {
+    function wantsAnonymous(req) {
         return header(req, 'dnt', 8).trim() === '1' || header(req, 'sec-gpc', 8).trim() === '1';
     }
 
     function capture(req, res, status, duration, bytes, upgrade) {
-        if (stopped || status == null || duration == null || exempt(req)) return false;
+        if (stopped || status == null || duration == null) return false;
         const input = req.originalUrl ?? req.url;
         const raw = typeof input === 'string' && input.length <= MAX_URL ? input : '';
         // Otherwise mounting on Network also records the collector's own uploads in a loop.
@@ -376,19 +376,23 @@ function collect(options = {}) {
             const desc = readTrusted(describeRequest, req, res);
             const template = upgrade ? upgrade.route : desc && Object.hasOwn(desc, 'route') ? desc.route : req.route?.path;
             const route = routeTemplate(template);
-            const id = readTrusted(identify, req, res);
+            const anonymous = wantsAnonymous(req);
+            const id = anonymous ? null : readTrusted(identify, req, res);
             const ua = header(req, 'user-agent', 512);
             const hint = clientFrom(ua);
             const client_class = CLIENTS.has(id?.clientClass) ? id.clientClass : hint;
             const method = HTTP_METHODS.has(req.method) ? req.method : 'OTHER';
             const countryText = countryHeader && readTrusted(isTrustedEdge, req) === true ? header(req, countryHeader, 2).toUpperCase() : '';
-            const visitor = visitorAt(req, ua, time.slice(0, 10));
+            const visitor = anonymous ? null : visitorAt(req, ua, time.slice(0, 10));
             queue.push({
                 id: randomUUID(), time, site, route, method, status, duration_ms: duration, bytes,
                 kind: upgrade ? 'websocket' : KINDS.has(desc?.kind) ? desc.kind : kindFrom(res, route, raw, method),
-                client_class, device_class: deviceFrom(ua, client_class), referrer_host: refererHost(req),
-                utm: queryUtm(raw, utmAllowlist), country: /^[A-Z]{2}$/.test(countryText) && countryText !== 'XX' ? countryText : null,
-                visitor, session: sessionAt(visitor, at), account: typeof id?.account === 'string' && SUBJECT.test(id.account) ? id.account : null,
+                client_class, device_class: deviceFrom(ua, client_class), anonymous,
+                referrer_host: anonymous ? null : refererHost(req),
+                utm: anonymous ? {} : queryUtm(raw, utmAllowlist),
+                country: /^[A-Z]{2}$/.test(countryText) && countryText !== 'XX' ? countryText : null,
+                visitor, session: anonymous ? null : sessionAt(visitor, at),
+                account: typeof id?.account === 'string' && SUBJECT.test(id.account) ? id.account : null,
             });
             schedule();
             return true;
@@ -399,7 +403,7 @@ function collect(options = {}) {
     }
 
     const middleware = (req, res, next) => {
-        if (!stopped && !observed.has(req) && !exempt(req)) {
+        if (!stopped && !observed.has(req)) {
             observed.add(req);
             try {
                 const start = performance.now();
