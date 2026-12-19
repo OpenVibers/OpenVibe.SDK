@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.228.0 — 2026-12-19
+
+- Add chat archive SDK reads and the chat_archive_search MCP tool (#358)
+
 ## 0.227.0 — 2026-12-19
 
 - Add bounded server request analytics collector (#356)
