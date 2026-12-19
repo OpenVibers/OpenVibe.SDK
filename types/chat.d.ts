@@ -108,10 +108,88 @@ export interface PersonMemoryResult {
     }[];
 }
 
+export type ChatArchiveScope = 'global' | 'room' | 'channel';
+export interface ChatArchiveRequest {
+    /** Live channel scope is reserved: reports chat.archive_channel_unsupported until Live archives are available. */
+    scope?: ChatArchiveScope;
+    roomSlug?: string;
+    serverSlug?: string;
+    channelSlug?: string;
+    /** Reserved Live username for scope=channel, never a server channel slug. */
+    channel?: string;
+    person?: string;
+    platform?: string;
+    after?: string;
+    before?: string;
+    cursor?: string;
+    order?: 'asc' | 'desc';
+    limit?: number;
+}
+export interface ChatArchiveSearchRequest extends ChatArchiveRequest { q: string; }
+export interface ChatArchiveAuthor {
+    kind: 'account' | 'relay' | 'anon' | 'deleted';
+    name: string;
+    platform?: string;
+    subjectId?: string | null;
+}
+export interface ChatArchiveMessage {
+    ref: string;
+    source: 'chat' | 'room';
+    scope: ChatArchiveScope;
+    roomId?: number | null;
+    serverId?: number | null;
+    author: ChatArchiveAuthor;
+    text: string;
+    timestamp: string;
+    editedAt?: string | null;
+    replyToRef?: string | null;
+}
+export interface ChatArchiveMessagesResult {
+    ok: true;
+    messages: ChatArchiveMessage[];
+    nextCursor: string | null;
+}
+export interface ChatArchiveMessageResult {
+    ok: true;
+    message: ChatArchiveMessage;
+    before: ChatArchiveMessage[];
+    after: ChatArchiveMessage[];
+}
+export interface ChatArchivePerson {
+    ref: string;
+    kind: 'account' | 'relay' | 'deleted' | 'unknown';
+    displayName: string | null;
+    subjectId: string | null;
+    platform: string | null;
+    counts: { chat: number; rooms: number; total: number };
+}
+export interface ChatArchivePersonResult {
+    ok: true;
+    person: ChatArchivePerson;
+    messages: ChatArchiveMessage[];
+    nextCursor: string | null;
+}
+export interface ChatMcpTool {
+    name: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+}
+export type ChatArchiveOpts = Opts & { token?: string; chatToken?: string; userToken?: string };
+
 export interface ChatClient {
     /** The typed address previews a message carries (chat.embed@1): [] when it has none. */
     embeds(message?: { embeds?: unknown } | null): ChatEmbed[];
     history: ChatHistoryHelper;
+    /** Public OpenVibe.Chat archive (read-only; no token needed). */
+    archive: {
+        messages(query?: ChatArchiveRequest, opts?: ChatArchiveOpts): Promise<ChatArchiveMessagesResult>;
+        search(query: ChatArchiveSearchRequest | string, opts?: ChatArchiveOpts): Promise<ChatArchiveMessagesResult>;
+        message(ref: string, query?: { context?: number } | number, opts?: ChatArchiveOpts): Promise<ChatArchiveMessageResult | null>;
+        person(name: string, query?: { platform?: string; cursor?: string; limit?: number; order?: 'asc' | 'desc' }, opts?: ChatArchiveOpts): Promise<ChatArchivePersonResult>;
+    };
+    /** The MCP tool list fronting the public archive. */
+    mcpTools: ChatMcpTool[];
+    mcpCall(name: 'chat_archive_search', args: ChatArchiveSearchRequest, opts?: ChatArchiveOpts): Promise<ChatArchiveMessagesResult>;
     people: {
         memory(username: string, query?: { channel?: string; level?: 'day' | 'week' | 'month' }, opts?: Opts): Promise<PersonMemoryResult>;
         forget(username: string, opts?: Opts): Promise<{ deleted: boolean; opted_out: boolean }>;
@@ -264,6 +342,7 @@ export interface FeedPublisher {
     publish(events: FeedEvent | FeedEvent[], opts?: Opts): Promise<{ events: { eventId: string; delivered: boolean }[] }>;
     claudeCode(hook: Json, opts?: Opts): Promise<Json>;
 }
+export declare const MCP_TOOLS: ChatMcpTool[];
 export function createChatClient(client: OpenVibeClient, defaults?: { baseUrl?: string }): ChatClient;
 export function createInboxVisitor(client: OpenVibeClient, options: { inbox: string; token?: string | null; user?: { id: string; name?: string; email?: string; hash: string } | null; account?: string | null; baseUrl?: string }): InboxVisitor;
 export function createFeedPublisher(client: OpenVibeClient, options: { feed: string; key: string; baseUrl?: string }): FeedPublisher;

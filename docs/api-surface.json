@@ -122,6 +122,7 @@
     },
     "chat": {
       "object": [
+        "MCP_TOOLS",
         "createChatClient",
         "createFeedPublisher",
         "createInboxVisitor",
@@ -974,6 +975,7 @@
     }
   },
   "openvibe-sdk/chat": {
+    "MCP_TOOLS": "array",
     "createChatClient": "function",
     "createFeedPublisher": "function",
     "createInboxVisitor": "function",
