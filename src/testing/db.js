@@ -73,6 +73,15 @@ const SNAPSHOT_KEEP_MS = 7 * 86400e3;     // snapshots unused this long are remo
 const snapshotsOn = () => !/^(0|false|off|no)$/i.test(String(process.env.OV_TEST_SNAPSHOT || '').trim());
 const snapshotDir = () => process.env.OV_TEST_SNAPSHOT_DIR || path.join(os.tmpdir(), 'openvibe-test-snapshots');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CLEANUP_KEEP_ALIVE_MS = 30_000;     // cleanup is bounded; a stuck close lets the process exit after this
+
+/** allowExitOnIdle unrefs idle pool clients, and the test lease socket is unref'd too: while close()/drop()
+ *  awaits a socket 'end' event, nothing would keep Node alive and the process could exit mid-cleanup, leaving
+ *  the close promise unresolved. Hold one ref'd timer for the duration of cleanup, cleared as soon as it returns. */
+async function keepAliveWhile(fn) {
+    const timer = setTimeout(() => {}, CLEANUP_KEEP_ALIVE_MS);
+    try { return await fn(); } finally { clearTimeout(timer); }
+}
 
 function pgliteVersion() {
     try {
@@ -153,7 +162,8 @@ async function pgliteTestDb({ migrations, seed, seedKey, service, log }) {
     unrefPgliteAlarms();
     const t0 = Date.now();
     const handle = (db, snapshot) => ({
-        db, store: 'pglite', snapshot, setupMs: Date.now() - t0, url: null, directUrl: null, open: null, close: () => db.close().catch(() => {}),
+        db, store: 'pglite', snapshot, setupMs: Date.now() - t0, url: null, directUrl: null, open: null,
+        close: () => keepAliveWhile(() => db.close()).catch(() => {}),
     });
     const build = async () => {
         const db = createDb({ pglite: true, service: `${service}-test`, log });
@@ -261,9 +271,13 @@ async function createTestDb({ migrations, seed, seedKey, store = process.env.OV_
                 `ALTER DEFAULT PRIVILEGES FOR ROLE ${owner} IN SCHEMA ${name} GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO ${name}`,
             ]) await t.query(stmt);
         });
-    } catch (e) { releasingLease = true; await lease.end().catch(() => {}); await su.close().catch(() => {}); throw e; }
+    } catch (e) {
+        await keepAliveWhile(async () => { releasingLease = true; await lease.end().catch(() => {}); await su.close().catch(() => {}); });
+        throw e;
+    }
     const as = (url, user) => { const u = new URL(url); u.username = user; u.password = pw; return u.toString(); };
     let db;
+    // Callers close() and the failed-setup catch hold the cleanup keep-alive timer around drop(); keep one timer per cleanup.
     async function drop() {
         try {
             await su.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ANY($1)', [[name, owner]]);
@@ -286,14 +300,17 @@ async function createTestDb({ migrations, seed, seedKey, store = process.env.OV_
             const seedDb = createDb({ url: as(process.env.OV_TEST_PG_DIRECT_URL, owner), service: `${service}-test-seed`, max: 1, log });
             try { await seed(seedDb); } finally { await seedDb.close(); }
         }
-    } catch (e) { if (db) await db.close().catch(() => {}); await drop().catch(() => {}); throw e; }   // a failed setup leaves nothing behind
+    } catch (e) {   // a failed setup leaves nothing behind (held alive while closing idle clients too)
+        await keepAliveWhile(async () => { if (db) await db.close().catch(() => {}); await drop().catch(() => {}); });
+        throw e;
+    }
     return {
         db, store: 'postgresql', schema: name, snapshot: 'off', setupMs: Date.now() - t0,
         // For a process of its own (a worker the test spawns): DATABASE_URL (through PgBouncer, the service role) and
         // DATABASE_DIRECT_URL (the owner, for its boot's migrate, which finds everything applied).
         url: as(process.env.OV_TEST_PG_URL, name), directUrl: as(process.env.OV_TEST_PG_DIRECT_URL, owner),
         open: (o = {}) => createDb({ url: as(process.env.OV_TEST_PG_URL, name), service: `${service}-test`, max, log, ...o }),
-        async close() { await db.close().catch(() => {}); await drop(); },
+        async close() { await keepAliveWhile(async () => { await db.close().catch(() => {}); await drop(); }); },
     };
 }
 
