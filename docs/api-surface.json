@@ -563,6 +563,11 @@
         "seasonOn"
       ]
     },
+    "timeline": {
+      "object": [
+        "createTimelineClient"
+      ]
+    },
     "tips": {
       "object": [
         "createTipsClient"
@@ -1976,6 +1981,9 @@
     "onColor": "function",
     "readTheme": "function",
     "seasonOn": "function"
+  },
+  "openvibe-sdk/timeline": {
+    "createTimelineClient": "function"
   },
   "openvibe-sdk/tips": {
     "createTipsClient": "function"

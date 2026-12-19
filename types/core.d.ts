@@ -1,6 +1,7 @@
 import type { Problem } from './contracts';
 import type { FramesClient } from './frames';
 import type { TranscriptClient } from './transcript';
+import type { TimelineClient, MediaObjectClient } from './timeline';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -114,6 +115,8 @@ export interface OpenVibeClient {
     frames(objectId: string): FramesClient;
     /** Bind the Media transcript, translation and sound-events API to one canonical object. */
     transcript(objectId: string): TranscriptClient;
+    /** One canonical Media object: timeline(), frames and transcript bound together. */
+    media(objectId: string): MediaObjectClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
     discover(opts?: { force?: boolean }): Promise<Discovery>;
     discovery(): Discovery | null;
