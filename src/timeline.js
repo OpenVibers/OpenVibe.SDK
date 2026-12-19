@@ -3,6 +3,7 @@
 const { OpenVibeError } = require('./core/errors');
 
 const READ = 'media.timeline.read';
+const WRITE = 'media.timeline.clip.create';
 const MEDIA_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MARKER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -74,15 +75,49 @@ function validMarker(m) {
         && MARKER_KINDS.has(m.kind)
         && (!Object.hasOwn(m, 'at') || isIso(m.at));
 }
+function validFrameAssetUrl(value, object) {
+    return typeof value === 'string'
+        && value.startsWith(`/v1/frames/${object}/assets/`)
+        && /^\/v1\/frames\/med_[0-9A-HJKMNP-TV-Z]{26}\/assets\/[A-Za-z0-9_-]{1,128}\.(?:jpg|jpeg|webp|avif)$/.test(value);
+}
 function validFramesPreview(frames, object) {
     if (!record(frames) || !['ready', 'pending', 'unavailable'].includes(frames.status)) return false;
     if (frames.status !== 'ready') return exact(frames, ['status']);
-    return exact(frames, ['status', 'max_distance_ms', 'sheets', 'recent', 'frame_url_template'])
-        && Number.isSafeInteger(frames.max_distance_ms) && frames.max_distance_ms >= 1 && frames.max_distance_ms <= 30_000
-        && Array.isArray(frames.sheets) && Array.isArray(frames.recent)
-        && frames.sheets.length <= 64 && frames.recent.length <= 64
-        && frames.sheets.length + frames.recent.length >= 1
-        && frames.frame_url_template === `/v1/frames/${object}/image?at_ms={at_ms}`;
+    if (!exact(frames, ['status', 'max_distance_ms', 'sheets', 'recent', 'frame_url_template'])
+        || !Number.isSafeInteger(frames.max_distance_ms) || frames.max_distance_ms < 1 || frames.max_distance_ms > 30_000
+        || !Array.isArray(frames.sheets) || frames.sheets.length > 64
+        || !Array.isArray(frames.recent) || frames.recent.length > 64
+        || frames.sheets.length + frames.recent.length < 1
+        || frames.frame_url_template !== `/v1/frames/${object}/image?at_ms={at_ms}`) return false;
+    for (const sheet of frames.sheets) {
+        if (!exact(sheet, ['url', 'from_ms', 'to_ms', 'cols', 'rows', 'tile_w', 'tile_h', 'tiles'])
+            || !validFrameAssetUrl(sheet.url, object)
+            || !isOffset(sheet.from_ms) || !isOffset(sheet.to_ms) || sheet.from_ms >= sheet.to_ms
+            || !Number.isSafeInteger(sheet.cols) || sheet.cols < 1 || sheet.cols > 16
+            || !Number.isSafeInteger(sheet.rows) || sheet.rows < 1 || sheet.rows > 16
+            || !Number.isSafeInteger(sheet.tile_w) || sheet.tile_w < 1 || sheet.tile_w > 160
+            || !Number.isSafeInteger(sheet.tile_h) || sheet.tile_h < 1 || sheet.tile_h > 160
+            || !Array.isArray(sheet.tiles) || sheet.tiles.length < 1 || sheet.tiles.length > 256) return false;
+        const seenTiles = new Set();
+        let previousAt = -1;
+        for (const tile of sheet.tiles) {
+            if (!exact(tile, ['index', 'at_ms'])
+                || !Number.isSafeInteger(tile.index) || tile.index < 0 || tile.index >= sheet.cols * sheet.rows
+                || seenTiles.has(tile.index)
+                || !isOffset(tile.at_ms) || tile.at_ms < sheet.from_ms || tile.at_ms >= sheet.to_ms
+                || tile.at_ms < previousAt) return false;
+            seenTiles.add(tile.index);
+            previousAt = tile.at_ms;
+        }
+    }
+    let previousRecent = -1;
+    for (const recent of frames.recent) {
+        if (!exact(recent, ['at_ms', 'url'])
+            || !isOffset(recent.at_ms) || recent.at_ms <= previousRecent
+            || !validFrameAssetUrl(recent.url, object)) return false;
+        previousRecent = recent.at_ms;
+    }
+    return true;
 }
 function validChapterItem(it) {
     return exact(it, ['id', 'from_ms', 'to_ms', 'title', 'badges', 'event_ids', 'playback'])
@@ -153,7 +188,7 @@ function createTimelineClient(client, sourceId) {
     const source = objectId(sourceId);
     const base = `/v1/timelines/${source}`;
     const call = (opts) => client.request({
-        service: 'media', audience: 'openvibe.media', scope: READ, redirect: 'manual', ...opts,
+        service: 'media', audience: 'openvibe.media', scope: READ, credentials: 'omit', redirect: 'manual', ...opts,
     });
     const get = async ({ signal } = {}) => {
         const response = await call({ path: base, signal });
@@ -166,13 +201,16 @@ function createTimelineClient(client, sourceId) {
         async set(id, marker, { signal } = {}) {
             const key = markerId(id);
             const body = markerInput(marker);
-            const response = await call({ method: 'PUT', path: `${base}/markers/${encodeURIComponent(key)}`, json: body, signal });
+            // Marker writes emit timeline events, so never retry them; Media's marker authority needs the write scope.
+            const response = await call({ method: 'PUT', path: `${base}/markers/${encodeURIComponent(key)}`, json: body,
+                scope: WRITE, retries: 0, idempotencyKey: false, signal });
             return readSetMarker(response, key, body);
         },
         /** Remove one creator marker; removing a missing marker is idempotent. */
         async remove(id, { signal } = {}) {
             const key = markerId(id);
-            const response = await call({ method: 'DELETE', path: `${base}/markers/${encodeURIComponent(key)}`, signal });
+            const response = await call({ method: 'DELETE', path: `${base}/markers/${encodeURIComponent(key)}`,
+                scope: WRITE, retries: 0, idempotencyKey: false, signal });
             return readRemoveMarker(response, key);
         },
     });
@@ -187,9 +225,10 @@ function createTimelineClient(client, sourceId) {
             const response = await call({ path: `${base}/hls.m3u8`, responseType: 'text', signal, headers: { Accept: 'application/vnd.apple.mpegurl' } });
             return readText(response, 'timeline playlist', 'application/vnd.apple.mpegurl', '#EXTM3U');
         },
-        /** The storyboard WebVTT for this object's seek previews. */
+        /** The public storyboard WebVTT for this object's seek previews (anonymous, no inherited credentials). */
         async storyboard({ signal } = {}) {
-            const response = await call({ path: `${base}/storyboard.vtt`, responseType: 'text', signal, headers: { Accept: 'text/vtt' } });
+            const response = await call({ path: `${base}/storyboard.vtt`, responseType: 'text', signal,
+                auth: false, credentials: 'omit', stripHeaders: ['authorization', 'cookie'], headers: { Accept: 'text/vtt' } });
             return readText(response, 'timeline storyboard', 'text/vtt', 'WEBVTT');
         },
         /** Creator marker writes (PUT/DELETE /v1/timelines/:objectId/markers/:markerId). */

@@ -66,6 +66,8 @@ export interface RequestOptions {
     /** false: never send Authorization. */
     auth?: boolean;
     audience?: string;
+    /** Capability scope passed to the token provider for this call. */
+    scope?: string | string[];
     /** A key makes a mutation retryable; false = never generate one (and never retry the mutation). */
     idempotencyKey?: string | false;
     /** The server dedupes this mutation by itself: retry without a key. */

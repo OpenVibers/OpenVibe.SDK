@@ -88,6 +88,83 @@ async function runSuite(mod, label) {
         assert.strictEqual(seen[1].init.method, 'DELETE');
     }
 
+    // Marker writes never retry (they emit timeline events) and select the clip write capability scope.
+    {
+        const writeSeen = [];
+        const writer = createClient({
+            baseUrls: { media: 'https://media.example' }, audiences: { media: 'openvibe.media' },
+            token: 'owner-token', retries: 2, retryDelayMs: 1,
+            fetch: async (url, init) => {
+                writeSeen.push({ url: String(url), init });
+                return json({ ok: false, error: 'busy' }, 503);
+            },
+        });
+        await assert.rejects(writer.timeline(OBJECT).markers.set('best_bit', { at_ms: 1, kind: 'highlight' }),
+            (err) => err instanceof OpenVibeError && err.status === 503);
+        assert.strictEqual(writeSeen.length, 1, 'a marker PUT is never retried');
+        await assert.rejects(writer.timeline(OBJECT).markers.remove('best_bit'),
+            (err) => err instanceof OpenVibeError && err.status === 503);
+        assert.strictEqual(writeSeen.length, 2, 'a marker DELETE is never retried');
+        assert.strictEqual(writeSeen[0].init.method, 'PUT');
+        assert.strictEqual(writeSeen[1].init.method, 'DELETE');
+    }
+    {
+        const tokenCtx = [];
+        const scoped = createClient({
+            baseUrls: { media: 'https://media.example' }, audiences: { media: 'openvibe.media' },
+            retries: 0, getToken: async (ctx) => { tokenCtx.push(ctx); return 'scoped-token'; },
+            fetch: async (url) => url.endsWith('/markers/best_bit')
+                ? json({ marker: { id: 'best_bit', at_ms: 1, kind: 'highlight' }, created: true, revision: 2 }, 201)
+                : json({ ...snapshot, markers: [] }),
+        });
+        await scoped.timeline(OBJECT).get();
+        assert.strictEqual(tokenCtx[0].scope, 'media.timeline.read');
+        await scoped.timeline(OBJECT).markers.set('best_bit', { at_ms: 1, kind: 'highlight' });
+        assert.strictEqual(tokenCtx[1].scope, 'media.timeline.clip.create', 'marker writes request the clip create scope');
+        assert.strictEqual(tokenCtx[1].audience, 'openvibe.media');
+    }
+
+    // Public storyboards are anonymous and omit inherited credentials/cookies.
+    {
+        const authSeen = [];
+        const anon = createClient({
+            baseUrls: { media: 'https://media.example' }, audiences: { media: 'openvibe.media' },
+            token: 'owner-token', retries: 0, headers: { Authorization: 'Bearer inherited', Cookie: 'sid=inherited' }, credentials: 'include',
+            fetch: async (url, init) => { authSeen.push({ url: String(url), init }); return text('WEBVTT\n', 'text/vtt'); },
+        });
+        const vtt = await anon.timeline(OBJECT).storyboard();
+        assert.match(vtt, /^WEBVTT/);
+        assert.strictEqual(authSeen[0].init.headers.get('authorization'), null, 'storyboards do not send a bearer');
+        assert.strictEqual(authSeen[0].init.headers.get('cookie'), null, 'storyboards do not inherit cookies');
+        assert.strictEqual(authSeen[0].init.credentials, 'omit');
+    }
+
+    // A ready frames preview is validated strictly (sheets/tiles/recent URLs and timing), not by shallow status.
+    {
+        const preview = {
+            status: 'ready', max_distance_ms: 10000,
+            sheets: [{ url: `/v1/frames/${OBJECT}/assets/s000.webp`, from_ms: 0, to_ms: 12000, cols: 10, rows: 1, tile_w: 160, tile_h: 90,
+                tiles: [{ index: 0, at_ms: 0 }, { index: 1, at_ms: 4800 }] }],
+            recent: [{ at_ms: 11900, url: `/v1/frames/${OBJECT}/assets/f27.webp` }],
+            frame_url_template: `/v1/frames/${OBJECT}/image?at_ms={at_ms}`,
+        };
+        const ok = make(() => json({ ...snapshot, frames: preview }));
+        assert.deepStrictEqual((await ok.timeline(OBJECT).get()).frames, preview);
+        const reject = async (frames) => {
+            const c = make(() => json({ ...snapshot, frames }));
+            await assert.rejects(c.timeline(OBJECT).get(), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+        };
+        await reject({ ...preview, sheets: [], recent: [] });
+        await reject({ ...preview, sheets: [{ ...preview.sheets[0], url: `/v1/frames/${OTHER}/assets/s000.webp` }] });
+        await reject({ ...preview, sheets: [{ ...preview.sheets[0], tiles: [{ index: 0, at_ms: 0 }, { index: 0, at_ms: 4800 }] }] });
+        await reject({ ...preview, sheets: [{ ...preview.sheets[0], tiles: [{ index: 10, at_ms: 0 }] }] });
+        await reject({ ...preview, sheets: [{ ...preview.sheets[0], tiles: [{ index: 0, at_ms: 12000 }] }] });
+        await reject({ ...preview, sheets: [{ ...preview.sheets[0], tiles: [{ index: 0, at_ms: 4800 }, { index: 1, at_ms: 0 }] }] });
+        await reject({ ...preview, sheets: [{ ...preview.sheets[0], extra: true }] });
+        await reject({ ...preview, recent: [{ at_ms: 11900, url: `/v1/frames/${OTHER}/assets/f27.webp` }] });
+        await reject({ ...preview, recent: [{ at_ms: 11900, url: preview.recent[0].url }, { at_ms: 11900, url: preview.recent[0].url }] });
+    }
+
     // Invalid arguments never reach the network.
     {
         seen.length = 0;

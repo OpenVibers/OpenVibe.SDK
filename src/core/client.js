@@ -165,9 +165,9 @@ function build(cfg, shared, ctx) {
         return u;
     }
 
-    async function tokenFor(service, audience) {
+    async function tokenFor(service, audience, scope) {
         if (cfg.token != null) return cfg.token;
-        if (cfg.getToken) return (await cfg.getToken({ service, audience })) || null;
+        if (cfg.getToken) return (await cfg.getToken({ service, audience, ...(scope !== undefined ? { scope } : {}) })) || null;
         return null;
     }
 
@@ -229,7 +229,7 @@ function build(cfg, shared, ctx) {
     /**
      * request({ service | baseUrl | url, path, method, query, json | form | urlencoded | body,
      *           headers, token, auth, audience, idempotencyKey, idempotent, retries, timeoutMs,
-     *           deadlineMs, signal, traceparent, requestId, responseType, stripHeaders })
+     *           deadlineMs, signal, traceparent, requestId, responseType, stripHeaders, scope })
      *   -> { status, headers, data, requestId, traceId, traceparent, attempts }
      *
      * responseType 'response' (streams, downloads): a 2xx resolves with `data` and `response` set
@@ -250,6 +250,7 @@ function build(cfg, shared, ctx) {
         const deadline = Date.now() + (opts.deadlineMs ?? cfg.deadlineMs);
         const service = opts.service;
         const audience = opts.audience || (service ? audienceOf(service) : undefined);
+        const scope = opts.scope;
         const meta0 = { method, requestId, traceId: span.traceId };
         // Preparation (discovery via buildUrl, then auth per attempt) runs inside the same
         // deadline and caller cancellation as the request proper (10:29).
@@ -273,7 +274,7 @@ function build(cfg, shared, ctx) {
             if (idem) headers.set('Idempotency-Key', idem);
             if (opts.auth !== false && !headers.has('authorization')) {
                 if (opts.token === undefined) throwIfAborted(opts.signal, meta, 'authentication');
-                const t = opts.token !== undefined ? opts.token : await boundedPrep(tokenFor(service, audience), deadline, opts.signal, meta, 'authentication');
+                const t = opts.token !== undefined ? opts.token : await boundedPrep(tokenFor(service, audience, scope), deadline, opts.signal, meta, 'authentication');
                 if (t) headers.set('Authorization', `Bearer ${t}`);
             }
             const body = encodeBody(opts, headers);
@@ -295,7 +296,7 @@ function build(cfg, shared, ctx) {
             if (res.status === 401 && !reauthed && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
                 reauthed = true;     // a rejected token was never acted on: refresh it and try once more
                 throwIfAborted(opts.signal, meta, 'token refresh');
-                await boundedPrep(cfg.invalidateToken({ service, audience }), deadline, opts.signal, meta, 'token refresh');
+                await boundedPrep(cfg.invalidateToken({ service, audience, ...(scope !== undefined ? { scope } : {}) }), deadline, opts.signal, meta, 'token refresh');
                 continue;
             }
             const retryable = RETRY_STATUS.has(res.status);
