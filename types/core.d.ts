@@ -1,5 +1,6 @@
 import type { Problem } from './contracts';
 import type { FramesClient } from './frames';
+import type { TranscriptClient } from './transcript';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -75,6 +76,8 @@ export interface RequestOptions {
     traceparent?: string;
     requestId?: string;
     credentials?: RequestCredentials;
+    /** Passed to fetch (e.g. 'manual' to refuse following a redirect). */
+    redirect?: RequestRedirect;
     /** 'response': a 2xx resolves with the raw fetch Response (body unread) as `data` and `response`. */
     responseType?: 'json' | 'text' | 'arrayBuffer' | 'response';
 }
@@ -109,6 +112,8 @@ export interface OpenVibeClient {
     request<T = any>(opts: RequestOptions): Promise<ClientResponse<T>>;
     /** Bind the Media on-demand frames API to one canonical object. */
     frames(objectId: string): FramesClient;
+    /** Bind the Media transcript, translation and sound-events API to one canonical object. */
+    transcript(objectId: string): TranscriptClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
     discover(opts?: { force?: boolean }): Promise<Discovery>;
     discovery(): Discovery | null;

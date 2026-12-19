@@ -574,6 +574,11 @@
         "createTradeClient"
       ]
     },
+    "transcript": {
+      "object": [
+        "createTranscriptClient"
+      ]
+    },
     "trust": {
       "object": [
         "AGE_BANDS",
@@ -1972,6 +1977,9 @@
   },
   "openvibe-sdk/trade": {
     "createTradeClient": "function"
+  },
+  "openvibe-sdk/transcript": {
+    "createTranscriptClient": "function"
   },
   "openvibe-sdk/trust": {
     "AGE_BANDS": "array",

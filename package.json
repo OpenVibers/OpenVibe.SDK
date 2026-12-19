@@ -434,6 +434,12 @@
       "import": "./esm/frames.mjs",
       "default": "./src/frames.js"
     },
+    "./transcript": {
+      "types": "./types/transcript.d.ts",
+      "browser": "./src/transcript.js",
+      "import": "./esm/transcript.mjs",
+      "default": "./src/transcript.js"
+    },
     "./menu": {
       "types": "./types/menu.d.ts",
       "browser": null,
