@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.222.0 — 2026-12-18
+
+- live.broadcasts.health(): read a broadcast's interruption health (#344)
+
 ## 0.221.0 — 2026-12-18
 
 - SDK: frames client (at, strip, search) (#341)
