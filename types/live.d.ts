@@ -56,6 +56,7 @@ export interface LiveClient {
         get(objectId: string, opts?: Opts): Promise<LiveJson>;
         parts(objectId: string, opts?: Opts): Promise<LiveJson>;
         events(objectId: string, opts?: Opts & { limit?: number; cursor?: string }): Promise<LiveJson>;
+        health(objectId: string, opts?: Opts): Promise<LiveJson>;
     };
     whip: {
         /** Where a slot publishes: Live's WHIP origin with the slot's key, or OpenRestream's WHIP URL (key null). */
