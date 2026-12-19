@@ -1,7 +1,7 @@
 'use strict';
 /** openvibe-sdk/testing createTestDb: a migrated PGlite database; on the containers, parallel setups do not race. */
 const assert = require('node:assert/strict');
-const { fork } = require('node:child_process');
+const { fork, spawn } = require('node:child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -214,6 +214,31 @@ const { createTestDb } = require(${JSON.stringify(path.join(__dirname, '..', 'sr
     }],
 ];
 if (pgAvailable()) {
+    tests.push(['postgresql: createTestDb cleanup outlives every idle client and keeps the process alive until close resolves', async () => {
+        const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-testdb-close-')), 'close.js');
+        fs.writeFileSync(script, `'use strict';
+const { createTestDb } = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'testing', 'db'))});
+(async () => {
+    const t = await createTestDb({ migrations: process.argv[2], store: 'pg', service: 'sdk', max: 4 });
+    await t.db.query('SELECT 1');   // leaves an idle, unref'd pooled client and the unref'd lease socket
+    await t.close();                // cleanup awaits their socket 'end' events
+    process.stdout.write('cleanup-complete\\n');
+})().catch((e) => { process.stderr.write(String(e && e.stack || e) + '\\n'); process.exit(1); });
+`);
+        const t0 = Date.now();
+        const child = spawn(process.execPath, [script, dir], { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (c) => { out += c; });
+        child.stderr.on('data', (c) => { err += c; });
+        const result = await new Promise((resolve) => {
+            const kill = setTimeout(() => { child.kill('SIGKILL'); resolve({ code: 'timeout' }); }, 30000);
+            child.on('exit', (code, signal) => { clearTimeout(kill); resolve({ code: code == null ? signal : code }); });
+        });
+        assert.equal(result.code, 0, `close/cleanup child failed: ${err}`);
+        assert.match(out, /cleanup-complete/, 'close() resolved before the process could exit');
+        assert.ok(Date.now() - t0 < 10000, `the keep-alive timer was cleared once cleanup finished (${Date.now() - t0} ms)`);
+    }]);
     tests.push(['postgresql+pgbouncer: four setups at once each get their own schema, and close() drops them', async () => {
         const all = await Promise.all([1, 2, 3, 4].map(() => createTestDb({ migrations: dir, store: 'pg', service: 'sdk' })));
         try {
