@@ -23,6 +23,7 @@ const { createLiveClient } = require('../src/live');
                 return res.end('v=0\r\no=answer\r\n');
             }
             if (req.method === 'POST' && req.url === '/api/streams') return json(201, { stream: { id: 77 }, endpoint: { whipUrlBase: 'x' } });
+            if (req.url === `/api/v1/broadcasts/${BROADCAST_ID}/health`) return json(200, { object_id: BROADCAST_ID, revision: 7, lifecycle: { state: 'ended' }, interruptions: { count: 1, total_ms: 25000, longest_ms: 25000, causes: { restart: { count: 1, total_ms: 25000 } } } });
             if (req.url === '/api/v1/broadcasts' || req.url.startsWith('/api/v1/broadcasts/')) return json(200, { object_id: BROADCAST_ID, revision: 7, state: 'ended' });
             // A slot's profile: Live's own ingest (5), OpenRestream's (6), and one with no WHIP address (7).
             if (req.url === '/api/streams/managed/5/profile') return json(200, { managed_stream: { id: 5 }, stream_key: 'sk_live_5', whip_url_base: 'https://whip.example.test/', rtmp_url: 'rtmp://x/live' });
@@ -57,16 +58,21 @@ const { createLiveClient } = require('../src/live');
         await live.broadcasts.get(BROADCAST_ID);
         await live.broadcasts.parts(BROADCAST_ID);
         await live.broadcasts.events(BROADCAST_ID, { limit: 3, cursor: 'next@abc' });
+        const health = await live.broadcasts.health(BROADCAST_ID);
+        assert.strictEqual(health.interruptions.count, 1);
+        assert.strictEqual(health.interruptions.causes.restart.total_ms, 25000);
         assert.deepStrictEqual(seen.map((s) => `${s.method} ${s.url}`), [
             'GET /api/v1/broadcasts/' + BROADCAST_ID,
             'GET /api/v1/broadcasts?limit=2&before=' + BROADCAST_ID,
             'GET /api/v1/broadcasts/' + BROADCAST_ID,
             'GET /api/v1/broadcasts/' + BROADCAST_ID + '/parts',
             'GET /api/v1/broadcasts/' + BROADCAST_ID + '/events?limit=3&cursor=next%40abc',
+            'GET /api/v1/broadcasts/' + BROADCAST_ID + '/health',
         ]);
         assert.ok(seen.every((s) => s.auth === 'Bearer person-token' && s.method === 'GET'));
         assert.throws(() => live.broadcast('med_short'), /broadcast id/);
         assert.throws(() => live.broadcasts.parts('12; DROP'), /broadcast id/);
+        assert.throws(() => live.broadcasts.health('med_short'), /broadcast id/);
         const askedAudiences = [];
         const mediaClient = createClient({ baseUrls: { live: base, media: base }, tokenProvider: { getToken: async (ctx) => { askedAudiences.push(ctx); return 'owner-token'; } } });
         await createLiveClient(mediaClient).broadcast(BROADCAST_ID);
