@@ -277,17 +277,16 @@ async function createTestDb({ migrations, seed, seedKey, store = process.env.OV_
     }
     const as = (url, user) => { const u = new URL(url); u.username = user; u.password = pw; return u.toString(); };
     let db;
+    // Callers close() and the failed-setup catch hold the cleanup keep-alive timer around drop(); keep one timer per cleanup.
     async function drop() {
-        await keepAliveWhile(async () => {
-            try {
-                await su.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ANY($1)', [[name, owner]]);
-                await su.tx(async (t) => {
-                    await t.query('SELECT pg_advisory_xact_lock($1)', [SETUP_LOCK]);
-                    await t.query(`DROP SCHEMA IF EXISTS ${name} CASCADE`);
-                    for (const r of [name, owner]) { await t.query(`DROP OWNED BY ${r}`); await t.query(`DROP ROLE ${r}`); }
-                });
-            } finally { releasingLease = true; await lease.end().catch(() => {}); await su.close(); }
-        });
+        try {
+            await su.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ANY($1)', [[name, owner]]);
+            await su.tx(async (t) => {
+                await t.query('SELECT pg_advisory_xact_lock($1)', [SETUP_LOCK]);
+                await t.query(`DROP SCHEMA IF EXISTS ${name} CASCADE`);
+                for (const r of [name, owner]) { await t.query(`DROP OWNED BY ${r}`); await t.query(`DROP ROLE ${r}`); }
+            });
+        } finally { releasingLease = true; await lease.end().catch(() => {}); await su.close(); }
     }
     try {
         if (migrations) {

@@ -221,23 +221,29 @@ const { createTestDb } = require(${JSON.stringify(path.join(__dirname, '..', 'sr
 (async () => {
     const t = await createTestDb({ migrations: process.argv[2], store: 'pg', service: 'sdk', max: 4 });
     await t.db.query('SELECT 1');   // leaves an idle, unref'd pooled client and the unref'd lease socket
+    process.stdout.write('cleanup-start ' + Date.now() + '\\n');
     await t.close();                // cleanup awaits their socket 'end' events
-    process.stdout.write('cleanup-complete\\n');
+    process.stdout.write('cleanup-complete ' + Date.now() + '\\n');
 })().catch((e) => { process.stderr.write(String(e && e.stack || e) + '\\n'); process.exit(1); });
 `);
-        const t0 = Date.now();
         const child = spawn(process.execPath, [script, dir], { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
         let out = '';
         let err = '';
         child.stdout.on('data', (c) => { out += c; });
         child.stderr.on('data', (c) => { err += c; });
         const result = await new Promise((resolve) => {
-            const kill = setTimeout(() => { child.kill('SIGKILL'); resolve({ code: 'timeout' }); }, 30000);
-            child.on('exit', (code, signal) => { clearTimeout(kill); resolve({ code: code == null ? signal : code }); });
+            let settled = false;
+            const finish = (r) => { if (settled) return; settled = true; clearTimeout(kill); resolve(r); };
+            const kill = setTimeout(() => { child.kill('SIGKILL'); finish({ code: 'timeout', timedOut: true }); }, 30000);
+            child.on('error', (e) => finish({ code: null, error: e }));
+            child.on('close', (code, signal) => finish({ code: code == null ? signal : code }));   // after stdout/stderr close
         });
-        assert.equal(result.code, 0, `close/cleanup child failed: ${err}`);
-        assert.match(out, /cleanup-complete/, 'close() resolved before the process could exit');
-        assert.ok(Date.now() - t0 < 10000, `the keep-alive timer was cleared once cleanup finished (${Date.now() - t0} ms)`);
+        assert.equal(result.code, 0, `close/cleanup child failed (${result.error ? result.error.message : err})`);
+        const start = /^cleanup-start (\d+)$/m.exec(out);
+        const complete = /^cleanup-complete (\d+)$/m.exec(out);
+        assert.ok(start && complete, `close() resolved and reported cleanup around its own duration: ${out}${err}`);
+        const cleanupMs = Number(complete[1]) - Number(start[1]);
+        assert.ok(cleanupMs >= 0 && cleanupMs < 10000, `the keep-alive timer was cleared once cleanup finished (${cleanupMs} ms)`);
     }]);
     tests.push(['postgresql+pgbouncer: four setups at once each get their own schema, and close() drops them', async () => {
         const all = await Promise.all([1, 2, 3, 4].map(() => createTestDb({ migrations: dir, store: 'pg', service: 'sdk' })));
