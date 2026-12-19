@@ -38,7 +38,6 @@ export * as agentsApi from './agents-api';
 export * as frame from './frame';
 export * as frames from './frames';
 export * as transcript from './transcript';
-export * as clip from './clip';
 export * as tools from './tools';
 export * as projects from './projects';
 export * as resources from './resources';
