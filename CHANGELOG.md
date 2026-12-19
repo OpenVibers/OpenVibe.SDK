@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.229.0 — 2026-12-19
+
+- Add frame image bytes method to the SDK frames client (#361)
+
 ## 0.228.0 — 2026-12-19
 
 - Add chat archive SDK reads and the chat_archive_search MCP tool (#358)
