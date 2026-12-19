@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.226.0 — 2026-12-18
+
+- Keep process alive while createTestDb closes and cleans up (#353)
+
 ## 0.225.0 — 2026-12-18
 
 - sdk.speech: transcribeObject for Media-object transcription + MCP tool (#350)
