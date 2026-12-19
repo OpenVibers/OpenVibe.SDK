@@ -494,7 +494,8 @@ async function attemptOnce(fetchImpl, url, { method, headers, body, credentials,
 async function parseBody(res, responseType) {
     if (res.status === 204 || res.status === 205 || res.status === 304) return null;
     if (responseType === 'text') return res.text();
-    if (responseType === 'arrayBuffer') return res.arrayBuffer();
+    // Binary bodies are only decoded on success; error bodies stay text/JSON so problem codes and details survive.
+    if (responseType === 'arrayBuffer' && res.ok) return res.arrayBuffer();
     const text = await res.text();
     if (!text) return null;
     const type = res.headers.get('content-type') || '';
@@ -928,6 +929,7 @@ function createFramesClient(client, sourceId) {
             const response = await call({ path: `${base}/strip`, query, signal });
             return readStrip(response, source, from, to);
         },
+        // Server clients for now: Media's image route does not answer the browser CORS preflight the SDK tracing headers require.
         async image(atMs, { format, signal } = {}) {
             const elapsed = offset(atMs, 'at_ms');
             const fmt = imageFormat(format);

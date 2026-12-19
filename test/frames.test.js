@@ -165,6 +165,11 @@ async function runSuite(mod, label) {
         await assert.rejects(empty.frames(OBJECT).image(0), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
         const missing = makeClient(() => binary(new Uint8Array([1]), 'image/webp', 404)).client;
         await assert.rejects(missing.frames(OBJECT).image(0), (err) => err instanceof OpenVibeError && err.status === 404);
+        const problem = makeClient(() => new Response(JSON.stringify({
+            type: 'about:blank', title: 'Frame unavailable', status: 503, code: 'frames.unavailable', detail: 'Frame is unavailable',
+        }), { status: 503, headers: { 'content-type': 'application/problem+json' } })).client;
+        await assert.rejects(problem.frames(OBJECT).image(0), (err) => err instanceof OpenVibeError
+            && err.status === 503 && err.code === 'frames.unavailable' && err.detail === 'Frame is unavailable');
     }
 
     // Query length is Unicode code points, not UTF-16 units: 201 emoji pass, 401 are refused.

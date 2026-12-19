@@ -186,6 +186,7 @@ function createFramesClient(client, sourceId) {
             const response = await call({ path: `${base}/strip`, query, signal });
             return readStrip(response, source, from, to);
         },
+        // Server clients for now: Media's image route does not answer the browser CORS preflight the SDK tracing headers require.
         async image(atMs, { format, signal } = {}) {
             const elapsed = offset(atMs, 'at_ms');
             const fmt = imageFormat(format);
