@@ -14,6 +14,7 @@
 
 ## Unreleased
 
+- `openvibe-sdk/chat`: `archive.messages`, `archive.search`, `archive.message` and `archive.person` read OpenVibe.Chat's public archive (`GET /api/v1/archive/messages`, `/search`, `/messages/:id`, `/people/:name`), with the `chat_archive_search` MCP tool (`MCP_TOOLS`, `chat.mcpTools`, `chat.mcpCall`). A missing or removed message is null; empty search terms and malformed refs are refused before any request.
 - `openvibe-sdk/speech`: `transcribeObject(objectId, {lang, words, start_sec, seconds, low_power, timeoutMs, deadlineMs})` for OpenVibe.AI's `POST /v1/audio/transcribe` (Media object speech-to-text with words and run id), plus the `speech_transcribe_object` MCP tool. Validates the route/workflow contract (two-letter language or `auto`, finite `start_sec` 0–36000, whole `seconds` 1–36000, booleans) and uses the route's own 65 s attempt / 130 s total limits, extendable via `timeoutMs`/`deadlineMs`.
 
 ## 0.224.0 — 2026-12-18

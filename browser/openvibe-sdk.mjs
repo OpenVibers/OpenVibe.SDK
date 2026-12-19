@@ -7012,6 +7012,11 @@ function (module, exports) {
  * retried (Chat does not deduplicate them); reads are. A missing or unreadable room or conversation is
  * null from get().
  *
+ * Public archive (plan-public-chat-1218, pieces 3 and 4): `archive.messages`, `.search`, `.message` and
+ * `.person` read OpenVibe.Chat's public archive without needing a token (a token may raise the rate limit).
+ * The `chat_archive_search` MCP tool exposes the same whole-word search to agents; each result carries its
+ * permalink ref (`/logs/m/<ref>`).
+ *
  * The rest of Chat as a platform (Chat's docs/platform.md): `vibe` (a person's chats with Vibe, OpenVibe's
  * assistant), `inboxes` (support inboxes: the team's side) and `feeds` (live activity such as vibe coding: the
  * owner's side). Two clients need no account at all and answer from any site, without cookies:
@@ -7023,7 +7028,7 @@ function (module, exports) {
  *   const feed = createFeedPublisher(client, { feed: 'fed_…', key: feedKey });              // the feed's ovf_ key
  *   await feed.publish({ eventType: 'prompt', text: 'Add a dark mode' });           // or a list, or Live's envelopes
  */
-const { isOpenVibeError } = __load(3);
+const { OpenVibeError, isOpenVibeError } = __load(3);
 
 const enc = encodeURIComponent;
 const history = __load(51);
@@ -7054,6 +7059,34 @@ function readEmbeds(message) {
     return message.embeds.map(embedOf).filter(Boolean);
 }
 
+/** MCP tool descriptors for the public chat archive (mounted by an MCP server fronting this client). */
+const MCP_TOOLS = [
+    {
+        name: 'chat_archive_search',
+        description: 'Search the public OpenVibe.Chat archive (global chat and public rooms; removed, private and opted-out messages are never returned). Returns messages with their permalink refs (/logs/m/<ref>) and a cursor for older results.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                q: { type: 'string', minLength: 1, description: 'Whole-word search words.' },
+                scope: { type: 'string', enum: ['global', 'room', 'channel'] },
+                roomSlug: { type: 'string' },
+                serverSlug: { type: 'string' },
+                channelSlug: { type: 'string' },
+                channel: { type: 'string' },
+                person: { type: 'string' },
+                platform: { type: 'string' },
+                after: { type: 'string' },
+                before: { type: 'string' },
+                cursor: { type: 'string' },
+                order: { type: 'string', enum: ['asc', 'desc'] },
+                limit: { type: 'integer', minimum: 1, maximum: 200 },
+            },
+            required: ['q'],
+            additionalProperties: false,
+        },
+    },
+];
+
 function createChatClient(client, defaults = {}) {
     const { baseUrl } = defaults;
     const call = (opts, o = {}) => client.json({ service: 'chat', baseUrl, audience: 'openvibe.chat', ...opts, signal: o.signal });
@@ -7063,12 +7096,52 @@ function createChatClient(client, defaults = {}) {
     const conv = (id) => `/api/dm/conversations/${enc(id)}`;
     const inbox = (id) => `/api/chat/inboxes/${enc(id)}`;
     const feed = (id) => `/api/chat/feeds/${enc(id)}`;
+    const archiveQuery = (query) => (query && typeof query === 'object' && !Array.isArray(query) ? query : {});
+    const archive = {
+        /** Keyset-paged public archive messages; query: scope, roomSlug, serverSlug, channelSlug, channel, person, platform, after, before, cursor, order, limit. */
+        messages: async (query = {}, o = {}) => call({ path: '/api/v1/archive/messages', query: archiveQuery(query) }, o),
+        /** Whole-word search over the public archive; q is required (a string is accepted as q). */
+        search: async (query = {}, o = {}) => {
+            if (typeof query === 'string') query = { q: query };
+            const q = archiveQuery(query);
+            if (typeof q.q !== 'string' || !q.q.trim()) throw new OpenVibeError({ code: 'chat.archive_query_required', message: 'archive.search: q is required' });
+            return call({ path: '/api/v1/archive/search', query: q }, o);
+        },
+        /** One public archived message with its neighbours ({ context }); null when it is not (or no longer) public. */
+        message: async (id, query = {}, o = {}) => {
+            const ref = String(id == null ? '' : id);
+            if (!/^[cr][0-9]+$/.test(ref)) throw new OpenVibeError({ code: 'chat.archive_ref_invalid', message: 'archive.message: ref must look like c<id> or r<id>' });
+            const q = typeof query === 'number' ? { context: query } : archiveQuery(query);
+            if (q.context !== undefined && (!Number.isInteger(q.context) || q.context < 0)) throw new OpenVibeError({ code: 'chat.archive_context_invalid', message: 'archive.message: context must be a non-negative integer' });
+            return orNull(call({ path: `/api/v1/archive/messages/${enc(ref)}`, query: q }, o));
+        },
+        /** One person's public archive identity, counts and newest page (username, display name, relay name or subject id). */
+        person: async (name, query = {}, o = {}) => {
+            const ref = String(name == null ? '' : name).trim();
+            if (!ref) throw new OpenVibeError({ code: 'chat.archive_name_required', message: 'archive.person: a name, username, relay name or subject id is required' });
+            return call({ path: `/api/v1/archive/people/${enc(ref)}`, query: archiveQuery(query) }, o);
+        },
+    };
 
     return {
         /** Shared async page iterator and scroll-preserving DOM history controller. */
         history,
         /** The typed address previews on a message (chat.embed@1): [] when it has none. */
         embeds: (message) => readEmbeds(message),
+        /** Public OpenVibe.Chat archive (read-only; no token needed): messages, search, message, person. */
+        archive,
+        /** The MCP tool list fronting the public archive. */
+        mcpTools: MCP_TOOLS,
+        /** Call the public archive search by its MCP name (`chat_archive_search`). */
+        async mcpCall(name, args = {}, o = {}) {
+            if (name !== 'chat_archive_search') throw new OpenVibeError({ code: 'chat.tool_unknown', message: `unknown chat tool: ${name}` });
+            const a = archiveQuery(args);
+            const query = {};
+            for (const k of ['q', 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'person', 'platform', 'after', 'before', 'cursor', 'order', 'limit']) {
+                if (a[k] !== undefined) query[k] = a[k];
+            }
+            return archive.search(query, o);
+        },
         /** Compacted day, week or month memory for a person (chat.person-memory-result@1). */
         people: {
             memory: (username, { channel, level = 'day' } = {}, o = {}) => call({ path: `/api/v1/people/${enc(String(username))}/memory`, query: { channel, level } }, o),
@@ -7322,7 +7395,7 @@ function createFeedPublisher(client, { feed, key, baseUrl } = {}) {
     };
 }
 
-module.exports = { createChatClient, createInboxVisitor, createFeedPublisher, history, readEmbeds };
+module.exports = { createChatClient, createInboxVisitor, createFeedPublisher, history, readEmbeds, MCP_TOOLS };
 },
 // ── 51: src/chat-history.js ─────────────────────────────────────────
 function (module, exports) {

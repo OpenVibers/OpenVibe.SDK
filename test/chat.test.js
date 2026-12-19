@@ -7,13 +7,14 @@
 const assert = require('node:assert/strict');
 const { stubServer, send, run } = require('./helpers');
 const { createClient } = require('../src/core');
-const { createChatClient, createInboxVisitor, createFeedPublisher, history, readEmbeds } = require('../src/chat');
+const { createChatClient, createInboxVisitor, createFeedPublisher, history, readEmbeds, MCP_TOOLS } = require('../src/chat');
 
 async function chatStub() {
     let busy = 0;
     return stubServer((req, res) => {
         if (req.url.startsWith('/api/chat/rooms/private-one')) return send(res, 404, { error: 'Room not found' });
         if (req.url === '/api/v1/rooms/missing/insight') return send(res, 404, { error: 'Room insight not found' });
+        if (req.url === '/api/v1/archive/messages/c404') return send(res, 404, { ok: false, error: 'Message not found in the public archive' });
         if (req.url === '/api/chat/send' && busy++ === 0) return send(res, 503, { error: 'busy' });
         return send(res, 200, { ok: true, url: req.url });
     });
@@ -45,10 +46,11 @@ run([
         assert.deepEqual(chat.embeds(null), []);
         assert.deepEqual(readEmbeds({ embeds: [live] }), [live], 'the reader is exported too');
     }],
-    ['the ESM chat entry exports the shared history helper', async () => {
+    ['the ESM chat entry exports the shared history helper and MCP tool list', async () => {
         const esm = await import('../esm/chat.mjs');
         assert.equal(typeof esm.history.pages, 'function');
         assert.equal(typeof esm.history.attach, 'function');
+        assert.deepEqual(esm.MCP_TOOLS.map((t) => t.name), ['chat_archive_search']);
     }],
     ['history pages iterate backward from newest-first reads and the controller preserves its anchor', async () => {
         const requests = [];
@@ -127,6 +129,43 @@ run([
             ['DELETE', '/api/v1/rooms/builders/memory?mine=1', null],
         ]);
         assert.equal(srv.requests[0].headers.authorization, 'Bearer user-jwt');
+        await srv.close();
+    }],
+    ['public archive reads: messages, search, one message (null when absent), a person, and the MCP search tool', async () => {
+        const srv = await chatStub();
+        const chat = createChatClient(createClient({ baseUrls: { chat: srv.url }, token: 'person-token' }));
+        await chat.archive.messages({ scope: 'global', order: 'desc', limit: 5 });
+        await chat.archive.messages({ roomSlug: 'builders', after: '2026-12-01' });
+        await chat.archive.search({ q: '2GPSupreme', person: 'alice', platform: 'twitch' });
+        await chat.archive.search('hello');
+        await chat.archive.message('c12', { context: 5 });
+        await chat.archive.message('r7', 2);
+        assert.equal(await chat.archive.message('c404'), null, 'an absent or removed message is null');
+        await chat.archive.person('alice', { platform: 'twitch', limit: 20 });
+        await chat.archive.person('Alice Smith');
+        assert.deepEqual(srv.requests.map((r) => [r.method, r.url]), [
+            ['GET', '/api/v1/archive/messages?scope=global&order=desc&limit=5'],
+            ['GET', '/api/v1/archive/messages?roomSlug=builders&after=2026-12-01'],
+            ['GET', '/api/v1/archive/search?q=2GPSupreme&person=alice&platform=twitch'],
+            ['GET', '/api/v1/archive/search?q=hello'],
+            ['GET', '/api/v1/archive/messages/c12?context=5'],
+            ['GET', '/api/v1/archive/messages/r7?context=2'],
+            ['GET', '/api/v1/archive/messages/c404'],
+            ['GET', '/api/v1/archive/people/alice?platform=twitch&limit=20'],
+            ['GET', '/api/v1/archive/people/Alice%20Smith'],
+        ]);
+        await assert.rejects(() => chat.archive.search({}), (err) => err.code === 'chat.archive_query_required');
+        await assert.rejects(() => chat.archive.message('bad'), (err) => err.code === 'chat.archive_ref_invalid');
+        await assert.rejects(() => chat.archive.message('c12', { context: -1 }), (err) => err.code === 'chat.archive_context_invalid');
+        await assert.rejects(() => chat.archive.person('  '), (err) => err.code === 'chat.archive_name_required');
+        assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['chat_archive_search']);
+        assert.equal(chat.mcpTools, MCP_TOOLS);
+        assert.deepEqual(MCP_TOOLS[0].inputSchema.required, ['q']);
+        assert.strictEqual(MCP_TOOLS[0].inputSchema.additionalProperties, false);
+        await chat.mcpCall('chat_archive_search', { q: 'hello', scope: 'global', ignored: 'x' });
+        assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=hello&scope=global');
+        await assert.rejects(() => chat.mcpCall('nope', {}), (err) => err.code === 'chat.tool_unknown');
+        await assert.rejects(() => chat.mcpCall('chat_archive_search', {}), (err) => err.code === 'chat.archive_query_required');
         await srv.close();
     }],
     ['a failed send is not retried; a room you may not read is null', async () => {
