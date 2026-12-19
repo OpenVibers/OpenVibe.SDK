@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.224.0 — 2026-12-18
+
+- db: idle pooled clients no longer keep the process alive (test:pg files waited 30 s each) (#348)
+
 ## 0.223.0 — 2026-12-18
 
 - Add a typed Media transcript SDK client (#345)
