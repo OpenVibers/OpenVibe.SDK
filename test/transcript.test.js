@@ -7,7 +7,10 @@ const document = {
     object_id: OBJECT, app_id: 'live', kind: 'vod', duration_ms: 12500, language: null,
     segments: [{ start_ms: 0, end_ms: 1200, text: 'Hello', speaker: null }],
     text: 'Hello',
-    sound_events: [{ start_ms: 1000, end_ms: 2000, label: 'music', confidence: 0.8 }],
+    sound_events: [
+        { start_ms: 1000, end_ms: 2000, label: 'music', confidence: 0.8 },
+        { start_ms: 3000, end_ms: 4000, label: 'crowd', text: 'crowd' },
+    ],
 };
 const translation = {
     object_id: OBJECT, app_id: 'live', kind: 'vod', duration_ms: 12500, language: 'pt-BR', source_language: 'en',
@@ -16,7 +19,7 @@ const translation = {
 };
 const audioEvents = {
     object_id: OBJECT, app_id: 'live', kind: 'vod', duration_ms: 12500, language: null,
-    sound_events: [{ start_ms: 1000, end_ms: 2000, label: 'music' }],
+    sound_events: [{ start_ms: 1000, end_ms: 2000, label: 'music', text: 'music' }],
 };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
 const text = (body, type) => new Response(body, { status: 200, headers: { 'content-type': `${type}; charset=utf-8` } });
@@ -60,11 +63,13 @@ async function runSuite(mod, label) {
         assert.match(vtt, /^WEBVTT/);
         assert.strictEqual(new URL(seen[0].url).pathname, `/v1/transcripts/${OBJECT}.vtt`);
         assert.strictEqual(seen[0].init.headers.get('accept'), 'text/vtt');
+        assert.strictEqual(seen[0].init.redirect, 'manual', 'captions must not follow a redirect to another object');
         reply = text('1\n00:00:00,000 --> 00:00:01,200\nHello\n', 'application/x-subrip');
         const srt = await client.transcript(OBJECT).captions('srt');
         assert.match(srt, /^1\n/);
         assert.strictEqual(new URL(seen[1].url).pathname, `/v1/transcripts/${OBJECT}.srt`);
         assert.strictEqual(seen[1].init.headers.get('accept'), 'application/x-subrip');
+        assert.strictEqual(seen[1].init.redirect, 'manual');
     }
 
     // A stored translation canonicalizes the language tag and validates the translated segment.
@@ -80,7 +85,7 @@ async function runSuite(mod, label) {
         assert.strictEqual(new URL(seen[1].url).pathname, `/v1/transcripts/${OBJECT}/translations/pt-BR.srt`);
     }
 
-    // Sound descriptions alone.
+    // Sound descriptions alone, including trimmed clip cues that carry text beside label.
     {
         seen.length = 0;
         const client = make(json(audioEvents));
@@ -119,11 +124,31 @@ async function runSuite(mod, label) {
         await rejectWith(json({ ...document, sound_events: [{ start_ms: 0, end_ms: 10, label: 'x', confidence: 2 }] }), (c) => c.transcript(OBJECT).get());
         await rejectWith(json({ ...translation, segments: [{ start_ms: 0, end_ms: 10, text: 'Hi', speaker: null, source_text: '' }] }), (c) => c.transcript(OBJECT).translation('es'));
         await rejectWith(json({ ...audioEvents, object_id: OTHER }), (c) => c.transcript(OBJECT).audioEvents());
+        await rejectWith(json({ ...translation, language: null }), (c) => c.transcript(OBJECT).translation('pt-BR'));
+        await rejectWith(json({ ...translation, language: 'es' }), (c) => c.transcript(OBJECT).translation('pt-BR'));
         await rejectWith(text('WEBVTT\n', 'application/json'), (c) => c.transcript(OBJECT).captions('vtt'));
         await rejectWith(json(document), (c) => c.transcript(OBJECT).captions('vtt'));
     }
 
-    console.log(`transcript sdk (${label}): JSON, captions, translations, audio events, validation and argument checks pass`);
+    // The real client preserves redirect:'manual' and never turns a 302 into another object's captions.
+    {
+        let redirectSeen = null;
+        const client = createClient({
+            baseUrls: { media: 'https://media.example' },
+            audiences: { media: 'openvibe.media' },
+            token: 'owner-token',
+            retries: 0,
+            fetch: async (url, init) => {
+                redirectSeen = init.redirect;
+                if (init.redirect !== 'manual') return text('WEBVTT\n\nOther object\n', 'text/vtt');
+                return new Response('', { status: 302, headers: { location: `/v1/transcripts/${OTHER}.vtt` } });
+            },
+        });
+        await assert.rejects(() => client.transcript(OBJECT).captions('vtt'), (err) => err instanceof OpenVibeError && err.status === 302);
+        assert.strictEqual(redirectSeen, 'manual');
+    }
+
+    console.log(`transcript sdk (${label}): JSON, captions (clip cues, manual redirects), translations, audio events, validation and argument checks pass`);
 }
 
 (async () => {

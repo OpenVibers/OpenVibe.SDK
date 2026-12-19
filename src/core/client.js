@@ -277,7 +277,7 @@ function build(cfg, shared, ctx) {
 
             let out;
             try {
-                out = await attemptOnce(cfg.fetch, url, { method, headers, body, credentials: opts.credentials ?? cfg.credentials, signal: opts.signal, responseType: opts.responseType }, Math.min(timeoutMs, remaining), meta);
+                out = await attemptOnce(cfg.fetch, url, { method, headers, body, credentials: opts.credentials ?? cfg.credentials, redirect: opts.redirect, signal: opts.signal, responseType: opts.responseType }, Math.min(timeoutMs, remaining), meta);
             } catch (err) {
                 if (err.code === 'sdk.aborted' || !canRetry || attempt >= retries) throw err;
                 const wait = backoff(attempt + 1);
@@ -357,7 +357,7 @@ function encodeBody(opts, headers) {
 }
 
 /** One fetch with its own timeout, covering the body read too. */
-async function attemptOnce(fetchImpl, url, { method, headers, body, credentials, signal, responseType }, ms, meta) {
+async function attemptOnce(fetchImpl, url, { method, headers, body, credentials, redirect, signal, responseType }, ms, meta) {
     const ctrl = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, ms);
@@ -370,6 +370,7 @@ async function attemptOnce(fetchImpl, url, { method, headers, body, credentials,
     try {
         const init = { method, headers, body, signal: ctrl.signal };
         if (credentials) init.credentials = credentials;
+        if (redirect) init.redirect = redirect;
         const res = await fetchImpl(url, init);
         if (responseType === 'response' && res.ok) {
             keepSignal = true;       // the caller reads the body later: its signal must still cancel it

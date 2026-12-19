@@ -12,6 +12,15 @@ const record = (value) => !!value && typeof value === 'object' && !Array.isArray
 const isObjectId = (value) => typeof value === 'string' && MEDIA_ID.exec(value)?.[0] === value;
 const isOffset = (value) => Number.isSafeInteger(value) && value >= 0 && value <= MAX;
 const isLanguage = (value) => value === null || (typeof value === 'string' && value.length >= 1 && value.length <= 35 && LANGUAGE.test(value));
+function canonicalLanguage(value) {
+    if (typeof value !== 'string') return null;
+    const raw = value.trim();
+    if (!raw || raw.length > 35) return null;
+    try {
+        const [tag] = Intl.getCanonicalLocales(raw);
+        return tag && LANGUAGE.test(tag) ? tag : null;
+    } catch { return null; }
+}
 
 function objectId(value) {
     if (!isObjectId(value)) throw new TypeError('transcript requires a canonical Media object ID');
@@ -71,10 +80,11 @@ function validSegment(segment, translated) {
 }
 
 function validSoundEvent(event) {
-    return exact(event, ['start_ms', 'end_ms', 'label'], ['confidence'])
+    return exact(event, ['start_ms', 'end_ms', 'label'], ['confidence', 'text'])
         && isOffset(event.start_ms) && isOffset(event.end_ms) && event.end_ms >= event.start_ms
         && typeof event.label === 'string' && event.label.length > 0
-        && (!Object.hasOwn(event, 'confidence') || (typeof event.confidence === 'number' && Number.isFinite(event.confidence) && event.confidence >= 0 && event.confidence <= 1));
+        && (!Object.hasOwn(event, 'confidence') || (typeof event.confidence === 'number' && Number.isFinite(event.confidence) && event.confidence >= 0 && event.confidence <= 1))
+        && (!Object.hasOwn(event, 'text') || (typeof event.text === 'string' && event.text.length > 0));
 }
 
 function validHead(doc, object, keys) {
@@ -95,9 +105,10 @@ function readDocument(response, object) {
     return doc;
 }
 
-function readTranslation(response, object) {
+function readTranslation(response, object, expectedLanguage) {
     const doc = readJson(response, 'translation document');
     if (!validHead(doc, object, ['object_id', 'app_id', 'kind', 'duration_ms', 'language', 'source_language', 'segments', 'text'])
+        || canonicalLanguage(doc.language) !== expectedLanguage
         || !isLanguage(doc.source_language)
         || typeof doc.text !== 'string'
         || !Array.isArray(doc.segments) || !doc.segments.every((segment) => validSegment(segment, true))) invalid(response, 'translation document');
@@ -139,7 +150,7 @@ function createTranscriptClient(client, sourceId) {
         async translation(lang, { signal } = {}) {
             const tag = language(lang);
             const response = await call({ path: `${base}/translations/${encodeURIComponent(tag)}`, signal });
-            return readTranslation(response, source);
+            return readTranslation(response, source, tag);
         },
         /** WebVTT or SubRip captions for a stored translated caption track. */
         async translatedCaptions(lang, chosen = 'vtt', { signal } = {}) {

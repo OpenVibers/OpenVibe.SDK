@@ -14,6 +14,7 @@ export interface SoundEvent {
     end_ms: number;
     label: string;
     confidence?: number;
+    text?: string;
 }
 
 export interface TranscriptDocument {
