@@ -94,7 +94,7 @@ function build(cfg, shared, ctx) {
         if (fresh && !force) return fresh;
         if (!shared.inflight) {
             shared.inflight = (async () => {
-                const { data } = await request({ url: cfg.discoveryUrl, auth: false });
+                const { data } = await request({ url: cfg.discoveryUrl, auth: false, credentials: 'omit', stripHeaders: ['authorization', 'cookie'] });
                 if (!data || typeof data !== 'object' || !Array.isArray(data.services)) {
                     throw new OpenVibeError({ code: 'sdk.bad_response', message: `${cfg.discoveryUrl} is not an OpenVibe platform descriptor` });
                 }
@@ -228,7 +228,7 @@ function build(cfg, shared, ctx) {
     /**
      * request({ service | baseUrl | url, path, method, query, json | form | urlencoded | body,
      *           headers, token, auth, audience, idempotencyKey, idempotent, retries, timeoutMs,
-     *           deadlineMs, signal, traceparent, requestId, responseType })
+     *           deadlineMs, signal, traceparent, requestId, responseType, stripHeaders })
      *   -> { status, headers, data, requestId, traceId, traceparent, attempts }
      *
      * responseType 'response' (streams, downloads): a 2xx resolves with `data` and `response` set
@@ -258,10 +258,14 @@ function build(cfg, shared, ctx) {
 
         let attempt = 0;
         let reauthed = false;
+        const stripHeaders = new Set(Array.isArray(opts.stripHeaders) ? opts.stripHeaders.map((h) => String(h).toLowerCase()) : []);
         for (;;) {
             const headers = new Headers({ Accept: 'application/json' });
             for (const src of [cfg.headers, ctx.headers, opts.headers]) {
-                for (const [k, v] of Object.entries(src || {})) if (v !== undefined && v !== null) headers.set(k, String(v));
+                for (const [k, v] of Object.entries(src || {})) {
+                    if (v === undefined || v === null || stripHeaders.has(k.toLowerCase())) continue;
+                    headers.set(k, String(v));
+                }
             }
             headers.set('traceparent', span.traceparent);
             headers.set('X-OpenVibe-Request-Id', requestId);
