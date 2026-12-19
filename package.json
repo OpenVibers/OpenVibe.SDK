@@ -197,6 +197,12 @@
       "import": "./esm/resources.mjs",
       "default": "./src/resources.js"
     },
+    "./analytics": {
+      "types": "./types/analytics.d.ts",
+      "browser": null,
+      "import": "./esm/analytics.mjs",
+      "default": "./src/analytics.js"
+    },
     "./telemetry": {
       "types": "./types/telemetry.d.ts",
       "browser": null,

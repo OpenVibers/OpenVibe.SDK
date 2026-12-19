@@ -74,6 +74,7 @@ export * as history from './history';
 export * as usage from './usage';
 export * as commerce from './commerce';
 export * as moneyReasons from './money-reasons';
+export * as analytics from './analytics';
 export * as telemetry from './telemetry';
 export const share: typeof import('./share').share;
 export * as locker from './locker';

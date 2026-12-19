@@ -282,6 +282,7 @@ Until OpenVibe.Tools serves the gateway facade (Tools S6), point the jobs client
 | `openvibe-sdk/commerce` | server | `createCommerceClient(config, {caps, fetchImpl?, tokenClients?, timeoutMs?})`: the Billing client Tips and VIP share. `config` = `{billing: {url, audience, timeoutMs = 10000}, network: {internalUrl}, oauth: {clientId, clientSecret}}`; `caps` maps `intent`, `transfer`, `subscription`, `entitlement` (and optional `rates`, default `entitlement`) to capability strings, one lazily created `serviceAuth` token client per distinct string (`scope` = the string) unless `tokenClients` supplies one, keyed by logical key or capability. Methods: `createIntent` (`kind` purchase with `bits`, or subscription with `creator`/`tier`/`autoRenew`), `createTransfer`, `refundTransfer`, `subscribeWithCredit` (`tier`), `cancelSubscription`, `getSubscription`, `listSubscriptions`, `entitlement`, `rates`, `listTiers(creator)` and `setTier({creator, tier, priceCents, status?, key})` (a creator's tier prices, kept by Billing; optional `caps.tier` = `billing.tier.manage`, which `setTier` needs), `baseUrl`. `Idempotency-Key` is sent verbatim; a 401 invalidates the token and retries once with the same key; problem+json becomes `CommerceError` (`status`, `code`, `body`, `retryable`). `intentKey(prefix, parts)` joins the parts that are set; `receipt(kind, fields)` → `{kind, at, ...fields}` (null stripped, never posted). `openvibe-contracts` is required lazily |
 | `openvibe-sdk/vibes` | server | `createVibesClient({appToken \| tokenProvider, billingUrl, fetchImpl?, timeoutMs?})`: Vibes Pay for developer apps (D12). `charges.create({amount, description, reference, return_url})` sends a whole number of Vibes with the reference as the `Idempotency-Key`, → `{id, pay_url, status, expires_at}`; `charges.get(id)`, `charges.refund(id, {reason?})`. `webhooks.verify(rawBody, signatureHeader, secret, {toleranceSec = 300, now?})` checks `X-OpenVibe-Signature-V2` (`t=<unix>,v2=<hex HMAC-SHA256 of "<t>.<raw body>">`, constant time, replay window) and the legacy `sha256=<hex>` body-only form; also exported as `verifyWebhook`. A float, zero or negative amount is refused before any request; problem+json becomes `VibesError` (`status`, `code`, `body`, `retryable`), a 401 invalidates a token provider and retries once with the same key |
 | `openvibe-sdk/exchange` | server | `createExchangeClient({developerKey, baseUrl?, networkUrl?, siteUrl?, fetchImpl?, timeoutMs?, maxRetries?, owner?, paths?})`: OpenVibe.Exchange, the buyer and the seller side of the model exchange (the plan of 2026-11-06, item 7). Buyer: `chat(body, {signal})` → the OpenAI shape (`stream: true` answers an async iterable of chunks), `models()`, `offers(model)` (the offers that serve one model, with the price, the speed and the uptime), `catalog()`, `presets.list/create/update/remove` (a preset is stored under its name; there is no PATCH), `usage({days})` (the public aggregate; with `from`/`to`/`requester` the platform usage for that requester) and `receipt(id)`. Seller: `seller.offer({model, price, hours, concurrency, endpoint, machineId, owner})` registers the offer in the Network’s user-owned AI offers (the same registry OpenVibe Link’s "Offer to the network" writes to: `POST /internal/ai/offers/report`, the capability `network.resource.report`), `seller.earnings()`, `seller.verification()` (canaries, spot re-runs, reputation, uptime) and `seller.offers()`. A 429 or a 5xx is retried with a jittered backoff (a write only when it is idempotent); every call takes an AbortSignal. `webhooks.verify(rawBody, signatureHeader, secret, {toleranceSec = 300, now?})` checks `X-OpenVibe-Signature-V2` (`t=<unix>,v2=<hex HMAC-SHA256 of "<t>.<raw body>">`, constant time, replay window) and the legacy `sha256=<hex>` body-only form; also exported as `verifyWebhook`. Compute: `computePrices({kind: 'cpu' | 'gpu'})` reads the reviewed GPU/computer tariffs (per hour, per second, checked and review dates, the provider's price page) from Exchange's public site, keyless; `createComputePriceClient({baseUrl?, fetchImpl?})` is that reader alone |
+| `openvibe-sdk/analytics` | server | `analytics.collect(options)`: Express middleware that queues a small, privacy-filtered event per completed response for analytics ingest; no-op without a destination. [Request analytics](#request-analytics-server) |
 | `openvibe-sdk/telemetry` | server | `telemetrySample(fields)` / `validateTelemetrySample(record)` for `platform.telemetry-sample@1`; `createTelemetry({service, instance?, sink, intervalMs = 15000, now?, log?, maxBuffered = 1000})` → `{record(name, value, labels), gauge(name, value, labels), count(name, labels), flush(), stop()}`: buffered samples flushed to `await sink(samples)` on an unref'd interval and on `stop()` (a `gracefulStop` stop step); `record` builds `{service, instance, operation, at, latency_ms, ...labels}` (a non-number value goes to `extra[name]`); a rejecting sink is logged once and its samples kept; past `maxBuffered` the oldest sample is dropped, with a warning at most once a minute; the per-service PostgreSQL sink: `telemetrySchema(table = 'telemetry_samples')` (migration DDL), `createPgTelemetrySink({db, table?, log?})` (one multi-row INSERT per flush, malformed samples dropped with a warning), `pruneTelemetry({db, table?, olderThanDays = 30})`, `startTelemetryRetention({db, table?, olderThanDays = 30, everyMs = 24 h, delayMs = 60 s, log?})` → `{run(), stop()}` (prunes soon after start and then daily on unref'd timers, so a service redeployed more than daily still prunes) |
 | `openvibe-sdk/cost` | server | Build and validate `platform.rate-card@1` and `platform.cost-snapshot@1` records with `rateCard()`, `costSnapshot()`, `validateRateCard()`, and `validateCostSnapshot()`; `estimate()` calculates a charge from a rate card; the AI Exchange money math in integer nano-USD with `nanoUsd()`, `chargeTokens()`, `expectedCostNano()`, `costPerSuccessNano()`, `formatNanoUsd()` |
 | `openvibe-sdk/runtime` | server | Build and validate `platform.runtime-offer@1` records with `runtimeOffer()` and `validateRuntimeOffer()`; `runtimeClass()`, `RUNTIME_CLASSES`, and `validateRuntimeClass()` handle known runtime classes |
@@ -517,6 +518,83 @@ flush). The `telemetry.init({service, sink})` / `telemetryMiddleware` / `telemet
 design wired process-wide: health, readiness, metrics and static assets are skipped, `skipPrefixes` defaults to
 `['/shared']` (OpenVibe.Network passes `['/shared', '/api/chrome']`), the event-loop monitor starts in `init` and
 stops in `stop`, and requiring the kit starts nothing.
+
+### Request analytics (server)
+
+This is traffic and usage analytics, separate from the aggregate operational telemetry above. Mount it
+before routes (and before response compression if counting compressed body bytes):
+
+```js
+const { analytics } = require('openvibe-sdk');
+
+const collectTraffic = analytics.collect({
+    site: 'openvibe.example',     // fixed site hostname, never the incoming Host header
+    getServiceToken: () => networkServiceTokens.getToken({ audience: 'openvibe.network', scope: 'network.analytics.ingest' }),
+});
+app.use(collectTraffic);
+```
+
+`ANALYTICS_INGEST_URL` is the full, explicitly configured Network
+`/api/v1/analytics/ingest` URL (`ingestUrl` overrides it). Unset or empty means no middleware hooks,
+no timer, and no network. When enabled, provide `ANALYTICS_VISITOR_KEY` as an unpadded base64url
+encoding of 32 random bytes (or `visitorKey` as 32 bytes from the service's secret store), the site,
+and an existing service-credential provider with only Network's `network.analytics.ingest` scope.
+The collector sends no incoming auth or cookies, follows no redirects, and requires HTTPS except
+for explicit loopback hosts. The receiver must be configured to accept that service for that site.
+The setup does not mount new endpoints or grant permissions.
+
+A POST is JSON `{ events: [...] }`. Each event contains `id`, `time` (UTC finish timestamp),
+`site`, `route`, `method`, `status`, `duration_ms`, `bytes`, `kind`, `client_class`,
+`device_class`, `country`, `anonymous`, `referrer_host`, `utm`, `visitor`, `session` and `account`.
+
+- **Route and kind:** only a bounded Express `req.route.path` string is emitted. Unknown/static,
+  RegExp and array routes use `null`. Mounted routers may need a synchronous
+  `describeRequest(req, res)` returning the complete, application-owned `{route, kind}` since
+  Express's `baseUrl` can be a resolved path with identifiers. Never return `originalUrl`,
+  `url`, `path`, `baseUrl` or user input from that hook. Return `route: null` to suppress an
+  unsuitable template. Kinds are page, API, asset, feed,
+  beacon, and WebSocket. Register ambiguous API, beacon and feed kinds explicitly in that hook.
+- **Completion and bytes:** only finished HTTP responses generate events; abandoned connections
+  aren't decisions about what users loaded. An HTTP error/timeout response that finishes counts,
+  while cached edge responses that never reach Express don't. Bytes count the response body passed
+  to Node (including chunked writes, excluding headers, framing and TLS), zero for protocol
+  responses without a body, and `null` if unknown. This is not an exact edge bandwidth counter.
+  Node handles WebSocket upgrades outside Express: call `collectTraffic.recordUpgrade(req,
+  {route: '/socket/:room', status: 101, durationMs})` once when the existing handshake completes.
+  It does not attach an upgrade listener or count frames.
+- **Privacy:** `DNT: 1` or `Sec-GPC: 1` still counts the request, with `anonymous: true`. The
+  collector skips visitor/IP and authenticated account resolution, never extends a session, and
+  omits attribution (`visitor`, `session`, `account` and `referrer_host` are null; `utm` is empty).
+  Only non-anonymous events can contribute visitors or sessions. No request/response body, raw client
+  address, user agent, credentials, request or referrer URL, raw query string, or header map is retained.
+  For non-anonymous requests referrer attribution is only a hostname. UTM is empty by default; `utmAllowlist: {
+  source: ['newsletter'], campaign: ['launch'] }` permits only the exact, predefined campaign
+  labels for source, medium, campaign, term, and content. Reject duplicate fields; never put
+  emails, tokens or individual IDs in the configuration.
+- **Identity and edge:** only synchronous `identify(req, res)` may provide
+  `{account, clientClass}` from already validated authentication. `account` is an immutable
+  `usr_…` subject for internal use only, never a login or an auth token. Do not derive class or
+  account from unverified Authorization or client-class headers. Without a trusted result,
+  known browser/first-party UA forms and bot patterns are only classification hints, not proof;
+  device class is approximate. The receiver can show bots apart. No country is read by default:
+  opt in with `countryHeader` and a synchronous `isTrustedEdge(req)` that verifies the immediate
+  peer and an edge deployment that overwrites its own header.
+- **Visitors and sessions:** the UTC day derives a keyed HMAC pseudonym from the effective
+  address and bounded UA. By default the address is the socket peer, never a forwarding header.
+  Behind a proxy, pass a synchronous `clientIp(req)` that uses the service's verified proxy
+  chain; otherwise distinct visitors behind that proxy can be grouped. The same visitor key
+  permits same-day deduplication across instances/sites sharing the key; use appropriate key
+  scope. Pseudonyms are not anonymous. Sessions reset after 30 minutes without a finished request
+  or at UTC midnight. The LRU is bounded (10,000 entries by default) and process-local, so
+  eviction, restarts and traffic split across instances can start a new session.
+- **Delivery:** one upload at a time, up to 50 rows by default (100 max), every second or when
+  the batch fills. In-memory buffering (default 1,000 including in flight) drops new rows when
+  full. Only an HTTP 202 acknowledges the batch. A failed batch is dropped and counted, not
+  retried. `stats()`
+  returns only aggregate local counters. `flush()` sends/joins one batch; `stop()` stops
+  collection, lets the in-flight batch settle, tries one final bounded batch, and discards the
+  rest. Add `() => collectTraffic.stop()` to the service's graceful shutdown. There is no
+  disk spool and no claim of lossless delivery.
 
 ### Data: PostgreSQL and Valkey (server)
 
