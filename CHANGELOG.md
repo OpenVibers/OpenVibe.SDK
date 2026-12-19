@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.223.0 — 2026-12-18
+
+- Add a typed Media transcript SDK client (#345)
+
 ## 0.222.0 — 2026-12-18
 
 - live.broadcasts.health(): read a broadcast's interruption health (#344)
