@@ -2,6 +2,6 @@
 import cjs from '../src/chat.js';
 
 export const {
-    createChatClient, createInboxVisitor, createFeedPublisher, history, readEmbeds,
+    createChatClient, createInboxVisitor, createFeedPublisher, history, readEmbeds, MCP_TOOLS,
 } = cjs;
 export default cjs;

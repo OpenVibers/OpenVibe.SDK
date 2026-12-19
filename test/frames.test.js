@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('assert');
+const framesModule = require('../src/frames');
 let createClient;
 let OpenVibeError;
 let createFramesClient;
@@ -32,7 +33,7 @@ function makeClient(reply) {
 async function runSuite(mod, label) {
     createClient = mod.createClient;
     OpenVibeError = mod.OpenVibeError;
-    createFramesClient = mod.createFramesClient || (mod.frames && mod.frames.createFramesClient);
+    createFramesClient = mod.createFramesClient || (mod.frames && mod.frames.createFramesClient) || framesModule.createFramesClient;
     // at(): elapsed query only, bearer owner token, contract result validated.
     {
         const { client, seen } = makeClient(() => json({ object_id: OBJECT, at_ms: 1200, frame: frame(1200) }));

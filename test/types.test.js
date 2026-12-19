@@ -90,6 +90,35 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['chat archive declarations compile: methods, MCP search tool and required q', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'chat').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { ChatClient, ChatArchiveSearchRequest, MCP_TOOLS } from '${imp}';`,
+                `declare const c: ChatClient;`,
+                `const req: ChatArchiveSearchRequest = { q: 'hello', scope: 'global' };`,
+                `const page = c.archive.messages({ scope: 'room', roomSlug: 'builders', limit: 5 });`,
+                `const hits = c.archive.search(req);`,
+                `const one = c.archive.message('c12', { context: 5 });`,
+                `const person = c.archive.person('alice', { platform: 'twitch' });`,
+                `const viaMcp = c.mcpCall('chat_archive_search', { q: 'hello' });`,
+                `const delegated = c.archive.messages({ scope: 'global' }, { token: 'chat-token', chatToken: 'chat-token-2' });`,
+                `// @ts-expect-error search needs q`,
+                `c.archive.search({});`,
+                `// @ts-expect-error the MCP search tool needs q`,
+                `c.mcpCall('chat_archive_search', {});`,
+                `void [page, hits, one, person, viaMcp, delegated, MCP_TOOLS];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the chat archive declarations compile as the runtime behaves');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['copied contract types match openvibe-contracts', async () => {
         const candidates = [
             path.join(ROOT, 'node_modules/openvibe-contracts/generated/typescript/index.d.ts'),

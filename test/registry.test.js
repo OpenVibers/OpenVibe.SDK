@@ -35,7 +35,7 @@ async function networkStub({ version = '0.6.0', mediaOrigin } = {}) {
 run([
     ['discover() caches the descriptor; concurrent callers share one fetch', async () => {
         const n = await networkStub();
-        const client = createClient({ network: n.srv.url });
+        const client = createClient({ network: n.srv.url, headers: { Authorization: 'Bearer inherited', Cookie: 'sid=secret' } });
         const [a, b, c] = await Promise.all([client.discover(), client.discover(), client.discover()]);
         assert.equal(a, b);
         assert.equal(b, c);
@@ -49,6 +49,7 @@ run([
         await client.discover({ force: true });
         assert.equal(n.discoveries(), 2);
         assert.equal(n.srv.requests[0].headers.authorization, undefined, 'discovery is anonymous');
+        assert.equal(n.srv.requests[0].headers.cookie, undefined, 'cold discovery strips inherited cookies');
         await n.srv.close();
     }],
 
