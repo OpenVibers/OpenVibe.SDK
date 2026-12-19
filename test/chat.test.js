@@ -191,6 +191,39 @@ run([
         assert.equal(srv.requests[srv.requests.length - 1].headers.cookie, undefined);
         await srv.close();
     }],
+    ['archive reads keep Live channel separate from server channelSlug against the actual route validation', async () => {
+        // Mirrors OpenVibe.Chat #932's server/archive/api.js query parser (channel aliased into
+        // channelSlug and refused without serverSlug) plus its 200 envelope.
+        const route = await stubServer((req, res) => {
+            const u = new URL(req.url, 'http://x');
+            const q = u.searchParams;
+            const text = (k) => (q.get(k) == null || q.get(k) === '' ? undefined : q.get(k));
+            const scope = q.get('scope') == null ? undefined : String(q.get('scope'));
+            const order = q.get('order') == null ? undefined : String(q.get('order'));
+            if (scope !== undefined && !['global', 'room', 'channel'].includes(scope)) return send(res, 400, { ok: false, error: 'scope must be global, room or channel' });
+            if (order !== undefined && !['asc', 'desc'].includes(order)) return send(res, 400, { ok: false, error: 'order must be asc or desc' });
+            const channelSlug = text('channelSlug') || text('channel');
+            if (scope === 'global' && (text('roomSlug') || text('serverSlug') || channelSlug)) return send(res, 400, { ok: false, error: 'room filters need scope=room or no scope, not scope=global' });
+            if (text('roomSlug') && text('serverSlug')) return send(res, 400, { ok: false, error: 'roomSlug names a standalone room; pair serverSlug with channelSlug instead' });
+            if (channelSlug && !text('serverSlug')) return send(res, 400, { ok: false, error: 'channelSlug needs serverSlug' });
+            return send(res, 200, { ok: true, messages: [], nextCursor: null });
+        });
+        const chat = createChatClient(createClient({ baseUrls: { chat: route.url } }));
+        const byChannel = await chat.archive.messages({ scope: 'channel', channel: 'alice' });
+        assert.deepStrictEqual(byChannel, { ok: true, messages: [], nextCursor: null }, 'messages GET for a Live channel succeeds against the actual route');
+        const searchByChannel = await chat.archive.search({ q: 'hello', scope: 'channel', channel: 'alice' });
+        assert.deepStrictEqual(searchByChannel, { ok: true, messages: [], nextCursor: null }, 'search GET for a Live channel succeeds against the actual route');
+        const serverChannel = await chat.archive.messages({ scope: 'room', serverSlug: 'open-lab', channelSlug: 'general' });
+        assert.equal(serverChannel.ok, true, 'server channel keeps serverSlug + channelSlug together');
+        const urls = route.requests.map((r) => r.url);
+        assert.ok(urls.includes('/api/v1/archive/messages?scope=channel&channel=alice'), 'Live channel is requested first without channelSlug');
+        assert.ok(urls.includes('/api/v1/archive/messages?scope=channel'), 'the legacy alias refusal repeats the empty channel scope');
+        assert.ok(urls.includes('/api/v1/archive/search?q=hello&scope=channel&channel=alice'));
+        assert.ok(urls.includes('/api/v1/archive/search?q=hello&scope=channel'));
+        assert.ok(urls.includes('/api/v1/archive/messages?scope=room&serverSlug=open-lab&channelSlug=general'));
+        assert.ok(!urls.some((u) => u.includes('channel=alice') && u.includes('serverSlug=')), 'a Live channel never invents serverSlug');
+        await route.close();
+    }],
     ['a failed send is not retried; a room you may not read is null', async () => {
         const srv = await chatStub();
         const chat = createChatClient(createClient({ baseUrls: { chat: srv.url }, token: 't', retries: 2 }));

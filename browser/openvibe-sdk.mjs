@@ -7110,6 +7110,25 @@ function createChatClient(client, defaults = {}) {
             : null;
         return call({ ...opts, credentials: 'omit', stripHeaders: ['authorization', 'cookie'], ...(token ? { token } : { auth: false }) }, o);
     };
+    /**
+     * Read the archive, tolerating OpenVibe.Chat's first API build where `channel` was folded
+     * into `channelSlug` and refused without `serverSlug` (channel scope is empty until Live
+     * confirms public streams). The first request still keeps `channel` separate; only that
+     * exact legacy refusal repeats the scope without the folded alias.
+     */
+    const archiveRead = async (opts, o) => {
+        try {
+            return await archiveCall(opts, o);
+        } catch (err) {
+            const q = opts && opts.query;
+            if (isOpenVibeError(err) && err.status === 400 && q && q.scope === 'channel' && q.channel
+                && !q.channelSlug && !q.serverSlug && /channelSlug needs serverSlug/i.test(String(err.detail || ''))) {
+                const { channel: _channel, ...rest } = q;
+                return await archiveCall({ ...opts, query: rest }, o);
+            }
+            throw err;
+        }
+    };
     const archiveListQuery = (query, verb) => {
         const q = archiveQuery(query);
         if (q.scope !== undefined && !['global', 'room', 'channel'].includes(q.scope)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: scope must be global, room or channel` });
@@ -7122,13 +7141,13 @@ function createChatClient(client, defaults = {}) {
     };
     const archive = {
         /** Keyset-paged public archive messages; query: scope, roomSlug, serverSlug, channelSlug, channel, person, platform, after, before, cursor, order, limit. Anonymous unless opts.token/chatToken is given. */
-        messages: async (query = {}, o = {}) => archiveCall({ path: '/api/v1/archive/messages', query: archiveListQuery(query, 'archive.messages') }, o),
+        messages: async (query = {}, o = {}) => archiveRead({ path: '/api/v1/archive/messages', query: archiveListQuery(query, 'archive.messages') }, o),
         /** Whole-word search over the public archive; q is required (a string is accepted as q). Anonymous unless opts.token/chatToken is given. */
         search: async (query = {}, o = {}) => {
             if (typeof query === 'string') query = { q: query };
             const q = archiveListQuery(query, 'archive.search');
             if (typeof q.q !== 'string' || !q.q.trim()) throw new OpenVibeError({ code: 'chat.archive_query_required', message: 'archive.search: q is required' });
-            return archiveCall({ path: '/api/v1/archive/search', query: q }, o);
+            return archiveRead({ path: '/api/v1/archive/search', query: q }, o);
         },
         /** One public archived message with its neighbours ({ context }); null when it is not (or no longer) public. Anonymous by default. */
         message: async (id, query = {}, o = {}) => {
