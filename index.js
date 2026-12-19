@@ -88,6 +88,7 @@ module.exports = {
     usage: require('./src/usage'),
     commerce: require('./src/commerce'),
     moneyReasons: require('./src/money-reasons'),
+    analytics: require('./src/analytics'),
     telemetry: require('./src/telemetry'),
     usernames: require('./src/usernames'),
     userCard: require('./src/user-card'),

@@ -67,6 +67,11 @@
         "createAiClient"
       ]
     },
+    "analytics": {
+      "object": [
+        "collect"
+      ]
+    },
     "auth": {
       "object": [
         "TOKEN_VALID_AFTER",
@@ -883,6 +888,9 @@
     "normalize": "function",
     "startCall": "function",
     "tokensPerSecond": "function"
+  },
+  "openvibe-sdk/analytics": {
+    "collect": "function"
   },
   "openvibe-sdk/app-signin": {
     "createAppSignIn": "function",

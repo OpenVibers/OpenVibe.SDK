@@ -63,6 +63,7 @@ const ENTRIES = {
     'placement.mjs': '../src/placement.js',
     'usage.mjs': '../src/usage.js',
     'resources.mjs': '../src/resources.js',
+    'analytics.mjs': '../src/analytics.js',
     'telemetry.mjs': '../src/telemetry.js',
     'cost.mjs': '../src/cost.js',
     'runtime.mjs': '../src/runtime.js',
