@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.227.0 — 2026-12-19
+
+- Add bounded server request analytics collector (#356)
+
 ## 0.226.0 — 2026-12-18
 
 - Keep process alive while createTestDb closes and cleans up (#353)
