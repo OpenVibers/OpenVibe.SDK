@@ -163,5 +163,7 @@ async function typeCheck() {
     const browser = await import('../browser/openvibe-sdk.mjs');
     await runSuite(browser, 'browser');
     await typeCheck();
+    const esm = await import('../esm/timeline.mjs');
+    assert.strictEqual(esm.createTimelineClient, require('../src/timeline').createTimelineClient, 'the ESM timeline entry shares the CJS client');
     console.log('timeline types: declarations compile for snapshot, playback text and markers');
 })().catch((err) => { console.error(err); process.exit(1); });
