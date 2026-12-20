@@ -149,13 +149,21 @@ up)
     exit 0
   fi
   docker network inspect $NET >/dev/null 2>&1 || docker network create $NET >/dev/null
-  # A reused ovsdk-pg from before --shm-size (the 64 MB default) or from before durability was off (12-19) is removed,
-  # with PgBouncer (which points at it), so both start again.
+  # A reused ovsdk-pg from before --shm-size (the 64 MB default) or from before durability was off (12-19: all three of
+  # fsync, synchronous_commit and full_page_writes) is removed with PgBouncer (which points at it), so both start again.
+  # Only what was read is judged: an inspection that fails leaves a healthy pair alone, and a removal that fails stops
+  # here, before any URL to the stale pair is printed.
   if docker inspect ovsdk-pg >/dev/null 2>&1; then
     stale=""
-    [ "$(docker inspect -f '{{.HostConfig.ShmSize}}' ovsdk-pg)" -lt 1073741824 ] && stale=1
-    case "$(docker inspect -f '{{join .Config.Cmd " "}}' ovsdk-pg)" in *fsync=off*) ;; *) stale=1 ;; esac
-    [ -n "$stale" ] && { docker rm -f -v ovsdk-pg ovsdk-pgbouncer >/dev/null 2>&1 || true; }
+    if shm=$(docker inspect -f '{{.HostConfig.ShmSize}}' ovsdk-pg 2>/dev/null) && cmd=$(docker inspect -f '{{join .Config.Cmd " "}}' ovsdk-pg 2>/dev/null); then
+      case "$shm" in ''|*[!0-9]*) ;; *) [ "$shm" -lt 1073741824 ] && stale=1 ;; esac
+      for flag in fsync=off synchronous_commit=off full_page_writes=off; do
+        case " $cmd " in *" $flag "*) ;; *) stale=1 ;; esac
+      done
+    fi
+    if [ -n "$stale" ]; then
+      docker rm -f -v ovsdk-pg ovsdk-pgbouncer >/dev/null 2>&1 || { echo 'test-services: cannot replace the stale ovsdk-pg (docker rm failed)' >&2; exit 1; }
+    fi
   fi
   # The running names, captured first: under pipefail, `docker ps | grep -q` fails when grep matches and exits before
   # docker has written its last line (SIGPIPE), and the script then rebuilt a running container (2026-11-20).
