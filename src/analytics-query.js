@@ -31,6 +31,7 @@ const LIST_OPS = new Set(['in', 'not_in']);
 const GRANULARITIES = new Set(['hour', 'day', 'week', 'month']);
 const COMPARES = new Set(['none', 'previous_period', 'previous_year']);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const HOUR = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const ZONE = /^(UTC|[A-Za-z]+\/[A-Za-z_]+)$/;
 // A person's canonical subject: an answer that carries one carries a person, not an aggregate.
@@ -39,6 +40,10 @@ const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ANSWER_FIELDS = new Set(['buckets', 'totals', 'compare', 'next_cursor', 'truncated', 'generated_at']);
 const COMPARE_FIELDS = new Set(['totals', 'buckets']);
 const BUCKET_FIELDS = new Set(['key', 'values']);
+// The classes the contract gives the kind, the client and the device.
+const KINDS = new Set(['page', 'api', 'asset', 'websocket', 'feed', 'beacon']);
+const CLIENTS = new Set(['browser', 'link', 'android', 'cli', 'api_key', 'agent', 'bot', 'unknown']);
+const DEVICES = new Set(['desktop', 'mobile', 'tablet', 'other', 'unknown']);
 const MAX_LIMIT = 1000;
 const MAX_CURSOR = 300;
 const MAX_VALUE = 300;
@@ -69,25 +74,83 @@ function isZone(name) {
     try { new Intl.DateTimeFormat('en-US', { timeZone: name }); return true; } catch { return false; }
 }
 
+/** Whether a string is a real calendar day: 2026-02-30 is not one. */
+function isDay(value) {
+    if (typeof value !== 'string' || !DAY.test(value)) return false;
+    const ms = Date.parse(`${value}T00:00:00Z`);
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value;
+}
+
+/** Whether a string is the hour a row covers: a real day, and an hour, a minute and a second that exist. */
+function isHour(value) {
+    if (typeof value !== 'string' || !HOUR.test(value)) return false;
+    const at = value.indexOf('T');
+    if (!isDay(value.slice(0, at))) return false;
+    const [hh, mm, ss] = value.slice(at + 1, -1).split(':').map(Number);
+    return hh <= 23 && mm <= 59 && ss <= 59;
+}
+
+/** A string of at most so many characters (characters, not UTF-16 code units). */
+function shortString(value, max) {
+    return typeof value === 'string' && chars(value) <= max;
+}
+
 /**
- * A day or a UTC moment, as the moment it names: 2026-02-30 is not a day. A day is that day's start, and as the end
- * of a range it is that day's end - so a window that ends on a day covers that day.
+ * The shape, the range and the length the contract gives each dimension of a row's key. A dimension that is
+ * outside its own rule is not a row the contract has.
+ */
+const DIMENSION_RULES = {
+    day: (v) => isDay(v),
+    hour: (v) => isHour(v),
+    site: (v) => shortString(v, 120),
+    route: (v) => shortString(v, 200),
+    method: (v) => shortString(v, 12),
+    status: (v) => Number.isInteger(v) && v >= 100 && v <= 599,
+    kind: (v) => KINDS.has(v),
+    client: (v) => CLIENTS.has(v),
+    device: (v) => DEVICES.has(v),
+    referrer: (v) => shortString(v, 120),
+    utm: (v) => shortString(v, 120),
+    country: (v) => shortString(v, 80),
+};
+
+/** Whether the answer carries a field at all: an absent field and a field that is null are two different things. */
+function carries(answer, field) {
+    return Object.prototype.hasOwnProperty.call(answer, field);
+}
+
+/**
+ * A day or a UTC moment, as the moment it names, at the precision it was written: the whole seconds and the
+ * fraction of a second. A day is that day's start, and as the end of a range it is that day's end - so a window
+ * that ends on a day covers that day.
  */
 function instant(value, what, endOfDay) {
     if (typeof value !== 'string') throw invalid(`${what} must be a day (YYYY-MM-DD) or a UTC moment`);
-    let ms;
     if (DAY.test(value)) {
-        ms = Date.parse(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00'}Z`);
+        const ms = Date.parse(`${value}T${endOfDay ? '23:59:59' : '00:00:00'}Z`);
         if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) throw invalid(`${what} is not a day: ${value}`);
-    } else if (MOMENT.test(value)) {
+        return { seconds: ms, frac: endOfDay ? '999' : '000' };
+    }
+    if (MOMENT.test(value)) {
         // A moment that names a day that does not exist (2026-02-30T10:00:00Z) or an hour of 24 parses to
         // another moment, so the parsed moment has to be the one that was written.
         if (!isMoment(value)) throw invalid(`${what} is not a moment: ${value}`);
-        ms = Date.parse(value);
-    } else {
-        throw invalid(`${what} must be a day (YYYY-MM-DD) or a UTC moment: ${value}`);
+        // The fraction of a second is kept as it was written: the millisecond a moment is rounded to is not the
+        // precision the contract accepts.
+        const dot = value.indexOf('.');
+        return {
+            seconds: Date.parse((dot === -1 ? value : value.slice(0, dot)) + 'Z'),
+            frac: dot === -1 ? '000' : value.slice(dot + 1, -1),
+        };
     }
-    return ms;
+    throw invalid(`${what} must be a day (YYYY-MM-DD) or a UTC moment: ${value}`);
+}
+
+/** Whether one moment is after another, compared at the precision both were written. */
+function after(a, b) {
+    if (a.seconds !== b.seconds) return a.seconds > b.seconds;
+    const width = Math.max(a.frac.length, b.frac.length);
+    return a.frac.padEnd(width, '0') > b.frac.padEnd(width, '0');
 }
 
 /** The names the query asks for: each one known, and none of them twice. */
@@ -127,7 +190,7 @@ function rangeOf(range) {
     }
     const { from, to, granularity } = range;
     if (typeof granularity !== 'string' || !GRANULARITIES.has(granularity)) throw invalid(`range.granularity is one of ${[...GRANULARITIES].join(', ')}`);
-    if (instant(from, 'range.from', false) > instant(to, 'range.to', true)) throw invalid('range.from is after range.to');
+    if (after(instant(from, 'range.from', false), instant(to, 'range.to', true))) throw invalid('range.from is after range.to');
     return { from, to, granularity };
 }
 
@@ -148,12 +211,11 @@ function bucketOf(bucket) {
     if (!bucket.key || typeof bucket.key !== 'object' || Array.isArray(bucket.key)) throw badAnswer('a bucket carries no key');
     for (const [name, value] of Object.entries(bucket.key)) {
         if (!DIMENSIONS.has(name)) throw badAnswer(`a bucket is grouped by an unknown dimension: ${name}`);
-        // What a dimension carries is a name or a number: an object in there is a row the contract does not
-        // have, and a person's subject id is a person, not an aggregate.
-        if (!(typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)))) {
-            throw badAnswer(`a bucket carries a dimension that is not a name: ${name}`);
-        }
+        // A person's subject id is a person, not an aggregate.
         if (typeof value === 'string' && SUBJECT.test(value)) throw badAnswer(`a bucket carries a person: ${name}`);
+        // Every dimension has its own shape, its own range and its own length in the contract, and a value
+        // outside that rule is not a row the contract has.
+        if (!DIMENSION_RULES[name](value)) throw badAnswer(`a bucket carries a dimension that is not the shape the contract names: ${name}`);
     }
     measures(bucket.values, 'a bucket carries no values');
     return bucket;
@@ -210,18 +272,20 @@ function createAnalyticsQueryClient(client, { baseUrl } = {}) {
                 if (!Array.isArray(answer.buckets)) throw badAnswer('the answer carries no buckets');
                 for (const bucket of answer.buckets) bucketOf(bucket);
                 measures(answer.totals, 'the answer carries no totals');
-                if (answer.compare != null) {
-                    if (typeof answer.compare !== 'object' || Array.isArray(answer.compare)) throw badAnswer('the compared period is not an object');
+                // The optional fields may be left out, but they are never null: a field that is there has to
+                // carry what the contract says it carries.
+                if (carries(answer, 'compare')) {
+                    if (!answer.compare || typeof answer.compare !== 'object' || Array.isArray(answer.compare)) throw badAnswer('the compared period is not an object');
                     for (const field of Object.keys(answer.compare)) if (!COMPARE_FIELDS.has(field)) throw badAnswer(`the compared period carries an unknown field: ${field}`);
-                    if (answer.compare.totals != null) measures(answer.compare.totals, 'the compared totals');
-                    if (answer.compare.buckets != null) {
+                    if (carries(answer.compare, 'totals')) measures(answer.compare.totals, 'the compared totals');
+                    if (carries(answer.compare, 'buckets')) {
                         if (!Array.isArray(answer.compare.buckets)) throw badAnswer('the compared buckets are not a list');
                         for (const bucket of answer.compare.buckets) bucketOf(bucket);
                     }
                 }
-                if (answer.next_cursor != null && (typeof answer.next_cursor !== 'string' || chars(answer.next_cursor) > MAX_CURSOR)) throw badAnswer('the next cursor is not a short string');
-                if (answer.truncated != null && typeof answer.truncated !== 'boolean') throw badAnswer('truncated is not a boolean');
-                if (answer.generated_at != null && !isMoment(answer.generated_at)) throw badAnswer('generated_at is not a UTC moment');
+                if (carries(answer, 'next_cursor') && (typeof answer.next_cursor !== 'string' || chars(answer.next_cursor) > MAX_CURSOR)) throw badAnswer('the next cursor is not a short string');
+                if (carries(answer, 'truncated') && typeof answer.truncated !== 'boolean') throw badAnswer('truncated is not a boolean');
+                if (carries(answer, 'generated_at') && !isMoment(answer.generated_at)) throw badAnswer('generated_at is not a UTC moment');
                 return answer;
             });
         },

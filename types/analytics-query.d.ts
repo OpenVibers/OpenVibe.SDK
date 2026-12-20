@@ -20,7 +20,9 @@ export interface AnalyticsQueryFilter {
 export interface AnalyticsQueryRange {
     /**
      * A day (YYYY-MM-DD) or a UTC moment; from is not after to, and a day as the end covers that whole day.
-     * A moment is a real one: an hour of 24 and a day that does not exist (2026-02-30) are refused.
+     * A moment is a real one: an hour of 24 and a day that does not exist (2026-02-30) are refused. The two
+     * ends are compared at the full precision the contract accepts, so a range that is reversed only in the
+     * fraction of a second is still reversed.
      */
     from: string;
     to: string;
@@ -41,12 +43,42 @@ export interface AnalyticsQueryOptions extends CallOptions {
     /** The page cursor of the last answer: at most 300 characters (characters, not UTF-16 code units). */
     cursor?: string;
 }
+export type AnalyticsQueryKind = 'page' | 'api' | 'asset' | 'websocket' | 'feed' | 'beacon';
+export type AnalyticsQueryClient = 'browser' | 'link' | 'android' | 'cli' | 'api_key' | 'agent' | 'bot' | 'unknown';
+export type AnalyticsQueryDevice = 'desktop' | 'mobile' | 'tablet' | 'other' | 'unknown';
+/**
+ * What a row is grouped by. Every dimension has the shape, the range and the length the contract gives it,
+ * and never a person: an answer that carries a person's subject id is refused, and so is a value outside
+ * its own rule.
+ */
+export interface AnalyticsQueryBucketKey {
+    /** The day the row covers (YYYY-MM-DD): a real day. */
+    day?: string;
+    /** The hour the row covers (YYYY-MM-DDTHH:MM:SSZ): a real day, and an hour, minute and second that exist. */
+    hour?: string;
+    /** The site the counts are from: at most 120 characters. */
+    site?: string;
+    /** The route template: at most 200 characters. */
+    route?: string;
+    /** The HTTP method: at most 12 characters. */
+    method?: string;
+    /** The status code: an integer from 100 to 599. */
+    status?: number;
+    /** What the request was. */
+    kind?: AnalyticsQueryKind;
+    /** The class of the caller. */
+    client?: AnalyticsQueryClient;
+    /** The class of the device. */
+    device?: AnalyticsQueryDevice;
+    /** The host the visit came from: at most 120 characters. */
+    referrer?: string;
+    /** The campaign the visit came with: at most 120 characters. */
+    utm?: string;
+    /** The country the edge saw: at most 80 characters. */
+    country?: string;
+}
 export interface AnalyticsQueryBucket {
-    /**
-     * What the row is grouped by: a name or a number, never a person - an answer that carries a person's
-     * subject id is refused, and so is a field the contract does not declare.
-     */
-    key: Partial<Record<AnalyticsQueryDimension, string | number>>;
+    key: AnalyticsQueryBucketKey;
     values: Partial<Record<AnalyticsQueryMetric, AnalyticsQueryCount>>;
 }
 export interface AnalyticsQueryTotals {
@@ -56,9 +88,13 @@ export interface AnalyticsQueryTotals {
 export interface AnalyticsQueryResult {
     buckets: AnalyticsQueryBucket[];
     totals: AnalyticsQueryTotals;
+    /** The compared period. Its fields may be left out, but they are never null. */
     compare?: { totals?: AnalyticsQueryTotals; buckets?: AnalyticsQueryBucket[] };
+    /** The next page's cursor: at most 300 characters. It may be left out, but it is never null. */
     next_cursor?: string;
+    /** Whether the answer carries the first rows only. It may be left out, but it is never null. */
     truncated?: boolean;
+    /** When the answer was drawn: a UTC moment. It may be left out, but it is never null. */
     generated_at?: string;
 }
 export function createAnalyticsQueryClient(

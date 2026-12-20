@@ -251,4 +251,80 @@ run([
         } finally { await srv.close(); }
     }],
 
+    ['a dimension that is not the shape the contract names is refused', async () => {
+        const bad = [
+            { key: { day: '2026-13-01' }, why: 'a month that does not exist' },
+            { key: { day: '2026-02-30' }, why: 'a day that does not exist' },
+            { key: { day: '2026-12-1' }, why: 'a day that is not a shape' },
+            { key: { hour: '2026-12-19T24:00:00Z' }, why: 'an hour of 24' },
+            { key: { hour: '2026-12-19T10:60:00Z' }, why: 'a minute of 60' },
+            { key: { hour: '2026-12-19T10:00:00.000Z' }, why: 'a fraction the contract does not allow' },
+            { key: { status: 99 }, why: 'a status under 100' },
+            { key: { status: 600 }, why: 'a status over 599' },
+            { key: { status: '200' }, why: 'a status that is not a number' },
+            { key: { status: 200.5 }, why: 'a status that is not a whole number' },
+            { key: { kind: 'page-ish' }, why: 'a kind that is not in the list' },
+            { key: { client: 'robot' }, why: 'a client that is not in the list' },
+            { key: { device: 'watch' }, why: 'a device that is not in the list' },
+            { key: { site: 's'.repeat(121) }, why: 'a site over 120 characters' },
+            { key: { route: 'r'.repeat(201) }, why: 'a route over 200 characters' },
+            { key: { method: 'M'.repeat(13) }, why: 'a method over 12 characters' },
+            { key: { referrer: 'r'.repeat(121) }, why: 'a referrer over 120 characters' },
+            { key: { utm: 'u'.repeat(121) }, why: 'a campaign over 120 characters' },
+            { key: { country: 'c'.repeat(81) }, why: 'a country over 80 characters' },
+        ];
+        for (const { key, why } of bad) {
+            const srv = await network((req, res) => send(res, 200, { buckets: [{ key, values: { views: 12 } }], totals: { views: 120 } }));
+            try {
+                await assert.rejects(() => analytics(srv).query({ metrics: ['views'], range: RANGE }),
+                    (err) => err.code === 'sdk.bad_response', why);
+            } finally { await srv.close(); }
+        }
+        // The compared period is held to the same rules as the period it is compared with.
+        const compared = await network((req, res) => send(res, 200, {
+            ...ANSWER, compare: { totals: { views: 100 }, buckets: [{ key: { status: 99 }, values: { views: 3 } }] },
+        }));
+        try {
+            await assert.rejects(() => analytics(compared).query({ metrics: ['views'], range: RANGE }),
+                (err) => err.code === 'sdk.bad_response', 'a status under 100 in the compared period');
+        } finally { await compared.close(); }
+    }],
+
+    ['an optional field that is null is a refusal', async () => {
+        const nulls = [
+            { compare: null },
+            { compare: { totals: null } },
+            { compare: { buckets: null } },
+            { next_cursor: null },
+            { truncated: null },
+            { generated_at: null },
+        ];
+        for (const extra of nulls) {
+            const srv = await network((req, res) => send(res, 200, { ...ANSWER, ...extra }));
+            try {
+                await assert.rejects(() => analytics(srv).query({ metrics: ['views'], range: RANGE }),
+                    (err) => err.code === 'sdk.bad_response', JSON.stringify(extra));
+            } finally { await srv.close(); }
+        }
+        // A field that is left out is not a field that is null.
+        const bare = await network((req, res) => send(res, 200, { buckets: [], totals: { views: 120 } }));
+        try {
+            const answer = await analytics(bare).query({ metrics: ['views'], range: RANGE });
+            assert.deepStrictEqual(Object.keys(answer).sort(), ['buckets', 'totals'], 'the answer carries only what it declares');
+        } finally { await bare.close(); }
+    }],
+
+    ['a range that is reversed only in the fraction is refused', async () => {
+        const srv = await network();
+        try {
+            const a = analytics(srv);
+            // Both ends parse to the same millisecond, so only the precision they were written at tells them apart.
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00.0009Z', to: '2026-12-19T10:00:00.0001Z', granularity: 'day' } }), TypeError);
+            // A range that is in order is still in order.
+            const answer = await a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00.0001Z', to: '2026-12-19T10:00:00.0009Z', granularity: 'day' } });
+            assert.ok(answer && answer.buckets, 'the range in order goes out');
+            assert.strictEqual(srv.requests.length, 1, 'only the range in order left the client');
+        } finally { await srv.close(); }
+    }],
+
 ]);
