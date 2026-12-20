@@ -39,7 +39,7 @@ export function due(options?: { now?: number; days?: number }): { id: string; na
 export function scan(options: { root: string; dirs: readonly string[]; ignore?: readonly (RegExp | string)[] }): { host: string; file: string; line: number }[];
 /** The smallest group of people a public number may describe; callers may raise it, never lower it. */
 export const MIN_PUBLIC_PEOPLE: number;
-export interface PublicAggregateRow { group: string; people: number; events: number }
+export interface PublicAggregateRow { group: string | number; people: number; events: number }
 /** Public numbers from raw event rows: aggregates only, small counts hidden, opted-out people excluded. */
 export function publicAggregate<T>(rows: readonly T[] | null | undefined, options: {
     groupOf: (row: T) => unknown;

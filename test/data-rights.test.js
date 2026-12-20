@@ -114,6 +114,16 @@ test('publicAggregate: anonymous rows count as events, never as people; ungroupe
     assert.deepEqual(r.publicAggregate(null, opts), []);
 });
 
+test('publicAggregate: numeric buckets (hourly summaries) keep their type and value', () => {
+    const rows = [];
+    for (const hour of [2026122010, 2026122009]) {
+        for (const who of ['a', 'b', 'c', 'd', 'e']) rows.push({ hour, who });
+    }
+    const out = r.publicAggregate(rows, { groupOf: (x) => x.hour, subjectOf: (x) => x.who });
+    assert.deepEqual(out.map((g) => g.group), [2026122009, 2026122010], 'buckets come back as the numbers they went in as, in order');
+    assert.equal(typeof out[0].group, 'number');
+});
+
 test('hideSmallCounts: pre-aggregated public numbers pass only at or above the floor', () => {
     const groups = [{ group: 'a', people: 4, events: 40 }, { group: 'b', people: 5, events: 50 }, { group: 'c', people: 9, events: 90 }];
     assert.deepEqual(r.hideSmallCounts(groups).map((g) => g.group), ['b', 'c']);

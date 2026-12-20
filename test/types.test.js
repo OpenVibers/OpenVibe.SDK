@@ -146,6 +146,30 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['data-rights declarations compile: a public group may be a numeric bucket, never forced to string', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'data-rights').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { publicAggregate, hideSmallCounts, PublicAggregateRow } from '${imp}';`,
+                `declare const rows: { hour: number; site: string; who: string }[];`,
+                `const hourly: PublicAggregateRow[] = publicAggregate(rows, { groupOf: (r) => r.hour, subjectOf: (r) => r.who });`,
+                `const gs: (string | number)[] = hourly.map((g) => g.group);`,
+                `// @ts-expect-error a bucket may be a number: assigning the group to a string must not compile`,
+                `const forced: string = hourly[0].group;`,
+                `const bySite = publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => r.who });`,
+                `const kept = hideSmallCounts(bySite);`,
+                `void [gs, forced, kept];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the data-rights declarations match the runtime group types');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['copied contract types match openvibe-contracts', async () => {
         const candidates = [
             path.join(ROOT, 'node_modules/openvibe-contracts/generated/typescript/index.d.ts'),
