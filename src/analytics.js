@@ -9,6 +9,12 @@ const { createClient } = require('./core/client');
 const KINDS = new Set(['page', 'api', 'asset', 'websocket', 'feed', 'beacon']);
 const CLIENTS = new Set(['browser', 'link', 'android', 'cli', 'api_key', 'agent', 'bot', 'unknown']);
 const DEVICES = new Set(['desktop', 'mobile', 'tablet', 'other', 'unknown']);
+// The ingest's own rules (OpenVibe.Network, server/analytics/p1-store.js): an event that breaks one of them is
+// refused as a whole, so the SDK holds the same line before it spends the bearer on it.
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const VISITOR = /^[a-f0-9]{64}$/;
+const COUNTRY = /^[A-Z]{2}$/;
+const MAX_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 const HTTP_METHODS = new Set(METHODS);
 const UTM_KEYS = ['source', 'medium', 'campaign', 'term', 'content'];
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -430,14 +436,18 @@ function collect(options = {}) {
 }
 
 /**
- * One analytics event from an app or an agent, in the same shape the server collector sends
- * (plan-analytics-1219, P2: apps and agents report the same way, with their own token). The
- * caller says what happened; this builds the event and posts it to the same ingest endpoint.
- * Nothing is kept here: no token, no visitor id, no address.
+ * One analytics event, in the same shape the server collector sends (plan-analytics-1219, P2). The
+ * caller says what happened; this builds the event and posts it to the same ingest endpoint. Nothing
+ * is kept here: no token, no visitor id, no address.
  *
- *   await report({ site, token, kind, clientClass, route, method, status, durationMs, bytes,
+ *   await report({ site, serviceToken, kind, clientClass, route, method, status, durationMs, bytes,
  *     deviceClass, country, referrerHost, utm, visitor, session, account, anonymous })
  *     -> { delivered: boolean, status: number }
+ *
+ * **The bearer is the service's own.** The ingest grant belongs to a service principal, so the token
+ * here is that service's bearer for the `network.analytics.ingest` grant, and the site is one of
+ * that service's own sites. An app or an agent has no such grant of its own: it is reported by the
+ * service that runs it, with that service's token.
  *
  * The ingest accepts OTHER as the method for a client that is not making an HTTP request (a
  * command line, an agent turn), and it counts bots apart, so the caller says which it is.
@@ -445,8 +455,11 @@ function collect(options = {}) {
 async function report(options = {}) {
     const ingestUrl = options.ingestUrl ?? process.env.ANALYTICS_INGEST_URL;
     if (!ingestUrl) return { delivered: false, status: 0 };
-    const token = options.token;
-    if (typeof token !== 'string' || !token || /\s/.test(token)) throw invalid('token');
+    // The same check the collector makes before it asks the network for anything: https, or http on an
+    // explicit loopback host. A bearer never travels to an address that is not one of those.
+    const endpoint = endpointFor(ingestUrl);
+    const serviceToken = options.serviceToken;
+    if (typeof serviceToken !== 'string' || !serviceToken || /\s/.test(serviceToken)) throw invalid('service token');
     const site = hostname(options.site);
     if (!site) throw invalid('site');
     const kind = options.kind ?? 'api';
@@ -461,35 +474,58 @@ async function report(options = {}) {
     if (!Number.isInteger(status) || status < 100 || status > 599) throw invalid('status');
     const route = options.route ?? null;
     if (route != null && !ROUTE.test(route)) throw invalid('route');
-    const account = options.account ?? null;
-    if (account != null && !SUBJECT.test(account)) throw invalid('account');
+    const id = options.id ?? randomUUID();
+    if (!UUID_V4.test(String(id))) throw invalid('id');
+    // The ingest counts whole milliseconds; a fractional one is rounded here, never refused for it.
+    const durationMs = options.durationMs ?? 0;
+    if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > MAX_DURATION_MS) throw invalid('duration');
+    const bytes = options.bytes ?? null;
+    if (bytes != null && (!Number.isSafeInteger(bytes) || bytes < 0)) throw invalid('bytes');
+    const country = options.country ?? null;
+    if (country != null && (!COUNTRY.test(country) || country === 'XX')) throw invalid('country');
+    // An anonymous event carries no attribution at all: the data is stripped before it is looked at, so a
+    // caller that sends an account with an anonymous event does not have it refused for what it is not.
     const anonymous = options.anonymous === true;
+    const account = anonymous ? null : (options.account ?? null);
+    if (account != null && !SUBJECT.test(account)) throw invalid('account');
+    const visitor = anonymous ? null : (options.visitor ?? null);
+    if (visitor != null && !VISITOR.test(visitor)) throw invalid('visitor');
+    const session = anonymous ? null : (options.session ?? null);
+    if (session != null && !UUID_V4.test(session)) throw invalid('session');
+    // The host is sent the way the ingest reads it: lower case and without a trailing dot.
+    const referrerHost = anonymous || options.referrerHost == null ? null : hostname(options.referrerHost);
+    if (!anonymous && options.referrerHost != null && !referrerHost) throw invalid('referrer host');
+    const utm = anonymous ? {} : (options.utm ?? {});
+    if (!utm || typeof utm !== 'object' || Array.isArray(utm)) throw invalid('utm');
+    for (const [key, value] of Object.entries(utm)) {
+        if (!UTM_KEYS.includes(key) || typeof value !== 'string' || !UTM_VALUE.test(value)) throw invalid('utm');
+    }
     const event = {
-        id: options.id ?? randomUUID(),
+        id,
         time: new Date(options.now ?? Date.now()).toISOString(),
         site,
         route,
         method,
         status,
-        duration_ms: options.durationMs ?? 0,
-        bytes: options.bytes ?? null,
+        duration_ms: Math.round(durationMs),
+        bytes,
         kind,
         client_class: clientClass,
         device_class: deviceClass,
-        referrer_host: anonymous ? null : (options.referrerHost ?? null),
-        utm: anonymous ? {} : (options.utm ?? {}),
-        country: options.country ?? null,
-        visitor: anonymous ? null : (options.visitor ?? null),
-        session: anonymous ? null : (options.session ?? null),
-        account: anonymous ? null : account,
+        referrer_host: referrerHost,
+        utm,
+        country,
+        visitor,
+        session,
+        account,
         anonymous,
     };
     const fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     const timeoutMs = limit(options.timeoutMs ?? 3000, 1, 30000, 'timeoutMs');
-    const response = await fetch(ingestUrl, {
+    const response = await fetch(endpoint.href, {
         method: 'POST',
         redirect: 'error',
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + serviceToken },
         body: JSON.stringify({ events: [event] }),
         signal: AbortSignal.timeout(timeoutMs),
     });
