@@ -54,5 +54,24 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
         await assert.rejects(timeline.signals({}), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response', `malformed signals answer refused: ${JSON.stringify(badBody).slice(0, 80)}`);
     }
 
+    // Browser bundle parity: the same signals call on the browser build's timeline client.
+    {
+        const browser = await import('../browser/openvibe-sdk.mjs');
+        const bseen = [];
+        const bclient = browser.createClient({
+            baseUrls: { media: 'https://media.example' },
+            audiences: { media: 'openvibe.media' },
+            token: 'owner-token',
+            retries: 0,
+            fetch: async (url, init) => { bseen.push({ url: String(url), init }); return json(answer); },
+        });
+        const btimeline = bclient.timeline(OBJECT);
+        assert.strictEqual(typeof btimeline.signals, 'function', 'browser timeline.signals exists');
+        assert.deepStrictEqual(await btimeline.signals({ kinds: ['speech', 'markers'], from: 0, to: 60000, bucket_ms: 5000 }), answer);
+        assert.ok(bseen[0].url.includes(`/v1/timelines/${OBJECT}/signals?`), `browser query: ${bseen[0].url}`);
+        await assert.rejects(btimeline.signals({ kinds: ['vision'] }), TypeError, 'browser signals refuses unknown kind');
+        await assert.rejects(btimeline.signals({ from: -1 }), TypeError, 'browser signals refuses negative from');
+    }
+
     console.log('timeline-signals.test.js passed');
 })().catch((err) => { console.error(err); process.exit(1); });
