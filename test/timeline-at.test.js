@@ -62,5 +62,26 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
         await assert.rejects(timeline.at(T0 + 2500), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response', `malformed at answer refused: ${JSON.stringify(badBody)}`);
     }
 
+    // Browser bundle parity: the same at() locator on the browser build's timeline client.
+    {
+        const browser = await import('../browser/openvibe-sdk.mjs');
+        const bseen = [];
+        const bclient = browser.createClient({
+            baseUrls: { media: 'https://media.example' },
+            audiences: { media: 'openvibe.media' },
+            token: 'owner-token',
+            retries: 0,
+            fetch: async (url, init) => { bseen.push({ url: String(url), init }); return json(inRange); },
+        });
+        const btimeline = bclient.timeline(OBJECT);
+        assert.strictEqual(typeof btimeline.at, 'function', 'browser timeline.at exists');
+        assert.deepStrictEqual(await btimeline.at(T0 + 2500), inRange);
+        assert.ok(bseen[0].url.includes(`/v1/timelines/${OBJECT}/at?at=${T0 + 2500}`), `browser epoch form: ${bseen[0].url}`);
+        assert.deepStrictEqual(await btimeline.at(new Date(T0 + 2500)), inRange);
+        assert.deepStrictEqual(await btimeline.at(ISO(T0 + 2500)), inRange);
+        await assert.rejects(btimeline.at('not-a-date'), TypeError, 'browser at refuses unparseable input');
+        await assert.rejects(btimeline.at(-1), TypeError, 'browser at refuses negative epoch');
+    }
+
     console.log('timeline-at.test.js passed');
 })().catch((err) => { console.error(err); process.exit(1); });
