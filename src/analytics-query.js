@@ -33,6 +33,12 @@ const COMPARES = new Set(['none', 'previous_period', 'previous_year']);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const ZONE = /^(UTC|[A-Za-z]+\/[A-Za-z_]+)$/;
+// A person's canonical subject: an answer that carries one carries a person, not an aggregate.
+const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+// The fields the answer declares, and the fields a bucket and a compared period declare.
+const ANSWER_FIELDS = new Set(['buckets', 'totals', 'compare', 'next_cursor', 'truncated', 'generated_at']);
+const COMPARE_FIELDS = new Set(['totals', 'buckets']);
+const BUCKET_FIELDS = new Set(['key', 'values']);
 const MAX_LIMIT = 1000;
 const MAX_CURSOR = 300;
 const MAX_VALUE = 300;
@@ -46,6 +52,23 @@ function badAnswer(what) {
     return new OpenVibeError({ code: 'sdk.bad_response', message: `openvibe-sdk/analytics-query: ${what}` });
 }
 
+/** How many characters a string has: the contract counts characters, not UTF-16 code units. */
+function chars(value) {
+    return Array.from(String(value)).length;
+}
+
+/** Whether a string is a real UTC moment: 24:00:00 and 2026-02-30T10:00:00Z both name another day. */
+function isMoment(value) {
+    if (typeof value !== 'string' || !MOMENT.test(value)) return false;
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19);
+}
+
+/** Whether a name is a time zone the platform knows: the Intl database is the list. */
+function isZone(name) {
+    try { new Intl.DateTimeFormat('en-US', { timeZone: name }); return true; } catch { return false; }
+}
+
 /**
  * A day or a UTC moment, as the moment it names: 2026-02-30 is not a day. A day is that day's start, and as the end
  * of a range it is that day's end - so a window that ends on a day covers that day.
@@ -57,8 +80,10 @@ function instant(value, what, endOfDay) {
         ms = Date.parse(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00'}Z`);
         if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) throw invalid(`${what} is not a day: ${value}`);
     } else if (MOMENT.test(value)) {
+        // A moment that names a day that does not exist (2026-02-30T10:00:00Z) or an hour of 24 parses to
+        // another moment, so the parsed moment has to be the one that was written.
+        if (!isMoment(value)) throw invalid(`${what} is not a moment: ${value}`);
         ms = Date.parse(value);
-        if (!Number.isFinite(ms)) throw invalid(`${what} is not a moment: ${value}`);
     } else {
         throw invalid(`${what} must be a day (YYYY-MM-DD) or a UTC moment: ${value}`);
     }
@@ -87,10 +112,10 @@ function filterOf(filter) {
     if (typeof op !== 'string' || !OPS.has(op)) throw invalid(`a filter names an unknown op: ${op}`);
     if (LIST_OPS.has(op)) {
         if (!Array.isArray(value) || !value.length || value.length > MAX_LIST) throw invalid(`a filter with ${op} takes a list of 1-${MAX_LIST} values`);
-        for (const v of value) if (typeof v !== 'string' || v.length > MAX_VALUE) throw invalid(`a filter value is at most ${MAX_VALUE} characters`);
+        for (const v of value) if (typeof v !== 'string' || chars(v) > MAX_VALUE) throw invalid(`a filter value is at most ${MAX_VALUE} characters`);
         return { field, op, value: value.slice() };
     }
-    if (typeof value !== 'string' || value.length > MAX_VALUE) throw invalid(`a filter value is at most ${MAX_VALUE} characters`);
+    if (typeof value !== 'string' || chars(value) > MAX_VALUE) throw invalid(`a filter value is at most ${MAX_VALUE} characters`);
     return { field, op, value };
 }
 
@@ -119,9 +144,16 @@ function measures(values, what) {
 /** One row: what it is grouped by (never a person) and the measures it carries. */
 function bucketOf(bucket) {
     if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) throw badAnswer('a bucket is not an object');
+    for (const field of Object.keys(bucket)) if (!BUCKET_FIELDS.has(field)) throw badAnswer(`a bucket carries an unknown field: ${field}`);
     if (!bucket.key || typeof bucket.key !== 'object' || Array.isArray(bucket.key)) throw badAnswer('a bucket carries no key');
-    for (const name of Object.keys(bucket.key)) {
+    for (const [name, value] of Object.entries(bucket.key)) {
         if (!DIMENSIONS.has(name)) throw badAnswer(`a bucket is grouped by an unknown dimension: ${name}`);
+        // What a dimension carries is a name or a number: an object in there is a row the contract does not
+        // have, and a person's subject id is a person, not an aggregate.
+        if (!(typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)))) {
+            throw badAnswer(`a bucket carries a dimension that is not a name: ${name}`);
+        }
+        if (typeof value === 'string' && SUBJECT.test(value)) throw badAnswer(`a bucket carries a person: ${name}`);
     }
     measures(bucket.values, 'a bucket carries no values');
     return bucket;
@@ -155,6 +187,7 @@ function createAnalyticsQueryClient(client, { baseUrl } = {}) {
             }
             if (timezone != null) {
                 if (typeof timezone !== 'string' || !ZONE.test(timezone)) throw invalid('timezone is UTC or a zone like Europe/Berlin');
+                if (!isZone(timezone)) throw invalid(`timezone is not a zone: ${timezone}`);
                 body.timezone = timezone;
             }
             if (limit != null) {
@@ -162,7 +195,7 @@ function createAnalyticsQueryClient(client, { baseUrl } = {}) {
                 body.limit = limit;
             }
             if (cursor != null) {
-                if (typeof cursor !== 'string' || !cursor.length || cursor.length > MAX_CURSOR) throw invalid(`cursor is at most ${MAX_CURSOR} characters`);
+                if (typeof cursor !== 'string' || !cursor.length || chars(cursor) > MAX_CURSOR) throw invalid(`cursor is at most ${MAX_CURSOR} characters`);
                 body.cursor = cursor;
             }
             return client.json({
@@ -171,16 +204,24 @@ function createAnalyticsQueryClient(client, { baseUrl } = {}) {
                 redirect: 'error', idempotent: true, idempotencyKey: false, signal,
             }).then((answer) => {
                 if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw badAnswer('the answer is not an object');
+                // Only the fields the answer declares: a field nobody declared is a field nobody knows, and the
+                // answer carries aggregates only.
+                for (const field of Object.keys(answer)) if (!ANSWER_FIELDS.has(field)) throw badAnswer(`the answer carries an unknown field: ${field}`);
                 if (!Array.isArray(answer.buckets)) throw badAnswer('the answer carries no buckets');
                 for (const bucket of answer.buckets) bucketOf(bucket);
                 measures(answer.totals, 'the answer carries no totals');
                 if (answer.compare != null) {
                     if (typeof answer.compare !== 'object' || Array.isArray(answer.compare)) throw badAnswer('the compared period is not an object');
+                    for (const field of Object.keys(answer.compare)) if (!COMPARE_FIELDS.has(field)) throw badAnswer(`the compared period carries an unknown field: ${field}`);
                     if (answer.compare.totals != null) measures(answer.compare.totals, 'the compared totals');
-                    if (answer.compare.buckets != null) for (const bucket of answer.compare.buckets) bucketOf(bucket);
+                    if (answer.compare.buckets != null) {
+                        if (!Array.isArray(answer.compare.buckets)) throw badAnswer('the compared buckets are not a list');
+                        for (const bucket of answer.compare.buckets) bucketOf(bucket);
+                    }
                 }
-                if (answer.next_cursor != null && (typeof answer.next_cursor !== 'string' || answer.next_cursor.length > MAX_CURSOR)) throw badAnswer('the next cursor is not a short string');
+                if (answer.next_cursor != null && (typeof answer.next_cursor !== 'string' || chars(answer.next_cursor) > MAX_CURSOR)) throw badAnswer('the next cursor is not a short string');
                 if (answer.truncated != null && typeof answer.truncated !== 'boolean') throw badAnswer('truncated is not a boolean');
+                if (answer.generated_at != null && !isMoment(answer.generated_at)) throw badAnswer('generated_at is not a UTC moment');
                 return answer;
             });
         },

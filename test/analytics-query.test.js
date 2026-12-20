@@ -168,4 +168,87 @@ run([
                 (err) => err.code === 'sdk.bad_response');
         } finally { await srv.close(); }
     }],
+
+    ['an answer that carries a field nobody declared is refused', async () => {
+        const withField = await network((req, res) => send(res, 200, { ...ANSWER, rows: [{ person: 'usr_01J8Z5RQ4M6T7V8X9Y0Z1A2B3C' }] }));
+        try {
+            await assert.rejects(() => analytics(withField).query({ metrics: ['views'], range: RANGE }),
+                (err) => err.code === 'sdk.bad_response');
+        } finally { await withField.close(); }
+        const withCompareField = await network((req, res) => send(res, 200, { ...ANSWER, compare: { totals: {}, person: 'usr_01J8Z5RQ4M6T7V8X9Y0Z1A2B3C' } }));
+        try {
+            await assert.rejects(() => analytics(withCompareField).query({ metrics: ['views'], range: RANGE }),
+                (err) => err.code === 'sdk.bad_response');
+        } finally { await withCompareField.close(); }
+        const withBucketField = await network((req, res) => send(res, 200, { buckets: [{ key: { day: '2026-12-01' }, values: { views: 12 }, visitor: 'a1b2' }], totals: { views: 120 } }));
+        try {
+            await assert.rejects(() => analytics(withBucketField).query({ metrics: ['views'], range: RANGE }),
+                (err) => err.code === 'sdk.bad_response');
+        } finally { await withBucketField.close(); }
+    }],
+
+    ['a malformed comparison bucket is a refusal, not a crash', async () => {
+        const srv = await network((req, res) => send(res, 200, { ...ANSWER, compare: { buckets: { not: 'a list' } } }));
+        try {
+            await assert.rejects(() => analytics(srv).query({ metrics: ['views'], range: RANGE }),
+                (err) => err.code === 'sdk.bad_response');
+        } finally { await srv.close(); }
+    }],
+
+    ['a dimension that is not a name is refused', async () => {
+        const withObject = await network((req, res) => send(res, 200, { buckets: [{ key: { day: { person: 'x' } }, values: { views: 12 } }], totals: { views: 120 } }));
+        try {
+            await assert.rejects(() => analytics(withObject).query({ metrics: ['views'], range: RANGE }),
+                (err) => err.code === 'sdk.bad_response');
+        } finally { await withObject.close(); }
+        const withPerson = await network((req, res) => send(res, 200, { buckets: [{ key: { site: 'usr_01J8Z5RQ4M6T7V8X9Y0Z1A2B3C' }, values: { views: 12 } }], totals: { views: 120 } }));
+        try {
+            await assert.rejects(() => analytics(withPerson).query({ metrics: ['views'], range: RANGE }),
+                (err) => err.code === 'sdk.bad_response');
+        } finally { await withPerson.close(); }
+    }],
+
+    ['a moment that names a day that does not exist never reaches the network', async () => {
+        const srv = await network();
+        try {
+            const a = analytics(srv);
+            // Both parse to another moment, so both have to be refused before the request.
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-02-30T10:00:00Z', to: '2026-12-19', granularity: 'day' } }), TypeError);
+            // The window allows it (the hour of 24 is the start of the next day), so only the moment itself
+            // can refuse it.
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-19T24:00:00Z', to: '2026-12-20', granularity: 'day' } }), TypeError);
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00Z', to: '2026-02-30', granularity: 'day' } }), TypeError);
+            assert.strictEqual(srv.requests.length, 0, 'no request left the client');
+        } finally { await srv.close(); }
+    }],
+
+    ['a zone nobody has never reaches the network', async () => {
+        const srv = await network();
+        try {
+            const a = analytics(srv);
+            assert.throws(() => a.query({ metrics: ['views'], range: RANGE, timezone: 'Mars/Phobos' }), TypeError);
+            assert.throws(() => a.query({ metrics: ['views'], range: RANGE, timezone: 'Nowhere/Special' }), TypeError);
+            assert.strictEqual(srv.requests.length, 0, 'no request left the client');
+        } finally { await srv.close(); }
+    }],
+
+    ['a name of emoji is as long as it looks', async () => {
+        const srv = await network();
+        try {
+            const a = analytics(srv);
+            const name = '🌍'.repeat(300);              // 300 characters, 600 UTF-16 code units
+            await a.query({ metrics: ['views'], filters: [{ field: 'route', op: 'eq', value: name }], range: RANGE });
+            assert.strictEqual(JSON.parse(srv.requests.at(-1).body.toString()).filters[0].value, name, 'the name reached the network whole');
+            await a.query({ metrics: ['views'], filters: [{ field: 'route', op: 'in', value: [name, 'x'] }], range: RANGE });
+            const list = JSON.parse(srv.requests.at(-1).body.toString()).filters[0].value;
+            assert.strictEqual(list.length, 2, 'the list has both names');
+            assert.strictEqual(list[0], name, 'the long name reached the network whole');
+            await a.query({ metrics: ['views'], range: RANGE, cursor: name });
+            assert.strictEqual(JSON.parse(srv.requests.at(-1).body.toString()).cursor, name, 'the cursor reached the network whole');
+            // One character too many is refused, counted in characters.
+            assert.throws(() => a.query({ metrics: ['views'], filters: [{ field: 'route', op: 'eq', value: '🌍'.repeat(301) }], range: RANGE }), TypeError);
+            assert.throws(() => a.query({ metrics: ['views'], range: RANGE, cursor: '🌍'.repeat(301) }), TypeError);
+        } finally { await srv.close(); }
+    }],
+
 ]);
