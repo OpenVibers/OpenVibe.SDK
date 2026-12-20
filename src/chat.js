@@ -68,17 +68,18 @@ function readEmbeds(message) {
 const MCP_TOOLS = [
     {
         name: 'chat_archive_search',
-        description: 'Search the public OpenVibe.Chat archive (global chat and public rooms; removed, private and opted-out messages are never returned). Returns messages with their permalink refs (/logs/m/<ref>) and a cursor for older results.',
+        description: 'Search the public OpenVibe.Chat archive (global chat, public rooms and the relay logs: what people said in public on Twitch, Kick, YouTube and RobotStreamer; removed, private and opted-out messages are never returned). Returns messages with their permalink refs (/logs/m/<ref>) and a cursor for older results.',
         inputSchema: {
             type: 'object',
             properties: {
                 q: { type: 'string', minLength: 1, description: 'Whole-word search words.' },
-                scope: { type: 'string', enum: ['global', 'room'], description: 'Global chat or public rooms. Live channel archives are not available yet.' },
+                scope: { type: 'string', enum: ['global', 'room', 'relay'], description: 'Global chat, public rooms, or relay logs (public chat on other platforms). Live channel archives are not available yet.' },
                 roomSlug: { type: 'string', description: 'Standalone room slug (with scope=room or no scope).' },
                 serverSlug: { type: 'string', description: 'Public server slug; required with channelSlug.' },
                 channelSlug: { type: 'string', description: 'A public server channel slug (needs serverSlug; a server room, never a Live username).' },
+                relayChannel: { type: 'string', minLength: 1, maxLength: 120, description: 'With scope=relay and a platform: one channel on that platform (a RobotStreamer robot id, a Twitch channel).' },
                 person: { type: 'string' },
-                platform: { type: 'string' },
+                platform: { type: 'string', description: 'Relay platform: twitch, kick, youtube (yt) or rs (robotstreamer).' },
                 after: { type: 'string' },
                 before: { type: 'string' },
                 cursor: { type: 'string' },
@@ -86,7 +87,9 @@ const MCP_TOOLS = [
                 limit: { type: 'integer', minimum: 1, maximum: 200 },
             },
             required: ['q'],
-            dependentRequired: { channelSlug: ['serverSlug'] },
+            dependentRequired: { channelSlug: ['serverSlug'], relayChannel: ['platform'] },
+            // A relay channel only means something in the relay logs: it needs scope relay as well as a platform.
+            dependentSchemas: { relayChannel: { required: ['scope', 'platform'], properties: { scope: { const: 'relay' } } } },
             additionalProperties: false,
         },
     },
@@ -111,20 +114,28 @@ function createChatClient(client, defaults = {}) {
     };
     const archiveListQuery = (query, verb) => {
         const q = archiveQuery(query);
-        if (q.scope !== undefined && !['global', 'room', 'channel'].includes(q.scope)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: scope must be global, room or channel` });
+        if (q.scope !== undefined && !['global', 'room', 'channel', 'relay'].includes(q.scope)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: scope must be global, room, channel or relay` });
         if (q.order !== undefined && !['asc', 'desc'].includes(q.order)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: order must be asc or desc` });
         if (q.limit !== undefined && (!Number.isInteger(q.limit) || q.limit < 1)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: limit must be a positive integer` });
         const roomFilter = q.roomSlug || q.serverSlug || q.channelSlug;
-        if (q.scope === 'channel' && roomFilter) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: Live channel scope cannot be combined with roomSlug, serverSlug or channelSlug` });
+        // Chat tests presence, not truthiness (an empty roomSlug is still a room filter): a filter is given when the request
+        // builder sends it, so undefined, null and false (which it leaves out, src/core/client.js) are not filters.
+        const sent = (v) => v !== undefined && v !== null && v !== false;
+        const roomGiven = [q.roomSlug, q.serverSlug, q.channelSlug].some(sent);
+        if (q.scope === 'channel' && (roomGiven || q.relayChannel !== undefined)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: Live channel scope cannot be combined with room or relay filters` });
         if (q.channel != null && q.scope !== 'channel') throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channel names a Live username and requires scope=channel` });
         if (q.scope === 'channel') throw new OpenVibeError({ code: 'chat.archive_channel_unsupported', message: `${verb}: Live channel archives are not available yet` });
-        if (q.scope === 'global' && roomFilter) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: room or server-channel filters need scope=room or no scope, not scope=global` });
+        if (q.scope === 'relay' && roomGiven) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: relay scope cannot be combined with roomSlug, serverSlug or channelSlug` });
+        if (q.relayChannel !== undefined && (q.scope !== 'relay' || typeof q.platform !== 'string' || !q.platform.trim() || typeof q.relayChannel !== 'string' || !q.relayChannel.trim() || q.relayChannel.length > 120)) {
+            throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: relayChannel needs scope=relay, a platform and a channel of 1 to 120 characters` });
+        }
+        if (q.scope === 'global' && roomGiven) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: room or server-channel filters need scope=room or no scope, not scope=global` });
         if (q.roomSlug && q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: roomSlug names a standalone room; pair serverSlug with channelSlug instead` });
         if (q.channelSlug && !q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channelSlug is a server room channel and needs serverSlug` });
         return q;
     };
     const archive = {
-        /** Keyset-paged Global or public room archive messages. Anonymous unless opts.token/chatToken is given. */
+        /** Keyset-paged Global, public room and relay-log archive messages (scope relay, platform, relayChannel). Anonymous unless opts.token/chatToken is given. */
         messages: async (query = {}, o = {}) => archiveCall({ path: '/api/v1/archive/messages', query: archiveListQuery(query, 'archive.messages') }, o),
         /** Whole-word search over the public archive; q is required (a string is accepted as q). Anonymous unless opts.token/chatToken is given. */
         search: async (query = {}, o = {}) => {
@@ -136,7 +147,7 @@ function createChatClient(client, defaults = {}) {
         /** One public archived message with its neighbours ({ context }); null when it is not (or no longer) public. Anonymous by default. */
         message: async (id, query = {}, o = {}) => {
             const ref = String(id == null ? '' : id);
-            if (!/^[cr][0-9]+$/.test(ref)) throw new OpenVibeError({ code: 'chat.archive_ref_invalid', message: 'archive.message: ref must look like c<id> or r<id>' });
+            if (!/^[crl][0-9]+$/.test(ref)) throw new OpenVibeError({ code: 'chat.archive_ref_invalid', message: 'archive.message: ref must look like c<id>, r<id> or l<id> (a relay log message)' });
             const q = typeof query === 'number' ? { context: query } : archiveQuery(query);
             if (q.context !== undefined && (!Number.isInteger(q.context) || q.context < 0)) throw new OpenVibeError({ code: 'chat.archive_context_invalid', message: 'archive.message: context must be a non-negative integer' });
             return orNull(archiveCall({ path: `/api/v1/archive/messages/${enc(ref)}`, query: q }, o));
@@ -164,7 +175,7 @@ function createChatClient(client, defaults = {}) {
             const a = archiveQuery(args);
             const query = {};
             // Forward the reserved Live field to validation too; omitting it would broaden a direct MCP call.
-            for (const k of ['q', 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'person', 'platform', 'after', 'before', 'cursor', 'order', 'limit']) {
+            for (const k of ['q', 'scope', 'roomSlug', 'serverSlug', 'channelSlug', 'channel', 'relayChannel', 'person', 'platform', 'after', 'before', 'cursor', 'order', 'limit']) {
                 if (a[k] !== undefined) query[k] = a[k];
             }
             return archive.search(query, o);
