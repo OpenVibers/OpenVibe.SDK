@@ -21,7 +21,8 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
 });
 
 async function runSuite(mod, label) {
-    const { createClient, OpenVibeError } = mod;
+    const { createClient } = mod;
+    const isErr = (e, code, status) => e && e.name === 'OpenVibeError' && e.code === code && (status === undefined || e.status === status);
     const createClipClient = (mod.clip && mod.clip.createClipClient) || clipModule.createClipClient;
     const clipsOf = (c) => createClipClient(c);
     const makeClient = (reply) => {
@@ -95,20 +96,20 @@ async function runSuite(mod, label) {
             accepted({ clip_object_id: 'bad' }),
         ]) {
             const { client } = makeClient(() => json(bad, 202));
-            await assert.rejects(clipsOf(client).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => e instanceof OpenVibeError && e.code === 'sdk.bad_response', JSON.stringify(bad));
+            await assert.rejects(clipsOf(client).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => isErr(e, 'sdk.bad_response'), JSON.stringify(bad));
         }
         const { client: wrongStatus } = makeClient(() => json(accepted(), 200));
-        await assert.rejects(clipsOf(wrongStatus).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => e instanceof OpenVibeError && e.code === 'sdk.bad_response');
+        await assert.rejects(clipsOf(wrongStatus).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => isErr(e, 'sdk.bad_response'));
         const { client: mismatched } = makeClient(() => json(ready({ clip_object_id: 'med_22222222222222222222222222' })));
-        await assert.rejects(clipsOf(mismatched).status(CLIP), (e) => e instanceof OpenVibeError && e.code === 'sdk.bad_response');
+        await assert.rejects(clipsOf(mismatched).status(CLIP), (e) => isErr(e, 'sdk.bad_response'));
         const { client: html } = makeClient(() => new Response('<html>', { status: 202, headers: { 'content-type': 'text/html' } }));
-        await assert.rejects(clipsOf(html).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => e instanceof OpenVibeError && e.code === 'sdk.bad_response');
+        await assert.rejects(clipsOf(html).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => isErr(e, 'sdk.bad_response'));
     }
 
     // Server refusals surface as the client's normal OpenVibeError with status preserved.
     {
         const { client } = makeClient(() => json({ type: 'https://openvibe.media/problems/timeline.window_unavailable', status: 422, code: 'timeline.window_unavailable', detail: 'no verified window' }, 422));
-        await assert.rejects(clipsOf(client).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => e instanceof OpenVibeError && e.status === 422 && e.code === 'timeline.window_unavailable');
+        await assert.rejects(clipsOf(client).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => isErr(e, 'timeline.window_unavailable', 422));
     }
 
     console.log(`clip sdk (${label}): createClipClient create(ELAPSED/UTC)+status, generated Idempotency-Key, local validation, strict response checks pass`);

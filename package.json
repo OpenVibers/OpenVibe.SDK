@@ -446,12 +446,6 @@
       "import": "./esm/transcript.mjs",
       "default": "./src/transcript.js"
     },
-    "./clip": {
-      "types": "./types/clip.d.ts",
-      "browser": "./src/clip.js",
-      "import": "./esm/clip.mjs",
-      "default": "./src/clip.js"
-    },
     "./menu": {
       "types": "./types/menu.d.ts",
       "browser": null,

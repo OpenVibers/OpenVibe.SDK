@@ -1056,9 +1056,6 @@
     "severityOf": "function",
     "urlsOf": "function"
   },
-  "openvibe-sdk/clip": {
-    "createClipClient": "function"
-  },
   "openvibe-sdk/code-mode": {
     "LIMITS": {
       "object": [
