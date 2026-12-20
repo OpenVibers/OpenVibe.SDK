@@ -8,6 +8,7 @@ const { createClient } = require('./core/client');
 
 const KINDS = new Set(['page', 'api', 'asset', 'websocket', 'feed', 'beacon']);
 const CLIENTS = new Set(['browser', 'link', 'android', 'cli', 'api_key', 'agent', 'bot', 'unknown']);
+const DEVICES = new Set(['desktop', 'mobile', 'tablet', 'other', 'unknown']);
 const HTTP_METHODS = new Set(METHODS);
 const UTM_KEYS = ['source', 'medium', 'campaign', 'term', 'content'];
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -428,4 +429,71 @@ function collect(options = {}) {
     });
 }
 
-module.exports = { collect };
+/**
+ * One analytics event from an app or an agent, in the same shape the server collector sends
+ * (plan-analytics-1219, P2: apps and agents report the same way, with their own token). The
+ * caller says what happened; this builds the event and posts it to the same ingest endpoint.
+ * Nothing is kept here: no token, no visitor id, no address.
+ *
+ *   await report({ site, token, kind, clientClass, route, method, status, durationMs, bytes,
+ *     deviceClass, country, referrerHost, utm, visitor, session, account, anonymous })
+ *     -> { delivered: boolean, status: number }
+ *
+ * The ingest accepts OTHER as the method for a client that is not making an HTTP request (a
+ * command line, an agent turn), and it counts bots apart, so the caller says which it is.
+ */
+async function report(options = {}) {
+    const ingestUrl = options.ingestUrl ?? process.env.ANALYTICS_INGEST_URL;
+    if (!ingestUrl) return { delivered: false, status: 0 };
+    const token = options.token;
+    if (typeof token !== 'string' || !token || /\s/.test(token)) throw invalid('token');
+    const site = hostname(options.site);
+    if (!site) throw invalid('site');
+    const kind = options.kind ?? 'api';
+    if (!KINDS.has(kind)) throw invalid('kind');
+    const clientClass = options.clientClass ?? 'unknown';
+    if (!CLIENTS.has(clientClass)) throw invalid('client class');
+    const deviceClass = options.deviceClass ?? 'unknown';
+    if (!DEVICES.has(deviceClass)) throw invalid('device class');
+    const method = options.method ?? 'POST';
+    if (!HTTP_METHODS.has(method) && method !== 'OTHER') throw invalid('method');
+    const status = options.status ?? 200;
+    if (!Number.isInteger(status) || status < 100 || status > 599) throw invalid('status');
+    const route = options.route ?? null;
+    if (route != null && !ROUTE.test(route)) throw invalid('route');
+    const account = options.account ?? null;
+    if (account != null && !SUBJECT.test(account)) throw invalid('account');
+    const anonymous = options.anonymous === true;
+    const event = {
+        id: options.id ?? randomUUID(),
+        time: new Date(options.now ?? Date.now()).toISOString(),
+        site,
+        route,
+        method,
+        status,
+        duration_ms: options.durationMs ?? 0,
+        bytes: options.bytes ?? null,
+        kind,
+        client_class: clientClass,
+        device_class: deviceClass,
+        referrer_host: anonymous ? null : (options.referrerHost ?? null),
+        utm: anonymous ? {} : (options.utm ?? {}),
+        country: options.country ?? null,
+        visitor: anonymous ? null : (options.visitor ?? null),
+        session: anonymous ? null : (options.session ?? null),
+        account: anonymous ? null : account,
+        anonymous,
+    };
+    const fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+    const timeoutMs = limit(options.timeoutMs ?? 3000, 1, 30000, 'timeoutMs');
+    const response = await fetch(ingestUrl, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+        body: JSON.stringify({ events: [event] }),
+        signal: AbortSignal.timeout(timeoutMs),
+    });
+    response.body?.cancel().catch(noop);
+    return { delivered: response.status === 202, status: response.status };
+}
+module.exports = { collect, report };

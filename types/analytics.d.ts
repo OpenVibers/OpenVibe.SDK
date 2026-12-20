@@ -94,6 +94,35 @@ export interface AnalyticsMiddleware<Req extends AnalyticsRequest, Res extends A
     stop(): Promise<void>;
 }
 
+
+export interface AnalyticsReportOptions {
+    site: string;
+    token: string;
+    ingestUrl?: string;
+    kind?: AnalyticsKind;
+    clientClass?: AnalyticsClientClass;
+    deviceClass?: AnalyticsDeviceClass;
+    route?: string | null;
+    method?: string | null;
+    status?: number;
+    durationMs?: number;
+    bytes?: number | null;
+    country?: string | null;
+    referrerHost?: string | null;
+    utm?: Partial<Record<AnalyticsUtmKey, string>>;
+    visitor?: string | null;
+    session?: string | null;
+    account?: string | null;
+    anonymous?: boolean;
+    id?: string;
+    now?: number;
+    timeoutMs?: number;
+    fetch?: typeof fetch;
+}
+
+/** One analytics event from an app or an agent, in the same shape the server collector sends. */
+export function report(options: AnalyticsReportOptions): Promise<{ delivered: boolean; status: number }>;
+
 /** Server-only, best-effort analytics for Express responses. */
 export function collect<Req extends AnalyticsRequest = AnalyticsRequest, Res extends AnalyticsResponse = AnalyticsResponse>(
     options?: AnalyticsOptions<Req, Res>,
