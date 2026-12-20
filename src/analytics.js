@@ -37,7 +37,9 @@ function limit(value, min, max, name) {
 }
 
 function hostname(value) {
-    if (typeof value !== 'string' || value.length > 254) return null;
+    // The ingest's host rule: at most 253 characters (a name of 254 is refused by the ingest, which reads the
+    // same rule).
+    if (typeof value !== 'string' || value.length > 253) return null;
     const host = value.toLowerCase().replace(/\.$/, '');
     const labels = host.split('.');
     return labels.length >= 2 && /^[a-z]/.test(labels.at(-1)) && labels.every((label) => DNS_LABEL.test(label)) ? host : null;
@@ -472,37 +474,53 @@ async function report(options = {}) {
     if (!HTTP_METHODS.has(method) && method !== 'OTHER') throw invalid('method');
     const status = options.status ?? 200;
     if (!Number.isInteger(status) || status < 100 || status > 599) throw invalid('status');
+    // The ingest reads the fields as they are: a route that is an array is not a route, and a host, a visitor,
+    // a session, an account, a country or an id that is not a string is not one either.
     const route = options.route ?? null;
-    if (route != null && !ROUTE.test(route)) throw invalid('route');
+    if (route != null && (typeof route !== 'string' || !ROUTE.test(route))) throw invalid('route');
     const id = options.id ?? randomUUID();
-    if (!UUID_V4.test(String(id))) throw invalid('id');
+    if (typeof id !== 'string' || !UUID_V4.test(id)) throw invalid('id');
     // The ingest counts whole milliseconds; a fractional one is rounded here, never refused for it.
     const durationMs = options.durationMs ?? 0;
     if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > MAX_DURATION_MS) throw invalid('duration');
     const bytes = options.bytes ?? null;
     if (bytes != null && (!Number.isSafeInteger(bytes) || bytes < 0)) throw invalid('bytes');
     const country = options.country ?? null;
-    if (country != null && (!COUNTRY.test(country) || country === 'XX')) throw invalid('country');
+    if (country != null && (typeof country !== 'string' || !COUNTRY.test(country) || country === 'XX')) throw invalid('country');
     // An anonymous event carries no attribution at all: the data is stripped before it is looked at, so a
     // caller that sends an account with an anonymous event does not have it refused for what it is not.
     const anonymous = options.anonymous === true;
     const account = anonymous ? null : (options.account ?? null);
-    if (account != null && !SUBJECT.test(account)) throw invalid('account');
+    if (account != null && (typeof account !== 'string' || !SUBJECT.test(account))) throw invalid('account');
     const visitor = anonymous ? null : (options.visitor ?? null);
-    if (visitor != null && !VISITOR.test(visitor)) throw invalid('visitor');
+    if (visitor != null && (typeof visitor !== 'string' || !VISITOR.test(visitor))) throw invalid('visitor');
     const session = anonymous ? null : (options.session ?? null);
-    if (session != null && !UUID_V4.test(session)) throw invalid('session');
+    if (session != null && (typeof session !== 'string' || !UUID_V4.test(session))) throw invalid('session');
     // The host is sent the way the ingest reads it: lower case and without a trailing dot.
     const referrerHost = anonymous || options.referrerHost == null ? null : hostname(options.referrerHost);
     if (!anonymous && options.referrerHost != null && !referrerHost) throw invalid('referrer host');
     const utm = anonymous ? {} : (options.utm ?? {});
     if (!utm || typeof utm !== 'object' || Array.isArray(utm)) throw invalid('utm');
-    for (const [key, value] of Object.entries(utm)) {
+    // The ingest knows five utm keys: a map with more is refused before its keys are read one by one.
+    const keys = Object.keys(utm);
+    if (keys.length > UTM_KEYS.length) throw invalid('utm');
+    for (const key of keys) {
+        const value = utm[key];
         if (!UTM_KEYS.includes(key) || typeof value !== 'string' || !UTM_VALUE.test(value)) throw invalid('utm');
     }
+    const clock = Date.now();
+    const at = options.now ?? clock;
+    if (typeof at !== 'number' || !Number.isFinite(at)) throw invalid('time');
+    const moment = new Date(at);
+    if (Number.isNaN(moment.getTime())) throw invalid('time');
+    // The ingest keeps thirty days and takes five minutes of the future: an event outside that window is refused
+    // as a whole, so it is refused here too.
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const from = Math.floor(clock / DAY_MS) * DAY_MS - 29 * DAY_MS;
+    if (moment.getTime() < from || moment.getTime() > clock + 5 * 60 * 1000) throw invalid('time');
     const event = {
         id,
-        time: new Date(options.now ?? Date.now()).toISOString(),
+        time: moment.toISOString(),
         site,
         route,
         method,

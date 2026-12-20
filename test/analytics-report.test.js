@@ -16,6 +16,44 @@ const FIELDS = 'id time site route method status duration_ms bytes kind client_c
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TIME = Date.parse('2026-12-19T03:00:00.000Z');
 
+// The ingest's own rules (OpenVibe.Network, server/analytics/p1-store.js): an event that breaks one of them is
+// refused as a whole. This is a port of that validator, so an emitted event is checked by the rules of the reader
+// that will get it and not by this SDK's own idea of them.
+const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const ISO_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+const ROUTE_RE = /^\/[A-Za-z0-9_:/.*{}@+-]{0,199}$/;
+const UTM_VALUE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_+-]{0,99}$/;
+const UTM_KEYS = ['source', 'medium', 'campaign', 'term', 'content'];
+const DAY_MS = 86400000;
+
+function ingestAccepts(event, now = Date.now()) {
+    if (!event || typeof event !== 'object' || Array.isArray(event)) return false;
+    if (Object.keys(event).length !== FIELDS.length || !FIELDS.every((k) => Object.hasOwn(event, k))) return false;
+    if (typeof event.id !== 'string' || !UUID_RE.test(event.id)) return false;
+    if (typeof event.time !== 'string' || !ISO_RE.test(event.time)) return false;
+    if (typeof event.site !== 'string' || !HOST_RE.test(event.site)) return false;
+    if (event.route !== null && (typeof event.route !== 'string' || !ROUTE_RE.test(event.route))) return false;
+    if (typeof event.method !== 'string') return false;
+    if (!Number.isInteger(event.status) || event.status < 100 || event.status > 599) return false;
+    if (!Number.isInteger(event.duration_ms) || event.duration_ms < 0 || event.duration_ms > 604800000) return false;
+    if (event.bytes !== null && (!Number.isSafeInteger(event.bytes) || event.bytes < 0)) return false;
+    if (typeof event.kind !== 'string' || typeof event.client_class !== 'string' || typeof event.device_class !== 'string') return false;
+    if (event.referrer_host !== null && (typeof event.referrer_host !== 'string' || !HOST_RE.test(event.referrer_host))) return false;
+    if (!event.utm || typeof event.utm !== 'object' || Array.isArray(event.utm)) return false;
+    if (event.country !== null && (typeof event.country !== 'string' || !/^[A-Z]{2}$/.test(event.country) || event.country === 'XX')) return false;
+    if (event.visitor !== null && (typeof event.visitor !== 'string' || !/^[a-f0-9]{64}$/.test(event.visitor))) return false;
+    if (event.session !== null && (typeof event.session !== 'string' || !UUID_RE.test(event.session))) return false;
+    if (event.account !== null && (typeof event.account !== 'string' || !SUBJECT_RE.test(event.account))) return false;
+    if (typeof event.anonymous !== 'boolean') return false;
+    if (event.anonymous && (event.visitor || event.session || event.account || event.referrer_host || Object.keys(event.utm).length)) return false;
+    if (Object.entries(event.utm).some(([k, v]) => !UTM_KEYS.includes(k) || typeof v !== 'string' || !UTM_VALUE_RE.test(v))) return false;
+    const time = Date.parse(event.time);
+    const from = Math.floor(now / DAY_MS) * DAY_MS - 29 * DAY_MS;
+    if (!Number.isFinite(time) || time < from || time > now + 5 * 60000 || new Date(time).toISOString() !== event.time) return false;
+    return true;
+}
 function stub(status = 202) {
     const sent = [];
     const fetch = async (url, init) => { sent.push({ url, init }); return new Response(null, { status }); };
@@ -145,7 +183,39 @@ run([
         assert.deepStrictEqual(res, { delivered: false, status: 0 });
         assert.strictEqual(sent.length, 0);
     }],
-    ['the ESM build carries the named export', async () => {
+    ['the emitted event passes the validator that will read it', async () => {
+        const { sent, fetch } = stub();
+        await report({
+            ingestUrl: INGEST, site: 'openvibe.test', serviceToken: 'service-token', kind: 'api', clientClass: 'cli',
+            route: '/v1/tools/run', method: 'OTHER', status: 204, durationMs: 42, bytes: 128, deviceClass: 'desktop',
+            country: 'NL', utm: { source: 'news' }, referrerHost: 'example.test', visitor: 'a'.repeat(64),
+            session: '11111111-1111-4111-8111-111111111111', account: 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV', now: TIME, fetch,
+        });
+        const ev = JSON.parse(sent[0].init.body).events[0];
+        assert.equal(ingestAccepts(ev), true, 'the ingest would accept the event');
+    }],
+    ['the events the ingest refuses are refused here', async () => {
+        const { sent, fetch } = stub();
+        const base = { ingestUrl: INGEST, site: 'openvibe.test', serviceToken: 'service-token', fetch };
+        const host253 = 'a'.repeat(63) + '.' + 'b'.repeat(63) + '.' + 'c'.repeat(63) + '.' + 'd'.repeat(61);
+        const host254 = 'a'.repeat(63) + '.' + 'b'.repeat(63) + '.' + 'c'.repeat(63) + '.' + 'd'.repeat(62);
+        await assert.rejects(() => report({ ...base, referrerHost: host254 }), /referrer host/, 'a host of 254 characters is refused');
+        await assert.rejects(() => report({ ...base, route: ['/api'] }), /route/, 'a route that is an array is refused');
+        await assert.rejects(() => report({ ...base, now: 0 }), /time/, 'a time of zero is outside the window');
+        await assert.rejects(() => report({ ...base, now: Date.now() + 10 * 60 * 1000 }), /time/, 'and so is one ten minutes ahead');
+        await assert.rejects(() => report({ ...base, visitor: ['a'.repeat(64)] }), /visitor/);
+        await assert.rejects(() => report({ ...base, session: ['11111111-1111-4111-8111-111111111111'] }), /session/);
+        await assert.rejects(() => report({ ...base, account: ['usr_01ARZ3NDEKTSV4RRFFQ69G5FAV'] }), /account/);
+        await assert.rejects(() => report({ ...base, country: ['NL'] }), /country/);
+        await assert.rejects(() => report({ ...base, id: ['11111111-1111-4111-8111-111111111111'] }), /id/);
+        await assert.rejects(() => report({ ...base, utm: { source: 'a', medium: 'b', campaign: 'c', term: 'd', content: 'e', extra: 'f' } }), /utm/);
+        assert.strictEqual(sent.length, 0, 'none of them left');
+
+        // a host of 253 characters is the longest the ingest reads
+        const { sent: sent2, fetch: fetch2 } = stub();
+        await report({ ...base, fetch: fetch2, referrerHost: host253, now: TIME });
+        assert.equal(ingestAccepts(JSON.parse(sent2[0].init.body).events[0]), true, 'and the ingest takes it');
+    }],    ['the ESM build carries the named export', async () => {
         const mod = await import('../esm/analytics.mjs');
         assert.strictEqual(typeof mod.report, 'function', 'the ESM build exports report by name');
         assert.strictEqual(typeof mod.collect, 'function', 'and still exports collect');
