@@ -153,11 +153,6 @@
         "verifyTelegram"
       ]
     },
-    "clip": {
-      "object": [
-        "createClipClient"
-      ]
-    },
     "codes": {
       "object": [
         "createCodesClient"
