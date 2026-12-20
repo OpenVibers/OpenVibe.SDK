@@ -36,9 +36,33 @@ function sanitizeProps(props) {
         if (!PROP_KEY.test(key)) continue;
         if (value === null || typeof value === 'boolean' ||
             (typeof value === 'number' && Number.isFinite(value)) ||
-            (typeof value === 'string' && value.length <= 100)) out[key] = value;
+            (typeof value === 'string' && value.length <= 100 && !identifyingString(value))) out[key] = value;
     }
     return out;
+}
+
+/**
+ * A string that could carry a person or an account — email, URL, subject/visitor/session id, embedded
+ * or whole — never rides a product row. The anonymous-data promise covers route and property strings,
+ * not only the id fields.
+ */
+function identifyingString(value) {
+    return typeof value === 'string' && (
+        /usr_[0-9A-HJKMNP-TV-Z]{26}/.test(value) ||
+        /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(value) ||
+        /\b[0-9a-f]{64}\b/.test(value) || /\b[0-9a-f]{32}\b/.test(value) ||
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) || value.includes('://'));
+}
+
+/** A product route must be a template (literals and :params), never a concrete path carrying an id. */
+function trackRoute(value) {
+    const route = routeTemplate(value);
+    if (!route) return null;
+    for (const segment of route.split('/')) {
+        if (!segment || segment === '*' || /^:[A-Za-z0-9_]+$/.test(segment) || /^\{[A-Za-z0-9_]+\}$/.test(segment)) continue;
+        if (!/^[\w.~-]+$/.test(segment) || identifyingString(segment) || /^[0-9a-f]{16,}$/i.test(segment)) return null;
+    }
+    return route;
 }
 const SESSION_GAP = 30 * 60 * 1000;
 const MAX_DURATION = 7 * 24 * 60 * 60 * 1000;
@@ -295,6 +319,7 @@ function collect(options = {}) {
     });
 
     const queue = [];
+    const productQueue = [];
     const sessions = new Map();
     const observed = new WeakSet();
     let keyDate, dailyKey;
@@ -309,11 +334,11 @@ function collect(options = {}) {
     timer.unref();
 
     function stats() {
-        return { captured, delivered, dropped, failedBatches, buffered: queue.length + sending };
+        return { captured, delivered, dropped, failedBatches, buffered: queue.length + productQueue.length + sending };
     }
 
     function schedule() {
-        if (immediate || inFlight || stopped || queue.length < batchSize || performance.now() < retryNotBefore) return;
+        if (immediate || inFlight || stopped || (queue.length < batchSize && productQueue.length < batchSize) || performance.now() < retryNotBefore) return;
         immediate = setImmediate(() => {
             immediate = undefined;
             flush();
@@ -323,23 +348,30 @@ function collect(options = {}) {
 
     function flush(shutdown = false) {
         if (inFlight) return inFlight;
-        if (!queue.length || (stopped && !shutdown)) return Promise.resolve();
+        if ((!queue.length && !productQueue.length) || (stopped && !shutdown)) return Promise.resolve();
         const events = queue.splice(0, batchSize);
-        sending = events.length;
-        inFlight = Promise.resolve().then(async () => {
-            try {
-                const response = await client.request({ url: endpoint.href, method: 'POST', json: { events }, redirect: 'error', idempotencyKey: false });
-                if (response.status !== 202) throw invalid('ingest acknowledgement');
-                delivered += events.length;
-            } catch {
-                dropped += events.length;
-                failedBatches++;
-                retryNotBefore = performance.now() + intervalMs;
-            } finally {
-                sending = 0;
-                inFlight = null;
-                schedule();
+        const products = productQueue.splice(0, batchSize);
+        sending = events.length + products.length;
+        inFlight = (async () => {
+            // Capture rows and product rows travel in separate requests, capture first: Network's
+            // ingest contract today rejects a whole batch carrying product fields, and one track()
+            // call must never be able to drop ordinary analytics riding in the same request.
+            for (const batch of [events, products]) {
+                if (!batch.length) continue;
+                try {
+                    const response = await client.request({ url: endpoint.href, method: 'POST', json: { events: batch }, redirect: 'error', idempotencyKey: false });
+                    if (response.status !== 202) throw invalid('ingest acknowledgement');
+                    delivered += batch.length;
+                } catch {
+                    dropped += batch.length;
+                    failedBatches++;
+                    retryNotBefore = performance.now() + intervalMs;
+                }
             }
+        })().finally(() => {
+            sending = 0;
+            inFlight = null;
+            schedule();
         });
         return inFlight;
     }
@@ -352,8 +384,9 @@ function collect(options = {}) {
         stopPromise = (async () => {
             await inFlight;
             await flush(true);
-            dropped += queue.length;
+            dropped += queue.length + productQueue.length;
             queue.length = 0;
+            productQueue.length = 0;
             sessions.clear();
             dailyKey = undefined;
         })();
@@ -446,22 +479,25 @@ function collect(options = {}) {
     };
     /**
      * A product event (plan-analytics module 4): what a page view cannot say — went live, message
-     * sent, checkout — on the same batched pipeline as request capture. `props` is a flat scalar
-     * map (sanitized: bad keys/values dropped, at most 20 entries); `opts` may carry the validated
-     * route/client/device/account/visitor/session the event is about, or `anonymous: true` to strip
-     * identity and attribution like a DNT request. An invalid name throws (a programmer error, as in
-     * the server tracker's trackEvent); a full buffer or a stopped collector returns false.
+     * sent, checkout — on the same batched pipeline as request capture, but flushed in its own
+     * batches so a product row can never sink ordinary analytics (Network's ingest contract rejects
+     * product fields today; see flush()). `props` is a flat scalar map (sanitized: bad keys/values
+     * and identifying strings dropped, at most 20 entries); `opts` may carry the validated
+     * route (a template, never a concrete id path)/client/device/account/visitor/session the event
+     * is about, or `anonymous: true` to strip identity and attribution like a DNT request. An
+     * invalid name throws (a programmer error, as in the server tracker's trackEvent); a full
+     * buffer or a stopped collector returns false.
      */
     function track(name, props = {}, opts = {}) {
         const event = trackName(name);
         if (stopped) return false;
-        if (queue.length + sending >= maxBuffered) { dropped++; return false; }
+        if (queue.length + productQueue.length + sending >= maxBuffered) { dropped++; return false; }
         const o = opts && typeof opts === 'object' ? opts : {};
         const anonymous = o.anonymous === true;
-        queue.push({
+        productQueue.push({
             id: randomUUID(), time: new Date(now()).toISOString(), site,
             event, props: sanitizeProps(props),
-            route: routeTemplate(o.route), method: null, status: null, duration_ms: null, bytes: null,
+            route: trackRoute(o.route), method: null, status: null, duration_ms: null, bytes: null,
             kind: 'beacon',
             client_class: CLIENTS.has(o.clientClass) ? o.clientClass : 'unknown',
             device_class: DEVICE_CLASSES.has(o.deviceClass) ? o.deviceClass : 'unknown',

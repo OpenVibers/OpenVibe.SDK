@@ -450,4 +450,56 @@ run([
         await middleware.stop();
         assert.equal(middleware.track('went_live', {}), false, 'a stopped collector accepts nothing');
     }],
+    ['track(): product rows never sink ordinary analytics against a Network-faithful validator', async () => {
+        // Mirrors Network p1-store.validateBatch on the points that discriminate the contract: exact
+        // 17-field rows, non-null method/status/duration, known kind/client/device enums, and
+        // anonymous rows carrying no ids. Ordinary-only, product-only and mixed windows are all run
+        // against it (the permissive sink above always returns 202 and proved none of this).
+        const FIELDS = 'id time site route method status duration_ms bytes kind client_class device_class referrer_host utm country visitor session account anonymous'.split(' ');
+        const KINDS = new Set('page api asset websocket feed beacon'.split(' '));
+        const CLIENTS = new Set('browser link android cli api_key agent bot unknown'.split(' '));
+        const DEVICES = new Set('desktop mobile tablet other unknown'.split(' '));
+        const networkAccepts = (events) => Array.isArray(events) && events.length >= 1 && events.length <= 100 && events.every((e) =>
+            e && Object.keys(e).length === FIELDS.length && FIELDS.every((k) => Object.hasOwn(e, k)) &&
+            UUID.test(e.id) && KINDS.has(e.kind) && CLIENTS.has(e.client_class) && DEVICES.has(e.device_class) &&
+            typeof e.method === 'string' && Number.isInteger(e.status) && e.status >= 100 && e.status <= 599 &&
+            Number.isInteger(e.duration_ms) && typeof e.anonymous === 'boolean' &&
+            (!e.anonymous || (!e.visitor && !e.session && !e.account)));
+        const sent = [];
+        const middleware = collect({
+            ingestUrl: `https://network.test${PATH}`, site: SITE, visitorKey: new Uint8Array(32).fill(23),
+            now: () => TIME, getServiceToken: () => 'fixture-service-token', flushIntervalMs: 60000,
+            async fetch(_url, init) {
+                const body = JSON.parse(init.body);
+                const ok = networkAccepts(body.events);
+                sent.push({ ok, events: body.events });
+                return new Response(null, { status: ok ? 202 : 400 });
+            },
+        });
+        try {
+            emit(middleware);
+            await middleware.flush();
+            assert.deepEqual(sent.map((s) => [s.ok, s.events.length]), [[true, 1]], 'ordinary capture alone is accepted');
+            assert.equal(middleware.track('checkout.completed', { plan: 'pro' }), true);
+            await middleware.flush();
+            assert.deepEqual(sent.map((s) => [s.ok, s.events.length]), [[true, 1], [false, 1]], 'a product row alone drops only itself');
+            emit(middleware);
+            assert.equal(middleware.track('went_live', { title: 'Launch' }), true);
+            await middleware.flush();
+            assert.deepEqual(sent.slice(2).map((s) => [s.ok, s.events.length]), [[true, 1], [false, 1]],
+                'mixed window: capture batch lands, product batch separate');
+            assert.equal(sent[2].events[0].route, '/items/:slug');
+            assert.equal(middleware.stats().delivered, 2, 'track() can no longer drop ordinary analytics');
+            const { middleware: permissive, all } = setup();
+            permissive.track('page.shared', { email: 'someone@example.com', ref: 'https://example.com/x', who: ACCOUNT, plan: 'pro' },
+                { anonymous: true, visitor: 'b'.repeat(64), route: `/u/${ACCOUNT}` });
+            permissive.track('went_live', { note: `owner ${ACCOUNT} here` }, { route: '/streams/0123456789abcdef0123456789abcdef' });
+            await permissive.flush();
+            const [anon, named] = all();
+            assert.deepEqual([anon.route, anon.props, anon.visitor, anon.account], [null, { plan: 'pro' }, null, null],
+                'anonymous rows carry no ids in route or props either');
+            assert.deepEqual([named.route, named.props], [null, {}], 'concrete id paths and id-bearing strings drop');
+            await permissive.stop();
+        } finally { await middleware.stop(); }
+    }],
 ]);
