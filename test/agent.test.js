@@ -7,7 +7,7 @@ const http = require('http');
 const { discover, fetchTwin, searchSite } = require('../src/agent');
 
 const MANIFEST = { id: 'guide', name: 'Guide', home: 'https://guide.example/', openapi: 'https://guide.example/openapi.json', docs: 'https://guide.example/docs', mcp: { url: 'https://guide.example/mcp' } };
-const CATALOG = { linkset: [{ anchor: 'https://guide.example/', 'service-desc': [{ href: 'https://guide.example/openapi.json', type: 'application/vnd.oai.openapi+json' }], self: [{ href: 'https://guide.example/' }] }] };
+const CATALOG = { linkset: [{ anchor: 'https://guide.example/', 'service-desc': [{ href: 'https://guide.example/openapi.json', type: 'application/vnd.oai.openapi+json' }], search: [{ href: '/.well-known/search' }], self: [{ href: 'https://guide.example/' }] }] };
 const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupdated: "2026-12-20"\nsignal: search=yes, ai-input=yes, ai-train=yes\ntokens: 42\n---\n\n# Guide\n\nHello from the twin.\n`;
 
 (async () => {
@@ -23,10 +23,24 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
             res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Signal': 'search=yes, ai-input=yes, ai-train=yes', 'X-Markdown-Tokens': '42', ETag: '"tw1"' });
             return res.end(TWIN);
         }
+        if (url.pathname === '/guide-crlf.md') {
+            res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+            return res.end('---\r\ntitle: "A \\"quoted\\" title"\r\ncanonical: "https://guide.example/crlf"\r\nupdated: null\r\nsignal: search=yes, ai-input=yes, ai-train=yes\r\ntokens: notanumber\r\n---\r\n\r\n# CRLF twin\r\n');
+        }
+        if (url.pathname === '/guide-html.md') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            return res.end('<html><body>a portal page, not a twin</body></html>');
+        }
+        if (url.pathname === '/guide-truncated.md') {
+            res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Length': '9999' });
+            res.write('---\ntitle: "cut off"\n');
+            setTimeout(() => req.socket.destroy(), 20);
+            return;
+        }
         if (url.pathname === '/.well-known/search') {
             if (url.searchParams.get('q') === 'unindexed') { res.writeHead(503, { 'Retry-After': '60' }); return res.end('not indexed'); }
             res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
-            return res.end('# Search results for: "robots"\n\n## /guide (score: 0.95)\n\nRobots may crawl twins.\n\n---\n\n## /api (score: 0.5)\n\nThe API surface.\n\n---\n');
+            return res.end('# Search results for: "robots"\n\n## /guide (score: 0.95)\n\n## Notes\n\nRobots may crawl twins.\n\n---\n\n## /api (score: 0.5)\n\nThe API surface.\n\n---\n');
         }
         res.writeHead(404, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ code: 'not_found', detail: 'no such well-known file' }));
@@ -43,6 +57,7 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
 
         const missing = await discover('nonexistent-host.invalid');
         assert.equal(missing.manifest, null, 'a host with no agent.json discovers as empty, not an exception');
+        assert.equal(missing.searchEndpoint, null, 'no advertised search relation, no invented endpoint');
 
         const twin = await fetchTwin(`http://${host}/guide.md`);
         assert.equal(twin.title, 'Guide');
@@ -56,12 +71,21 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
         const cached = await fetchTwin(`http://${host}/guide.md`, { etag: '"tw1"' });
         assert.equal(cached.notModified, true, 'a matching ETag answers 304 notModified');
 
+        const crlf = await fetchTwin(`http://${host}/guide-crlf.md`);
+        assert.equal(crlf.title, 'A "quoted" title', 'JSON-escaped frontmatter titles unescape');
+        assert.equal(crlf.updated, null, 'a null date reads as null, not the string "null"');
+        assert.equal(crlf.tokens, null, 'a non-numeric token count reads as null, never NaN');
+        assert.equal(crlf.signal, 'search=yes, ai-input=yes, ai-train=yes', 'CRLF frontmatter parses');
+        await assert.rejects(() => fetchTwin(`http://${host}/guide-html.md`), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.bad_response', 'an HTML answer is not accepted as Markdown');
+        await assert.rejects(() => fetchTwin(`http://${host}/guide-truncated.md`), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.network_error', 'an interrupted twin body is a typed network error, not a raw one');
+
         const search = await searchSite(`http://${host}`, 'robots');
         assert.equal(search.indexed, true);
-        assert.equal(search.results.length, 2);
+        assert.equal(search.retryAfter, null, 'a successful search still carries retryAfter');
+        assert.equal(search.results.length, 2, 'an ordinary ## heading inside a passage does not split it');
         assert.equal(search.results[0].path, '/guide');
         assert.equal(search.results[0].score, 0.95);
-        assert.ok(search.results[0].passage.includes('Robots may crawl'));
+        assert.ok(search.results[0].passage.includes('## Notes') && search.results[0].passage.includes('Robots may crawl'), search.results[0].passage);
         assert.equal(search.results[0].url, `http://${host}/guide`);
 
         const unindexed = await searchSite(`http://${host}`, 'unindexed');
@@ -70,6 +94,44 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
         assert.deepEqual(unindexed.results, []);
 
         await assert.rejects(() => fetchTwin(`http://${host}/nope.md`), (err) => err.status === 404, 'a missing twin is a typed 404');
+
+        // A host whose well-known paths fall back to an HTML portal: the manifest card reads as
+        // absent, but the sibling catalog/mcp cards survive — and the catalog is only served to a
+        // request negotiating the RFC 9727 media type.
+        const CATALOG2 = { linkset: [{ anchor: 'https://portal.example/', search: [{ href: '/.well-known/search' }] }] };
+        let catalogAccept = null;
+        const portal = http.createServer((req, res) => {
+            const url = new URL(req.url, 'http://127.0.0.1');
+            if (url.pathname === '/.well-known/agent.json') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<html><body>portal home</body></html>'); }
+            if (url.pathname === '/.well-known/api-catalog') {
+                catalogAccept = req.headers.accept || '';
+                if (!catalogAccept.includes('linkset+json')) { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<html><body>portal home</body></html>'); }
+                res.writeHead(200, { 'Content-Type': 'application/linkset+json' }); return res.end(JSON.stringify(CATALOG2));
+            }
+            if (url.pathname === '/.well-known/mcp.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ serverInfo: { name: 'portal', version: '1' } })); }
+            if (url.pathname === '/htmlbase/.well-known/search') {
+                if (url.searchParams.get('q') === 'truncated') {
+                    res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Length': '9999' });
+                    res.write('## /guide\n\npartial');
+                    setTimeout(() => req.socket.destroy(), 20);
+                    return;
+                }
+                res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<html><body>not search results</body></html>');
+            }
+            res.writeHead(404); return res.end('{}');
+        });
+        await new Promise((resolve) => portal.listen(0, '127.0.0.1', resolve));
+        try {
+            const portalHost = `127.0.0.1:${portal.address().port}`;
+            const found2 = await discover(`http://${portalHost}`);
+            assert.equal(found2.manifest, null, 'an HTML fallback is not a manifest');
+            assert.deepEqual(found2.catalog, CATALOG2, 'the sibling catalog survives the HTML fallback');
+            assert.equal(found2.mcp.serverInfo.name, 'portal', 'the sibling MCP card survives too');
+            assert.ok((catalogAccept || '').includes('linkset+json'), `the catalog was requested as linkset+json, got: ${catalogAccept}`);
+            assert.equal(found2.searchEndpoint, `http://${portalHost}/.well-known/search`, 'the advertised search relation resolves against the origin');
+            await assert.rejects(() => searchSite(`http://${portalHost}/htmlbase`, 'html'), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.bad_response', 'HTML search answers are not labelled indexed');
+            await assert.rejects(() => searchSite(`http://${portalHost}/htmlbase`, 'truncated'), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.network_error', 'an interrupted search body is a typed network error');
+        } finally { await new Promise((resolve) => portal.close(resolve)); }
         console.log('sdk agent: discover/fetchTwin/searchSite round-trip on a fixture host passed');
     } finally { await new Promise((resolve) => server.close(resolve)); }
 })().catch((err) => { console.error(err); process.exitCode = 1; });

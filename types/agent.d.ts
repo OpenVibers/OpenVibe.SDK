@@ -24,8 +24,8 @@ export interface AgentDiscovery {
     catalog: unknown | null;
     /** /.well-known/mcp.json (server card), or null when the host has no MCP server. */
     mcp: { serverInfo?: { name?: string; version?: string; [key: string]: unknown }; [key: string]: unknown } | null;
-    /** The conventional well-known search location to call with searchSite(). */
-    searchEndpoint: string;
+    /** The search endpoint the host advertises (manifest `search` or catalog `search` relation), or null when it advertises none — never invented. */
+    searchEndpoint: string | null;
 }
 
 export interface TwinFetch {
