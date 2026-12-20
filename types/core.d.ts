@@ -1,5 +1,6 @@
 import type { Problem } from './contracts';
 import type { FramesClient } from './frames';
+import type { BroadcastsClient } from './broadcasts';
 import type { TranscriptClient } from './transcript';
 import type { TimelineClient } from './timeline';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
@@ -115,6 +116,8 @@ export interface OpenVibeClient {
     request<T = any>(opts: RequestOptions): Promise<ClientResponse<T>>;
     /** Bind the Media on-demand frames API to one canonical object. */
     frames(objectId: string): FramesClient;
+    /** Owner-only canonical broadcast reads on Media: list, snapshot, parts and health. */
+    broadcasts(): BroadcastsClient;
     /** Bind the Media transcript, translation and sound-events API to one canonical object. */
     transcript(objectId: string): TranscriptClient;
     /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.235.0 — 2026-12-20
+
+- SDK: add the Media owner broadcast reads client (`sdk.broadcasts().list()` / `.get()` / `.parts()` / `.health()`, R1220-0222-2): the released media.broadcast@1 snapshot, sealed parts and gaps, interruption health and the owner's newest-first list. The verified events page is not wrapped while its route stays dark without a cursor secret
+
 ## 0.233.0 — 2026-12-19
 
 - SDK: add live.broadcasts.signals timeline signal reads (R1219-0519-1) (#364)

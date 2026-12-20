@@ -108,6 +108,11 @@
         "createBotClient"
       ]
     },
+    "broadcasts": {
+      "object": [
+        "createBroadcastsClient"
+      ]
+    },
     "cam": {
       "object": [
         "CAM_KIT_SRC",
@@ -960,6 +965,9 @@
   "openvibe-sdk/bot": {
     "actingHeaders": "function",
     "createBotClient": "function"
+  },
+  "openvibe-sdk/broadcasts": {
+    "createBroadcastsClient": "function"
   },
   "openvibe-sdk/cache": {
     "createCache": "function"

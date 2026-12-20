@@ -1,6 +1,6 @@
 {
   "name": "openvibe-sdk",
-  "version": "0.233.0",
+  "version": "0.235.0",
   "description": "Supported browser and server clients for the OpenVibe platform: auth (incl. developer apps), registry discovery, identity, user modules, events, realtime, media, community, Bot robots, search, chat, AI runs, Tools (registry, run API and jobs), VIP memberships and developer projects, the async PostgreSQL data layer (db) and the Valkey cache, limits store, queue and pub/sub, with deadlines, safe retries, problem errors and trace propagation.",
   "main": "index.js",
   "types": "types/index.d.ts",
@@ -451,6 +451,12 @@
       "browser": "./src/timeline.js",
       "import": "./esm/timeline.mjs",
       "default": "./src/timeline.js"
+    },
+    "./broadcasts": {
+      "types": "./types/broadcasts.d.ts",
+      "browser": "./src/broadcasts.js",
+      "import": "./esm/broadcasts.mjs",
+      "default": "./src/broadcasts.js"
     },
     "./menu": {
       "types": "./types/menu.d.ts",
