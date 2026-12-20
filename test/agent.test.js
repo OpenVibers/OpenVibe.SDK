@@ -27,6 +27,14 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
             res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
             return res.end('---\r\ntitle: "A \\"quoted\\" title"\r\ncanonical: "https://guide.example/crlf"\r\nupdated: null\r\nsignal: search=yes, ai-input=yes, ai-train=yes\r\ntokens: notanumber\r\n---\r\n\r\n# CRLF twin\r\n');
         }
+        if (url.pathname === '/guide-json.md') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ title: 'not a twin' }));
+        }
+        if (url.pathname === '/guide-nulltitle.md') {
+            res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+            return res.end('---\ntitle: "null"\ncanonical: "https://guide.example/null-title"\nupdated: null\nsignal: search=yes, ai-input=yes, ai-train=yes\ntokens: 7\n---\n\n# Null title\n');
+        }
         if (url.pathname === '/guide-html.md') {
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
             return res.end('<html><body>a portal page, not a twin</body></html>');
@@ -40,7 +48,7 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
         if (url.pathname === '/.well-known/search') {
             if (url.searchParams.get('q') === 'unindexed') { res.writeHead(503, { 'Retry-After': '60' }); return res.end('not indexed'); }
             res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
-            return res.end('# Search results for: "robots"\n\n## /guide (score: 0.95)\n\n## Notes\n\nRobots may crawl twins.\n\n---\n\n## /api (score: 0.5)\n\nThe API surface.\n\n---\n');
+            return res.end('# Search results for: "robots"\n\n## https://guide.example/abs (score: 0.95)\n\nAbsolutely positioned passage.\n\n---\n\n## /rel\n\nRelative passage with a fenced example:\n\n```md\n## /fake (score: 1)\n```\n\nAfter the fence.\n\n---\n\n## /api (score: 0.5)\n\nThe API surface.\n\n---\n');
         }
         res.writeHead(404, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ code: 'not_found', detail: 'no such well-known file' }));
@@ -55,8 +63,14 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
         assert.equal(found.mcp.serverInfo.name, 'guide');
         assert.equal(found.searchEndpoint, `http://${host}/.well-known/search`);
 
-        const missing = await discover('nonexistent-host.invalid');
-        assert.equal(missing.manifest, null, 'a host with no agent.json discovers as empty, not an exception');
+        const fromPage = await discover(`http://${host}/guide/deep/page`);
+        assert.deepEqual(fromPage.manifest, MANIFEST, 'given a page URL, discovery still probes at the site root');
+        assert.equal(fromPage.host, `http://${host}`);
+
+        const missing = await discover('https://unreachable.example', { fetch: async () => { throw new Error('no route to host'); } });
+        assert.equal(missing.manifest, null, 'an unreachable host discovers as empty, not an exception');
+        assert.equal(missing.catalog, null);
+        assert.equal(missing.mcp, null);
         assert.equal(missing.searchEndpoint, null, 'no advertised search relation, no invented endpoint');
 
         const twin = await fetchTwin(`http://${host}/guide.md`);
@@ -79,14 +93,23 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
         await assert.rejects(() => fetchTwin(`http://${host}/guide-html.md`), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.bad_response', 'an HTML answer is not accepted as Markdown');
         await assert.rejects(() => fetchTwin(`http://${host}/guide-truncated.md`), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.network_error', 'an interrupted twin body is a typed network error, not a raw one');
 
+        const nullTitle = await fetchTwin(`http://${host}/guide-nulltitle.md`);
+        assert.equal(nullTitle.title, 'null', 'a real title of "null" survives (only unquoted null is JSON null)');
+        assert.equal(nullTitle.updated, null, 'an unquoted null date still reads as null');
+        await assert.rejects(() => fetchTwin(`http://${host}/guide-json.md`), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.bad_response', 'a JSON answer is not accepted as Markdown');
+
         const search = await searchSite(`http://${host}`, 'robots');
         assert.equal(search.indexed, true);
         assert.equal(search.retryAfter, null, 'a successful search still carries retryAfter');
-        assert.equal(search.results.length, 2, 'an ordinary ## heading inside a passage does not split it');
-        assert.equal(search.results[0].path, '/guide');
+        assert.equal(search.results.length, 3, 'absolute and relative headings count; the fenced fake heading does not');
+        assert.equal(search.results[0].path, '/abs', 'an absolute heading\u2019s path is its pathname');
+        assert.equal(search.results[0].url, 'https://guide.example/abs', 'an absolute heading keeps its URL as-is');
         assert.equal(search.results[0].score, 0.95);
-        assert.ok(search.results[0].passage.includes('## Notes') && search.results[0].passage.includes('Robots may crawl'), search.results[0].passage);
-        assert.equal(search.results[0].url, `http://${host}/guide`);
+        assert.equal(search.results[1].path, '/rel');
+        assert.equal(search.results[1].url, `http://${host}/rel`, 'a relative heading resolves against the origin');
+        assert.equal(search.results[1].score, null, 'a heading without a score reads as unknown, not dropped');
+        assert.ok(search.results[1].passage.includes('## /fake (score: 1)') && search.results[1].passage.includes('After the fence.'), search.results[1].passage);
+        assert.equal(search.results[2].path, '/api');
 
         const unindexed = await searchSite(`http://${host}`, 'unindexed');
         assert.equal(unindexed.indexed, false, 'an unindexed host answers indexed:false, not an exception');
@@ -109,12 +132,15 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
                 res.writeHead(200, { 'Content-Type': 'application/linkset+json' }); return res.end(JSON.stringify(CATALOG2));
             }
             if (url.pathname === '/.well-known/mcp.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ serverInfo: { name: 'portal', version: '1' } })); }
-            if (url.pathname === '/htmlbase/.well-known/search') {
+            if (url.pathname === '/.well-known/search') {
                 if (url.searchParams.get('q') === 'truncated') {
                     res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Length': '9999' });
                     res.write('## /guide\n\npartial');
                     setTimeout(() => req.socket.destroy(), 20);
                     return;
+                }
+                if (url.searchParams.get('q') === 'json') {
+                    res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ results: [] }));
                 }
                 res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<html><body>not search results</body></html>');
             }
@@ -129,8 +155,9 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
             assert.equal(found2.mcp.serverInfo.name, 'portal', 'the sibling MCP card survives too');
             assert.ok((catalogAccept || '').includes('linkset+json'), `the catalog was requested as linkset+json, got: ${catalogAccept}`);
             assert.equal(found2.searchEndpoint, `http://${portalHost}/.well-known/search`, 'the advertised search relation resolves against the origin');
-            await assert.rejects(() => searchSite(`http://${portalHost}/htmlbase`, 'html'), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.bad_response', 'HTML search answers are not labelled indexed');
-            await assert.rejects(() => searchSite(`http://${portalHost}/htmlbase`, 'truncated'), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.network_error', 'an interrupted search body is a typed network error');
+            await assert.rejects(() => searchSite(`http://${portalHost}`, 'html'), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.bad_response', 'HTML search answers are not labelled indexed');
+            await assert.rejects(() => searchSite(`http://${portalHost}`, 'json'), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.bad_response', 'JSON search answers are not accepted as Markdown');
+            await assert.rejects(() => searchSite(`http://${portalHost}`, 'truncated'), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.network_error', 'an interrupted search body is a typed network error');
         } finally { await new Promise((resolve) => portal.close(resolve)); }
         console.log('sdk agent: discover/fetchTwin/searchSite round-trip on a fixture host passed');
     } finally { await new Promise((resolve) => server.close(resolve)); }

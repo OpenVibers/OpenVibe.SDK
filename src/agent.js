@@ -19,7 +19,10 @@ const { OpenVibeError } = require('./core/errors');
 function originOf(host) {
     const s = String(host || '').trim();
     if (!s) throw new OpenVibeError({ code: 'sdk.bad_request', message: 'agent: a host is required' });
-    return (/^https?:\/\//i.test(s) ? s : `https://${s}`).replace(/\/+$/, '');
+    // A page URL is fine as input: discovery and search probe at the site ROOT (scheme+host+port),
+    // never beneath the page's own path.
+    try { return new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`).origin; }
+    catch { throw new OpenVibeError({ code: 'sdk.bad_request', message: 'agent: a valid host or URL is required' }); }
 }
 
 function fetchImplOf(options) {
@@ -97,12 +100,15 @@ function parseFrontmatter(markdown) {
         const m = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
         if (!m) continue;
         let value = m[2].trim();
+        let quoted = false;
         if (value.startsWith('"')) {
             // Shared writes frontmatter strings JSON-encoded: `\"` and friends are escapes, not
             // title characters. Fall back to stripping the quotes when the JSON is malformed.
+            quoted = true;
             try { value = JSON.parse(value); } catch { value = value.slice(1, -1); }
-        } else if (value.startsWith("'") && value.endsWith("'") && value.length > 1) value = value.slice(1, -1);
-        out[m[1]] = value === 'null' ? null : value;
+        } else if (value.startsWith("'") && value.endsWith("'") && value.length > 1) { quoted = true; value = value.slice(1, -1); }
+        // Only an UNQUOTED null is JSON null: a real title of "null" (quoted by Shared) survives.
+        out[m[1]] = !quoted && value === 'null' ? null : value;
     }
     return out;
 }
@@ -114,6 +120,11 @@ function tokenCount(value) {
 
 function badResponse(message, status, url) {
     return new OpenVibeError({ code: 'sdk.bad_response', message, status, method: 'GET', url });
+}
+
+/** HTML, XHTML and JSON answers are not Markdown, whatever the status said: refuse them by type. */
+function isNotMarkdown(contentType) {
+    return /text\/html|application\/xhtml\+xml|application\/json\b|\+json\b/.test(String(contentType || '').toLowerCase());
 }
 
 async function readTextOrThrow(res, url) {
@@ -136,7 +147,7 @@ async function fetchTwin(url, options = {}) {
     if (res.status === 304) return { url: target, notModified: true, etag: res.headers.get('etag') || options.etag || null, markdown: null, title: null, canonical: null, updated: null, signal: null, tokens: null, contentType: res.headers.get('content-type') };
     if (!res.ok) throw OpenVibeError.fromResponse({ status: res.status, body: await readBodySafe(res), method: 'GET', url: target });
     const contentType = res.headers.get('content-type') || '';
-    if (/text\/html/i.test(contentType)) throw badResponse(`agent: ${target} answered HTML, not a Markdown twin`, res.status, target);
+    if (isNotMarkdown(contentType)) throw badResponse(`agent: ${target} answered ${contentType}, not a Markdown twin`, res.status, target);
     const markdown = await readTextOrThrow(res, target);
     const fm = parseFrontmatter(markdown);
     return {
@@ -169,17 +180,26 @@ async function searchSite(host, q, options = {}) {
         return { host: origin, query, indexed: false, results: [], retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null };
     }
     if (!res.ok) throw OpenVibeError.fromResponse({ status: res.status, body: await readBodySafe(res), method: 'GET', url });
-    if (/text\/html/i.test(res.headers.get('content-type') || '')) throw badResponse(`agent: ${origin} answered HTML, not Markdown search results`, res.status, url);
+    if (isNotMarkdown(res.headers.get('content-type'))) throw badResponse(`agent: ${origin} answered ${res.headers.get('content-type')}, not Markdown search results`, res.status, url);
     const text = await readTextOrThrow(res, url);
-    // Result headings are site paths (`## /guide (score: 0.95)`): only those start a new result.
-    // An ordinary `## Heading` inside a passage stays part of that passage.
-    const HEADING = /^##\s+(\/\S*)(?:\s+\(score:\s*([0-9.]+)\))?[ \t]*$/gm;
-    const hits = [...text.matchAll(HEADING)];
+    // Result headings carry the result URL — absolute (`## https://site/guide (score: 0.95)`) in
+    // the companion renderers, root-relative in others. Only those start a new result: an
+    // ordinary `## Heading` inside a passage, or one inside a fenced example, stays in the passage.
+    const HEADING = /^##\s+(https?:\/\/\S+|\/\S*)(?:\s+\(score:\s*([0-9.]+)\))?[ \t]*$/;
+    const lines = text.split('\n');
+    const hits = [];
+    let inFence = false;
+    lines.forEach((line, index) => {
+        if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+        if (inFence) return;
+        const m = HEADING.exec(line);
+        if (m) hits.push({ index, head: m[1], score: m[2] });
+    });
     const results = hits.map((h, i) => {
-        const start = h.index + h[0].length;
-        const end = i + 1 < hits.length ? hits[i + 1].index : text.length;
-        const passage = text.slice(start, end).replace(/^\s*\n/, '').replace(/\n---\s*$/, '').trim();
-        return { path: h[1], url: new URL(h[1], origin).href, score: h[2] != null ? Number(h[2]) : null, passage };
+        const end = i + 1 < hits.length ? hits[i + 1].index : lines.length;
+        const passage = lines.slice(h.index + 1, end).join('\n').replace(/\n---\s*$/, '').trim();
+        const url = new URL(h.head, origin);
+        return { path: url.pathname + url.search, url: url.href, score: h.score != null ? Number(h.score) : null, passage };
     });
     return { host: origin, query, indexed: true, results, retryAfter: null };
 }
