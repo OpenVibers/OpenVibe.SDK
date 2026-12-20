@@ -45,7 +45,8 @@ const OBJECT = `med_${'01JAB2C3D4E5F6G7H8J9K0MNPQ'.slice(0, 26)}`;
         await broadcasts.get(OBJECT);
         assert.deepStrictEqual((await broadcasts.parts(OBJECT)).object_id, OBJECT);
         await broadcasts.health(OBJECT);
-        await broadcasts.events(OBJECT, { limit: 10, cursor: 'abc' });
+        const CURSOR = `${'a'.repeat(20)}.${'b'.repeat(43)}`;
+        await broadcasts.events(OBJECT, { limit: 10, cursor: CURSOR });
 
         assert.deepStrictEqual(seen.map((s) => `${s.method} ${s.url}`), [
             'GET /v1/broadcasts?limit=5',
@@ -53,7 +54,7 @@ const OBJECT = `med_${'01JAB2C3D4E5F6G7H8J9K0MNPQ'.slice(0, 26)}`;
             `GET /v1/broadcasts/${OBJECT}`,
             `GET /v1/broadcasts/${OBJECT}/parts`,
             `GET /v1/broadcasts/${OBJECT}/health`,
-            `GET /v1/broadcasts/${OBJECT}/events?limit=10&cursor=abc`,
+            `GET /v1/broadcasts/${OBJECT}/events?limit=10&cursor=${CURSOR}`,
         ]);
         assert.ok(audiences.length > 0 && audiences.every((a) => a === 'openvibe.media'), 'every call uses the media audience');
 
@@ -62,10 +63,27 @@ const OBJECT = `med_${'01JAB2C3D4E5F6G7H8J9K0MNPQ'.slice(0, 26)}`;
         assert.throws(() => broadcasts.get('vod_1'), /med_/);
         assert.throws(() => broadcasts.parts(''), /med_/);
         assert.throws(() => broadcasts.list({ limit: 0 }), /limit/);
-        assert.throws(() => broadcasts.list({ limit: 100 }), /limit/);
+        assert.throws(() => broadcasts.list({ limit: 51 }), /limit is 1\.\.50/, 'list limit matches Media bounded()');
         assert.throws(() => broadcasts.list({ limit: 'x' }), /limit/);
-        assert.throws(() => broadcasts.events(OBJECT, { limit: 1000 }), /limit/);
+        assert.throws(() => broadcasts.list({ before: 'vod_1' }), /before is a med_ id/, 'before matches Media OBJECT validation');
+        assert.throws(() => broadcasts.events(OBJECT, { limit: 101 }), /limit is 1\.\.100/, 'events limit matches the timeline-event-query contract');
+        assert.throws(() => broadcasts.events(OBJECT, { cursor: 'abc' }), /cursor is an opaque/, 'cursor matches the verified-events reader shape');
         assert.strictEqual(seen.length, before, 'invalid calls made no request');
+
+        // Boundary values Media accepts do reach the network (list 50, events 100, med_ before).
+        const boundaryAt = seen.length;
+        await broadcasts.list({ limit: 50, before: OBJECT });
+        await broadcasts.events(OBJECT, { limit: 100 });
+        assert.strictEqual(seen.length, boundaryAt + 2, 'boundary-valid calls made requests');
+
+        // Entry points: the advertised subpath (CJS + ESM), the root registry, and the core binding.
+        const viaPackage = require('openvibe-sdk/broadcast');
+        assert.strictEqual(typeof viaPackage.createBroadcastClient, 'function', 'CJS self-referencing import resolves');
+        const viaEsm = await import('openvibe-sdk/broadcast');
+        assert.strictEqual(typeof viaEsm.createBroadcastClient, 'function', 'ESM self-referencing import resolves');
+        assert.strictEqual(typeof require('../index').broadcast.createBroadcastClient, 'function', 'root registry exposes broadcast');
+        assert.strictEqual(typeof client.broadcast().list, 'function', 'core client binds broadcast()');
+        await client.broadcast().list();
 
         // Refused caller: a 401 from the core surfaces as-is, exactly one attempt.
         const refused = createBroadcastClient(createClient({

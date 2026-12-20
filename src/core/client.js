@@ -19,6 +19,7 @@ const { satisfies } = require('./semver');
 const { createFramesClient } = require('../frames');
 const { createTranscriptClient } = require('../transcript');
 const { createTimelineClient } = require('../timeline');
+const { createBroadcastClient } = require('../broadcast');
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
 /** Contract releases this SDK version was built and tested against. */
@@ -324,6 +325,8 @@ function build(cfg, shared, ctx) {
         transcript: (objectId) => createTranscriptClient(client, objectId),
         /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
         timeline: (objectId) => createTimelineClient(client, objectId),
+        /** Bind the Media canonical-broadcast owner reads (list/get/parts/health/events). */
+        broadcast: () => createBroadcastClient(client),
         /** request() but resolves to the parsed body only. */
         async json(opts) { return (await request(opts)).data; },
         discover,

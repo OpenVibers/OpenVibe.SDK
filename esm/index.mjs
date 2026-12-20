@@ -16,9 +16,9 @@ export const {
     vip, quest, live, inventory, tips, blog,
     reviews, wiki, coupons, deals, shoes, trade,
     space, host, news, food, actor, codes,
-    run, video, pics, work, zone, git,
-    play, download, openre, geo, history, usage,
-    commerce, moneyReasons, analytics, telemetry, usernames, userCard,
-    player, agentSheet, streaming,
+    run, video, broadcast, pics, work, zone,
+    git, play, download, openre, geo, history,
+    usage, commerce, moneyReasons, analytics, telemetry, usernames,
+    userCard, player, agentSheet, streaming,
 } = cjs;
 export default cjs;

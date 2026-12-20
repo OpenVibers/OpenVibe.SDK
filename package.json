@@ -575,6 +575,12 @@
       "import": "./esm/video.mjs",
       "default": "./src/video.js"
     },
+    "./broadcast": {
+      "types": "./types/broadcast.d.ts",
+      "browser": null,
+      "import": "./esm/broadcast.mjs",
+      "default": "./src/broadcast.js"
+    },
     "./pics": {
       "types": "./types/pics.d.ts",
       "require": "./src/pics.js",

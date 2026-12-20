@@ -136,6 +136,7 @@ const ENTRIES = {
     'codes.mjs': '../src/codes.js',
     'run.mjs': '../src/run.js',
     'video.mjs': '../src/video.js',
+    'broadcast.mjs': '../src/broadcast.js',
     'pics.mjs': '../src/pics.js',
     'work.mjs': '../src/work.js',
     'zone.mjs': '../src/zone.js',
