@@ -1070,8 +1070,9 @@ function validClip(clip) {
     return true;
 }
 function readResult(response, expected) {
-    // 202 for a newly accepted clip job; a replayed Idempotency-Key returns the stored acceptance the same way.
-    if (!response || (response.status !== 200 && response.status !== 202)) invalid(response, 'clip result');
+    // The contract is exact (review #390 (2)): create answers 202 with a processing job (a replayed
+    // Idempotency-Key returns the same stored acceptance); reads answer 200.
+    if (!response || response.status !== (expected && expected.op === 'create' ? 202 : 200)) invalid(response, 'clip result');
     const kind = String((response.headers && response.headers.get && response.headers.get('content-type')) || '').split(';')[0].trim().toLowerCase();
     if (kind !== 'application/json' || !record(response.data)) invalid(response, 'clip result');
     const data = response.data;
@@ -1090,6 +1091,8 @@ function readResult(response, expected) {
         if (!actual || actual.from < win.from || actual.to > win.to) invalid(response, 'clip result');
     }
     if (!validClip(data.clip)) invalid(response, 'clip result');
+    if (expected && expected.op === 'create' && (data.clip.status !== 'processing' || data.actual !== null)) invalid(response, 'clip result');
+    if (expected && expected.op === 'get' && (data.clip.status === 'ready' ? data.actual === null : data.actual !== null)) invalid(response, 'clip result');
     return data;
 }
 
@@ -1114,13 +1117,13 @@ function createClipsClient(client) {
                 method: 'POST', path: '/v1/clips', json: win.body,
                 scope: WRITE, idempotencyKey: key, signal,
             });
-            return readResult(response, { axis: win.axis, object: win.object, from: win.from, to: win.to });
+            return readResult(response, { op: 'create', axis: win.axis, object: win.object, from: win.from, to: win.to });
         },
         /** Read one clip job result (processing, ready with its playback URL, or failed) by clip object ID. */
         async get(clipObjectId, { signal } = {}) {
             const id = objectId(clipObjectId);
             const response = await call({ path: `/v1/clips/${encodeURIComponent(id)}`, scope: READ, signal });
-            return readResult(response, { clipObjectId: id });
+            return readResult(response, { op: 'get', clipObjectId: id });
         },
     });
 }

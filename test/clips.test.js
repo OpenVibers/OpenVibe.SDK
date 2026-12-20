@@ -69,12 +69,12 @@ async function runSuite(mod, label) {
         assert.deepStrictEqual(JSON.parse(seen[0].init.body), { object_id: OBJECT, from_ms: 10000, to_ms: 130000 });
     }
 
-    // Create (UTC window): ready result passes through with its actual window.
+    // Create (UTC window): the 202 acceptance is a processing job with no actual window yet.
     {
         seen.length = 0;
-        const client = make(() => json(utcResult('ready'), 202));
+        const client = make(() => json(utcResult('processing'), 202));
         const out = await client.clips().create({ object_id: OBJECT, from: T0, to: T1 }, { idempotencyKey: KEY });
-        assert.deepStrictEqual(out, utcResult('ready'));
+        assert.deepStrictEqual(out, utcResult('processing'));
         assert.deepStrictEqual(JSON.parse(seen[0].init.body), { object_id: OBJECT, from: T0, to: T1 });
     }
 
@@ -141,6 +141,29 @@ async function runSuite(mod, label) {
                 (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response',
             );
         }
+        // Contract violations (review #390 (2)): wrong status code for the operation, ready on
+        // create, ready without verified actual data, or an actual window on a non-ready clip.
+        const badResponse2 = (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response';
+        const create200 = make(() => json(elapsedResult('processing'), 200));
+        await assert.rejects(
+            () => create200.clips().create({ object_id: OBJECT, from_ms: 10000, to_ms: 130000 }, { idempotencyKey: KEY }),
+            badResponse2,
+        );
+        const readyCreate = make(() => json(elapsedResult('ready'), 202));
+        await assert.rejects(
+            () => readyCreate.clips().create({ object_id: OBJECT, from_ms: 10000, to_ms: 130000 }, { idempotencyKey: KEY }),
+            badResponse2,
+        );
+        const get202 = make(() => json(elapsedResult('processing'), 202));
+        await assert.rejects(() => get202.clips().get(CLIP), badResponse2);
+        const readyNoActualBody = elapsedResult('ready');
+        readyNoActualBody.actual = null;
+        const readyNoActual = make(() => json(readyNoActualBody));
+        await assert.rejects(() => readyNoActual.clips().get(CLIP), badResponse2);
+        const processingWithActualBody = elapsedResult('processing');
+        processingWithActualBody.actual = { from_ms: 11000, to_ms: 129000 };
+        const processingWithActual = make(() => json(processingWithActualBody));
+        await assert.rejects(() => processingWithActual.clips().get(CLIP), badResponse2);
         // A result for a different clip than the one asked for is invalid.
         const client = make(() => json({ ...elapsedResult('ready'), clip_object_id: OTHER }));
         await assert.rejects(
