@@ -7,13 +7,13 @@ export type BroadcastLifecycle =
     | { state: 'live' }
     | { state: 'interrupted'; interrupted_at: string; rejoin_until_at: string; reason: BroadcastGapReason }
     | { state: 'ended'; ended_at: string; reason: 'creator_end' | 'grace_expired' | 'split' };
-export interface BroadcastPart {
+type PartUtcBounds = { from_at: string; to_at: string } | { from_at?: never; to_at?: never };
+export type BroadcastPart = {
     part_id: string;
     from_ms: number;
     to_ms: number;
     playback: { from_ms: number; to_ms: number } | null;
-    from_at?: string;
-}
+} & PartUtcBounds;
 export interface BroadcastGap {
     from_ms: number;
     to_ms: number;
@@ -48,19 +48,29 @@ export interface BroadcastHealth {
         causes: Partial<Record<BroadcastGapReason, { count: number; total_ms: number }>>;
     };
 }
-/** One verified timeline event (media.timeline-event@1 as the broadcast reader emits it). */
-export interface BroadcastTimelineEvent {
+type BroadcastEventBase = {
     event_id: string;
     object_id: string;
     part_id: string;
     revision: number;
     source: { kind: string; event_id: string };
     at_ms: number;
-    playback: { state: 'playable'; from_ms: number; to_ms: number } | { state: 'unavailable' | 'gap' };
     provenance: 'confirmed';
-    kind: 'part_boundary' | 'gap';
-    payload: { to_ms?: number; reason?: BroadcastGapReason };
-}
+};
+/** media.timeline-event@1 as the broadcast reader emits it: a playable part boundary carries its playback at_ms (and the paired UTC `at` only with it); a gap event carries its required to_ms + reason payload. */
+export type BroadcastTimelineEvent =
+    | (BroadcastEventBase & {
+        at?: string;
+        playback: { state: 'playable'; at_ms: number };
+        kind: 'part_boundary';
+        payload: Record<string, never>;
+    })
+    | (BroadcastEventBase & {
+        at?: string;
+        playback: { state: 'gap' | 'unavailable' };
+        kind: 'gap';
+        payload: { to_ms: number; reason: BroadcastGapReason };
+    });
 export interface BroadcastEventPage {
     object_id: string;
     head_revision: number;

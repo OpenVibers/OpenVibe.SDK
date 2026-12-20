@@ -577,7 +577,7 @@
     },
     "./broadcast": {
       "types": "./types/broadcast.d.ts",
-      "browser": null,
+      "browser": "./src/broadcast.js",
       "import": "./esm/broadcast.mjs",
       "default": "./src/broadcast.js"
     },

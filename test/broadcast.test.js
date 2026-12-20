@@ -61,6 +61,9 @@ const OBJECT = `med_${'01JAB2C3D4E5F6G7H8J9K0MNPQ'.slice(0, 26)}`;
         // Local validation: bad ids and limits never reach the network.
         const before = seen.length;
         assert.throws(() => broadcasts.get('vod_1'), /med_/);
+        assert.throws(() => broadcasts.get([OBJECT]), /med_/, 'an array-valued id is rejected, not coerced');
+        assert.throws(() => broadcasts.get({ toString: () => OBJECT }), /med_/, 'an object-valued id is rejected');
+        assert.throws(() => broadcasts.list({ before: [OBJECT] }), /before is a med_ id/, 'an array-valued before is rejected');
         assert.throws(() => broadcasts.parts(''), /med_/);
         assert.throws(() => broadcasts.list({ limit: 0 }), /limit/);
         assert.throws(() => broadcasts.list({ limit: 51 }), /limit is 1\.\.50/, 'list limit matches Media bounded()');
@@ -83,6 +86,7 @@ const OBJECT = `med_${'01JAB2C3D4E5F6G7H8J9K0MNPQ'.slice(0, 26)}`;
         assert.strictEqual(typeof viaEsm.createBroadcastClient, 'function', 'ESM self-referencing import resolves');
         assert.strictEqual(typeof require('../index').broadcast.createBroadcastClient, 'function', 'root registry exposes broadcast');
         assert.strictEqual(typeof client.broadcast().list, 'function', 'core client binds broadcast()');
+        assert.strictEqual(typeof require('../browser').broadcast.createBroadcastClient, 'function', 'browser entry exposes broadcast (no service-token code: the factory only calls client.json)');
         await client.broadcast().list();
 
         // Refused caller: a 401 from the core surfaces as-is, exactly one attempt.

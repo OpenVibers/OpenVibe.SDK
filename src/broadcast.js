@@ -35,7 +35,7 @@ function createBroadcastClient(client, { baseUrl } = {}) {
     const at = { service: 'media', baseUrl, audience: 'openvibe.media' };
     const call = (opts) => client.json({ ...at, ...opts });
     const objectPath = (id, leaf) => {
-        if (!OBJECT_RE.test(String(id || ''))) throw new TypeError('broadcasts: an object id is a med_ id');
+        if (typeof id !== 'string' || !OBJECT_RE.test(id)) throw new TypeError('broadcasts: an object id is a med_ id');
         return `/v1/broadcasts/${enc(String(id))}${leaf ? `/${leaf}` : ''}`;
     };
     const limit = (value, max) => {
@@ -45,7 +45,7 @@ function createBroadcastClient(client, { baseUrl } = {}) {
     };
     const before = (value) => {
         if (value === undefined) return undefined;
-        if (!OBJECT_RE.test(String(value || ''))) throw new TypeError('broadcasts: before is a med_ id (a previous next_before)');
+        if (typeof value !== 'string' || !OBJECT_RE.test(value)) throw new TypeError('broadcasts: before is a med_ id (a previous next_before)');
         return value;
     };
     const cursor = (value) => {

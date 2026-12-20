@@ -44,6 +44,7 @@ module.exports = {
     frames: require('./src/frames'),
     transcript: require('./src/transcript'),
     timeline: require('./src/timeline'),
+    broadcast: require('./src/broadcast'),
     tools: require('./src/tools'),
     projects: require('./src/projects'),
     geo: require('./src/geo'),
