@@ -138,6 +138,44 @@ function validChapters(chapters) {
         && isRevision(chapters.revision) && Array.isArray(chapters.items)
         && chapters.items.length <= 256 && chapters.items.every(validChapterItem);
 }
+function validAtRange(r) {
+    return exact(r, ['from_ms', 'to_ms', 'from', 'to'])
+        && isOffset(r.from_ms) && isOffset(r.to_ms) && r.from_ms < r.to_ms
+        && isIso(r.from) && isIso(r.to);
+}
+function validAt(data, object) {
+    if (!exact(data, ['object_id', 'at', 'elapsed_ms', 'in_gap', 'range', 'revision'])) return false;
+    if (data.object_id !== object || !isIso(data.at) || typeof data.in_gap !== 'boolean') return false;
+    if (!(data.revision === null || isRevision(data.revision))) return false;
+    if (data.range === null || data.elapsed_ms === null) return data.range === null && data.elapsed_ms === null;
+    return validAtRange(data.range) && isOffset(data.elapsed_ms)
+        && data.elapsed_ms >= data.range.from_ms && data.elapsed_ms < data.range.to_ms
+        && data.in_gap === false;
+}
+function atParam(when) {
+    if (when instanceof Date) {
+        const ms = when.getTime();
+        if (!Number.isSafeInteger(ms) || ms < 0) throw new TypeError('at must be a valid Date, epoch milliseconds, or an RFC 3339 UTC timestamp');
+        return String(ms);
+    }
+    if (typeof when === 'number') {
+        if (!Number.isSafeInteger(when) || when < 0) throw new TypeError('at must be a valid Date, epoch milliseconds, or an RFC 3339 UTC timestamp');
+        return String(when);
+    }
+    if (typeof when === 'string' && ISO.test(when)) {
+        // Strict calendar check (the server's too): 2026-02-30 must not silently roll into March.
+        const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/.exec(when);
+        const ms = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], m[7] ? +m[7].padEnd(3, '0') : 0) : NaN;
+        const d = new Date(ms);
+        if (!m || Number.isNaN(ms)
+            || d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]
+            || d.getUTCHours() !== +m[4] || d.getUTCMinutes() !== +m[5] || d.getUTCSeconds() !== +m[6]) {
+            throw new TypeError('at must be a valid Date, epoch milliseconds, or an RFC 3339 UTC timestamp');
+        }
+        return when;
+    }
+    throw new TypeError('at must be a valid Date, epoch milliseconds, or an RFC 3339 UTC timestamp');
+}
 function validSnapshot(data, object) {
     const keys = ['object_id', 'started_at', 'snapshot_at', 'revision', 'live_edge_at', 'ranges', 'gaps', 'markers', 'hls', 'thumbnails', 'live_edge_ms'];
     if (!exact(data, keys, ['frames', 'chapters'])) return false;
@@ -233,6 +271,13 @@ function createTimelineClient(client, sourceId) {
         },
         /** Creator marker writes (PUT/DELETE /v1/timelines/:objectId/markers/:markerId). */
         markers,
+        /** Locate one wall-clock instant (Date, epoch ms or RFC 3339 UTC) over the verified groups. */
+        async at(when, { signal } = {}) {
+            const response = await call({ path: `${base}/at`, query: { at: atParam(when) }, signal });
+            const data = readJson(response, 'timeline at result');
+            if (!validAt(data, source)) invalid(response, 'timeline at result');
+            return data;
+        },
     });
 }
 
