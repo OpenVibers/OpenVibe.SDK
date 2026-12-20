@@ -1169,6 +1169,7 @@
     "createCredentialsClient": "function"
   },
   "openvibe-sdk/data-rights": {
+    "MIN_PUBLIC_PEOPLE": "number",
     "REVIEW_DAYS": "number",
     "SOURCES": {
       "object": [
@@ -1191,9 +1192,11 @@
     "allowed": "function",
     "credit": "function",
     "due": "function",
+    "hideSmallCounts": "function",
     "keepMs": "function",
     "may": "function",
     "only": "function",
+    "publicAggregate": "function",
     "scan": "function",
     "sourceOf": "function",
     "why": "function"
