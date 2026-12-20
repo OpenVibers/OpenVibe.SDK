@@ -46,4 +46,15 @@ assert.deepStrictEqual(scan({ root: path.join(__dirname, '..'), dirs: ['server/c
 
 Terms change. `due()` lists entries read more than half a year ago; they keep working, and somebody reads them again and moves the date.
 
+## Numbers the public may see
+
+Analytics answers built for the public follow the review's three rules (2026-12-20): aggregates only, small counts hidden, nothing about a person public. `publicAggregate(rows, { groupOf, subjectOf, optedOut })` turns raw event rows into per-group `{ group, people, events }` numbers: people are counted distinctly, opted-out people are excluded before counting (their events publish nowhere), and a group under `MIN_PUBLIC_PEOPLE` (5) distinct people is omitted entirely — never rounded, never shown smaller. The floor can be raised per call (`minPeople`), never lowered. Rows without a subject count as events but never as people. For numbers already aggregated by a query or rollup, `hideSmallCounts(groups, { peopleOf })` applies the same floor.
+
+```js
+const { publicAggregate } = require('openvibe-sdk/data-rights');
+const rows = publicAggregate(events, {
+    groupOf: (e) => e.site, subjectOf: (e) => e.visitorId, optedOut: optOuts,
+});
+```
+
 This is bookkeeping, not legal advice.

@@ -84,3 +84,41 @@ test('scan: a new client for a source nobody has read fails the service\'s own t
     assert.throws(() => r.scan({ root, dirs: ['server/gone'] }), /does not exist/, 'a moved folder is not a pass');
     fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('publicAggregate: aggregates only, small counts hidden, opt-outs excluded', () => {
+    const ev = (group, who, n = 1) => Array.from({ length: n }, () => ({ group, who }));
+    const rows = [
+        ...ev('blog', 'a'), ...ev('blog', 'b'), ...ev('blog', 'c'), ...ev('blog', 'd'), ...ev('blog', 'c'),
+        ...ev('video', 'a'), ...ev('video', 'b'), ...ev('video', 'c'), ...ev('video', 'd'), ...ev('video', 'e'),
+        ...ev('chat', 'z', 9)];
+    const opts = { groupOf: (x) => x.group, subjectOf: (x) => x.who };
+    assert.deepEqual(r.publicAggregate(rows, opts), [{ group: 'video', people: 5, events: 5 }],
+        'only the five-person group is public: four people, and one person nine times, are too small');
+    assert.ok(!JSON.stringify(r.publicAggregate(rows, opts)).includes('"a"'), 'no per-person row survives into a public answer');
+    assert.deepEqual(r.publicAggregate(rows, { ...opts, optedOut: new Set(['e']) }), [],
+        'opting one of the five out drops the group under the floor: it disappears entirely');
+    assert.deepEqual(r.publicAggregate(rows, { ...opts, minPeople: 1 }), [{ group: 'video', people: 5, events: 5 }],
+        'the floor cannot be talked down');
+    assert.deepEqual(r.publicAggregate(rows, { ...opts, minPeople: 6 }), [], 'a stricter floor is honored');
+});
+
+test('publicAggregate: anonymous rows count as events, never as people; ungrouped rows are skipped', () => {
+    const rows = [
+        { group: 'edge', who: 'a' }, { group: 'edge', who: 'b' }, { group: 'edge', who: 'c' },
+        { group: 'edge', who: 'd' }, { group: 'edge', who: 'e' },
+        { group: 'edge', who: null }, { group: 'edge', who: null },
+        { group: null, who: 'a' }];
+    const opts = { groupOf: (x) => x.group, subjectOf: (x) => x.who };
+    assert.deepEqual(r.publicAggregate(rows, opts), [{ group: 'edge', people: 5, events: 7 }]);
+    assert.deepEqual(r.publicAggregate([], opts), []);
+    assert.deepEqual(r.publicAggregate(null, opts), []);
+});
+
+test('hideSmallCounts: pre-aggregated public numbers pass only at or above the floor', () => {
+    const groups = [{ group: 'a', people: 4, events: 40 }, { group: 'b', people: 5, events: 50 }, { group: 'c', people: 9, events: 90 }];
+    assert.deepEqual(r.hideSmallCounts(groups).map((g) => g.group), ['b', 'c']);
+    assert.deepEqual(r.hideSmallCounts(groups, { minPeople: 1 }).map((g) => g.group), ['b', 'c'], 'the floor cannot be talked down');
+    assert.deepEqual(r.hideSmallCounts(groups, { minPeople: 10 }), []);
+    assert.deepEqual(r.hideSmallCounts(null), []);
+    assert.deepEqual(r.hideSmallCounts([{ group: 'x', n: 3 }, { group: 'y', n: 7 }], { peopleOf: (g) => g.n }).map((g) => g.group), ['y']);
+});

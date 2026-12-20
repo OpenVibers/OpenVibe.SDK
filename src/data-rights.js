@@ -184,4 +184,53 @@ function scan({ root, dirs, ignore = [] }) {
     return out;
 }
 
-module.exports = { SOURCES, USES, REVIEW_DAYS, may, why, only, allowed, credit, keepMs, due, scan, sourceOf };
+/** The smallest group of people a public number may describe. Under five, a count is about identifiable
+ * people, not a crowd (the analytics data-rights review). Callers may raise it, never lower it. */
+const MIN_PUBLIC_PEOPLE = 5;
+
+const publicFloor = (minPeople) => Math.max(MIN_PUBLIC_PEOPLE, Math.floor(Number(minPeople) || 0));
+
+const optedOutOf = (optedOut) => {
+    if (typeof optedOut === 'function') return optedOut;
+    const set = new Set(optedOut || []);
+    return (who) => set.has(who);
+};
+
+/**
+ * Public numbers from raw event rows (the analytics review: public answers are aggregates only, counts
+ * under five are hidden, nothing about a person is public). Returns one row per group — { group, people,
+ * events } — with people counted distinctly and opted-out people excluded before anything is counted, so
+ * an opted-out person's events contribute to nothing published. A group under the floor is omitted
+ * entirely, never shown as a smaller number. Rows whose group reads null are skipped; rows without a
+ * subject (anonymous edge counts) count as events but never as people.
+ */
+function publicAggregate(rows, { groupOf, subjectOf, optedOut = null, minPeople = MIN_PUBLIC_PEOPLE } = {}) {
+    const out = optedOutOf(optedOut);
+    const floor = publicFloor(minPeople);
+    const groups = new Map();
+    for (const row of rows || []) {
+        const group = groupOf ? groupOf(row) : null;
+        if (group == null || group === '') continue;
+        const who = subjectOf ? subjectOf(row) : null;
+        if (who != null && out(who)) continue;
+        let g = groups.get(group);
+        if (!g) { g = { group, people: new Set(), events: 0 }; groups.set(group, g); }
+        g.events++;
+        if (who != null) g.people.add(who);
+    }
+    return [...groups.values()]
+        .filter((g) => g.people.size >= floor)
+        .map((g) => ({ group: g.group, people: g.people.size, events: g.events }))
+        .sort((a, b) => (String(a.group) < String(b.group) ? -1 : String(a.group) > String(b.group) ? 1 : 0));
+}
+
+/** The same floor for numbers already aggregated (rollups, query results): drop the groups under it. */
+function hideSmallCounts(groups, { minPeople = MIN_PUBLIC_PEOPLE, peopleOf = (g) => g && g.people } = {}) {
+    const floor = publicFloor(minPeople);
+    return (groups || []).filter((g) => Number(peopleOf(g)) >= floor);
+}
+
+module.exports = {
+    SOURCES, USES, REVIEW_DAYS, MIN_PUBLIC_PEOPLE, may, why, only,
+    allowed, credit, keepMs, due, scan, sourceOf, publicAggregate, hideSmallCounts,
+};
