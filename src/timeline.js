@@ -265,6 +265,15 @@ function createTimelineClient(client, sourceId) {
         get,
         /** Alias for get(). */
         snapshot: get,
+        /** The watchable ranges and gaps with the live edge, projected from the validated snapshot. */
+        async ranges({ signal } = {}) {
+            const snap = await get({ signal });
+            return {
+                object_id: snap.object_id, revision: snap.revision, snapshot_at: snap.snapshot_at,
+                started_at: snap.started_at, live_edge_at: snap.live_edge_at, live_edge_ms: snap.live_edge_ms,
+                ranges: snap.ranges, gaps: snap.gaps,
+            };
+        },
         /** The stitched HLS playlist for this object (application/vnd.apple.mpegurl). */
         async hls({ signal } = {}) {
             const response = await call({ path: `${base}/hls.m3u8`, responseType: 'text', signal, headers: { Accept: 'application/vnd.apple.mpegurl' } });
