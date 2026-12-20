@@ -53,6 +53,28 @@ async function runSuite(mod, label) {
         assert.strictEqual(seen[0].init.headers.get('accept'), 'application/json');
     }
 
+    // Ranges projection: the watchable ranges, gaps and live edge out of the validated snapshot, nothing else.
+    {
+        seen.length = 0;
+        const client = make(() => json(snapshot));
+        const api = client.timeline(OBJECT);
+        assert.strictEqual(typeof api.ranges, 'function');
+        const out = await api.ranges();
+        assert.deepStrictEqual(out, {
+            object_id: snapshot.object_id, revision: snapshot.revision, snapshot_at: snapshot.snapshot_at,
+            started_at: snapshot.started_at, live_edge_at: snapshot.live_edge_at, live_edge_ms: snapshot.live_edge_ms,
+            ranges: snapshot.ranges, gaps: snapshot.gaps,
+        });
+        assert.strictEqual(new URL(seen[0].url).pathname, `/v1/timelines/${OBJECT}`, 'ranges reads the snapshot route');
+        const noEdge = make(() => json({ ...snapshot, started_at: null, live_edge_at: null, live_edge_ms: null, ranges: [], gaps: [] }));
+        assert.deepStrictEqual(await noEdge.timeline(OBJECT).ranges(), {
+            object_id: OBJECT, revision: snapshot.revision, snapshot_at: snapshot.snapshot_at,
+            started_at: null, live_edge_at: null, live_edge_ms: null, ranges: [], gaps: [],
+        }, 'no live edge and no ranges project honestly');
+        const broken = make(() => json({ ...snapshot, ranges: [{ from_ms: 5, to_ms: 5, sources: ['ram'] }] }));
+        await assert.rejects(broken.timeline(OBJECT).ranges(), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+    }
+
     // Playback text: HLS playlist and storyboard VTT are text responses with the matching Accept headers.
     {
         seen.length = 0;
