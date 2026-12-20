@@ -110,7 +110,7 @@ function createClipClient(client) {
             if (typeof key !== 'string' || !KEY.test(key)) throw badType('idempotencyKey must be 8–200 printable non-space ASCII characters');
             const response = await call({
                 method: 'POST', path: '/v1/clips', json: validated.body, scope: CREATE,
-                headers: { 'Idempotency-Key': key }, signal,
+                idempotencyKey: key, signal,
             });
             return readResult(response, 'clip acceptance', { expectStatus: 202, expected: validated });
         },
