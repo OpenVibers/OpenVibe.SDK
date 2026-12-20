@@ -224,6 +224,10 @@ export interface ViewsClient {
     record(events: ViewEvent | ViewEvent[], options?: { signal?: AbortSignal }): Promise<{ results: ViewResult[] }>;
     /** One item's numbers. */
     counts(ref: ViewRef, options?: { signal?: AbortSignal }): Promise<{ ref: ViewRef; counts: ViewCounts }>;
+    /** The same aggregate read as the standalone `aggregate()`, over this client's transport. */
+    aggregate(options?: Omit<AggregateOptions, 'token' | 'fetchImpl' | 'baseUrl'>): Promise<ViewAggregate>;
+    /** One item's watch-through curve (20 buckets), over this client's transport. */
+    retention(ref: ViewRef, options?: { signal?: AbortSignal }): Promise<ViewRetention>;
 }
 
 export function createViewsClient(client: OpenVibeClient, options?: { baseUrl?: string }): ViewsClient;

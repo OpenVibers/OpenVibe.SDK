@@ -55,7 +55,30 @@ const SVG = 'anon_9f2c1e7a4b';
         assert.strictEqual(calls[1].json.events[0].ref.site, 'network');
         await views.counts({ service: 'media', kind: 'vod', id: 42 });
         assert.deepStrictEqual(calls[2].query, { service: 'media', kind: 'vod', id: '42' });
+        // The bound client reads the same aggregate + retention the standalone functions do (plan-views item 4).
+        await views.aggregate({ scope: 'creator', id: 'user_aaa', days: 7, by_day: true, people: true, real: true });
+        assert.strictEqual(calls[3].path, '/api/v1/views/aggregate');
+        assert.deepStrictEqual(calls[3].query, { scope: 'creator', id: 'user_aaa', days: '7', real: '1', by_day: '1', people: '1' });
+        await views.retention({ service: 'media', kind: 'vod', id: 42 });
+        assert.strictEqual(calls[4].path, '/api/v1/views/retention');
+        assert.deepStrictEqual(calls[4].query, { service: 'media', kind: 'vod', id: '42' });
+        assert.throws(() => views.aggregate({ scope: 'network' }), /scope is item, creator or site/);
+        assert.throws(() => views.aggregate({ days: 0 }), /days is 1.365/);
         assert.throws(() => views.record(Array.from({ length: 21 }, () => ({ ref: { service: 'media', kind: 'clip', id: '1' }, how: 'preview', seconds: 2 }))), /at most 20/);
+    }
+
+    // Core attach: createClient().views is the bound views client over core json().
+    {
+        const { createClient } = require('../src/core');
+        const seen = [];
+        const client = createClient({
+            baseUrls: { media: 'https://media.test' }, retries: 0,
+            fetch: async (url, init) => { seen.push({ url: String(url), init }); return new Response(JSON.stringify({ buckets: Array(20).fill(0) }), { headers: { 'content-type': 'application/json' } }); },
+        });
+        assert.strictEqual(typeof client.views.aggregate, 'function');
+        assert.strictEqual(typeof client.views.retention, 'function');
+        assert.deepStrictEqual(await client.views.retention({ service: 'media', kind: 'vod', id: '42' }), { buckets: Array(20).fill(0) });
+        assert.ok(new URL(seen[0].url).pathname === '/api/v1/views/retention', seen[0].url);
     }
 
     // eventOf and refOf validate the new fields.
