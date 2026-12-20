@@ -522,6 +522,12 @@
       "import": "./esm/streaming.mjs",
       "default": "./src/streaming.js"
     },
+    "./streaming/graph": {
+      "types": "./types/streaming-graph.d.ts",
+      "browser": "./src/streaming/graph.js",
+      "import": "./esm/streaming-graph.mjs",
+      "default": "./src/streaming/graph.js"
+    },
     "./inventory": {
       "types": "./types/inventory.d.ts",
       "browser": null,

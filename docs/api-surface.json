@@ -1892,6 +1892,9 @@
   "openvibe-sdk/streaming": {
     "createStreamingRegistry": "function"
   },
+  "openvibe-sdk/streaming/graph": {
+    "plan": "function"
+  },
   "openvibe-sdk/streams": {
     "createStreamsClient": "function"
   },
