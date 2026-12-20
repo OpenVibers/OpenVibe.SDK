@@ -13,7 +13,8 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 
 async function runSuite(mod, label) {
     const { createClient, OpenVibeError } = mod;
-    const createMomentsClient = mod.moments && mod.moments.createMomentsClient;
+    const createMomentsClient = (mod.moments && mod.moments.createMomentsClient) || require('../src/moments').createMomentsClient;
+    const momentsOf = (c) => createMomentsClient(c, OBJECT);
     const seen = [];
     const make = (reply) => createClient({
         baseUrls: { media: 'https://media.example' },
@@ -25,8 +26,7 @@ async function runSuite(mod, label) {
     {
         seen.length = 0;
         const client = make(json(document()));
-        assert.strictEqual(typeof client.moments, 'function');
-        const out = await client.moments(OBJECT).get();
+        const out = await momentsOf(client).get();
         assert.deepStrictEqual(out, document());
         const url = new URL(seen[0].url);
         assert.strictEqual(url.origin + url.pathname, `https://media.example/v1/moments/${OBJECT}`);
@@ -38,22 +38,22 @@ async function runSuite(mod, label) {
     {
         seen.length = 0;
         const client = make(() => json(document()));
-        await client.moments(OBJECT).get({ limit: 5, windowMs: 45000, minScore: 10, fromMs: 1000, toMs: 20000 });
+        await momentsOf(client).get({ limit: 5, windowMs: 45000, minScore: 10, fromMs: 1000, toMs: 20000 });
         const url = new URL(seen[0].url);
         assert.strictEqual(url.searchParams.get('limit'), '5');
         assert.strictEqual(url.searchParams.get('window_ms'), '45000');
         assert.strictEqual(url.searchParams.get('min_score'), '10');
         assert.strictEqual(url.searchParams.get('from'), '1000');
         assert.strictEqual(url.searchParams.get('to'), '20000');
-        await client.moments(OBJECT).get({ limit: 1 });
+        await momentsOf(client).get({ limit: 1 });
         assert.strictEqual(new URL(seen[1].url).search, '?limit=1');
     }
     {
         seen.length = 0;
         const client = make(new Response('', { status: 500 }));
-        for (const badId of ['med_bad', 'x', null, undefined, 12]) assert.throws(() => client.moments(badId), TypeError);
+        for (const badId of ['med_bad', 'x', null, undefined, 12]) assert.throws(() => createMomentsClient(client, badId), TypeError);
         assert.throws(() => createMomentsClient(null, OBJECT), TypeError);
-        const m = client.moments(OBJECT);
+        const m = momentsOf(client);
         const bad = [{ limit: 0 }, { limit: 21 }, { limit: 1.5 }, { limit: '3' }, { windowMs: 4999 }, { windowMs: 300001 }, { minScore: -1 }, { minScore: 101 }, { fromMs: -1 }, { fromMs: 1.5 }, { toMs: -5 }, { fromMs: 10, toMs: 10 }, { fromMs: 20, toMs: 10 }];
         for (const opts of bad) await assert.rejects(() => m.get(opts), TypeError, JSON.stringify(opts));
         assert.strictEqual(seen.length, 0, 'argument checks run before any network call');
@@ -84,17 +84,17 @@ async function runSuite(mod, label) {
         ];
         for (const reply of bad) {
             const client = make(reply);
-            await assert.rejects(() => client.moments(OBJECT).get(), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+            await assert.rejects(() => momentsOf(client).get(), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
         }
     }
     {
         const good = document({ tracks: { speech: { available: false, reason: 'transcript_missing' }, sound: { available: false, reason: 'transcript_missing' }, markers: { available: true } }, moments: [] });
         const client = make(json(good));
-        assert.deepStrictEqual(await client.moments(OBJECT).get({ minScore: 0 }), good);
+        assert.deepStrictEqual(await momentsOf(client).get({ minScore: 0 }), good);
     }
     {
         const client = make(json({ status: 404, title: 'Not found', code: 'resource.not_found', detail: 'Moments not found' }, 404));
-        await assert.rejects(() => client.moments(OBJECT).get(), (err) => err instanceof OpenVibeError && err.status === 404 && err.code === 'resource.not_found');
+        await assert.rejects(() => momentsOf(client).get(), (err) => err instanceof OpenVibeError && err.status === 404 && err.code === 'resource.not_found');
     }
     console.log(`moments sdk (${label}): query bounds/serialization, validated document (tracks/moments/bounds), refusals and browser bundle pass`);
 }
