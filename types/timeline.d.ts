@@ -78,6 +78,30 @@ export interface TimelineMarkersClient {
     remove(id: string, opts?: { signal?: AbortSignal }): Promise<TimelineMarkerRemoveResult>;
 }
 
+export type TimelineSignalKind = 'speech' | 'sound' | 'markers';
+
+export interface TimelineSignalBucket {
+    from_ms: number;
+    to_ms: number;
+    value: number;
+}
+
+export interface TimelineSignalTrack {
+    kind: TimelineSignalKind;
+    available: boolean;
+    reason?: string;
+    values: TimelineSignalBucket[];
+}
+
+export interface TimelineSignalsResult {
+    object_id: string;
+    revision: number;
+    from_ms: number;
+    to_ms: number;
+    bucket_ms: number;
+    tracks: TimelineSignalTrack[];
+}
+
 export interface TimelineClient {
     readonly objectId: string;
     get(opts?: { signal?: AbortSignal }): Promise<TimelineSnapshot>;
@@ -85,6 +109,7 @@ export interface TimelineClient {
     hls(opts?: { signal?: AbortSignal }): Promise<string>;
     storyboard(opts?: { signal?: AbortSignal }): Promise<string>;
     markers: TimelineMarkersClient;
+    signals(opts?: { kinds?: TimelineSignalKind[]; from?: number; to?: number; bucket_ms?: number; signal?: AbortSignal }): Promise<TimelineSignalsResult>;
 }
 
 export declare function createTimelineClient(client: OpenVibeClient, sourceId: string): TimelineClient;

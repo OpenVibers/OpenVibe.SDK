@@ -157,6 +157,51 @@ function validSnapshot(data, object) {
     if (Object.hasOwn(data, 'chapters') && !validChapters(data.chapters)) return false;
     return true;
 }
+const SIGNAL_KINDS = new Set(['speech', 'sound', 'markers']);
+function validSignalTrack(track, data) {
+    if (!exact(track, ['kind', 'available', 'values'], ['reason'])) return false;
+    if (!SIGNAL_KINDS.has(track.kind) || typeof track.available !== 'boolean') return false;
+    if (!track.available && (typeof track.reason !== 'string' || !track.reason)) return false;
+    return Array.isArray(track.values) && track.values.length <= 600 && track.values.every((b) => exact(b, ['from_ms', 'to_ms', 'value'])
+        && isOffset(b.from_ms) && isOffset(b.to_ms) && b.from_ms < b.to_ms
+        && b.from_ms >= data.from_ms && b.to_ms <= data.to_ms
+        && typeof b.value === 'number' && Number.isFinite(b.value) && b.value >= 0
+        && (track.kind !== 'speech' || b.value <= 1));
+}
+function validSignals(data, object) {
+    if (!exact(data, ['object_id', 'revision', 'from_ms', 'to_ms', 'bucket_ms', 'tracks'])) return false;
+    if (data.object_id !== object || !isRevision(data.revision)) return false;
+    if (!isOffset(data.from_ms) || !isOffset(data.to_ms) || data.to_ms <= data.from_ms) return false;
+    if (!Number.isSafeInteger(data.bucket_ms) || data.bucket_ms < 1000) return false;
+    if (!Array.isArray(data.tracks) || data.tracks.length > 3) return false;
+    const kinds = data.tracks.map((t) => t && t.kind);
+    return new Set(kinds).size === kinds.length && data.tracks.every((t) => validSignalTrack(t, data));
+}
+function signalsQuery(opts) {
+    if (opts == null) opts = {};
+    if (!record(opts)) throw new TypeError('signals needs an options object');
+    const query = {};
+    if (opts.kinds !== undefined) {
+        const kinds = opts.kinds;
+        if (!Array.isArray(kinds) || !kinds.length || new Set(kinds).size !== kinds.length
+            || kinds.some((k) => typeof k !== 'string' || !SIGNAL_KINDS.has(k))) {
+            throw new TypeError('signals.kinds must be a nonempty subset of speech, sound, markers');
+        }
+        query.kinds = kinds.join(',');
+    }
+    for (const name of ['from', 'to']) {
+        if (opts[name] !== undefined) {
+            if (!Number.isSafeInteger(opts[name]) || opts[name] < 0) throw new TypeError(`signals.${name} must be a nonnegative integer millisecond offset`);
+            query[name] = opts[name];
+        }
+    }
+    if (query.from !== undefined && query.to !== undefined && query.to <= query.from) throw new TypeError('signals.to must be greater than from');
+    if (opts.bucket_ms !== undefined) {
+        if (!Number.isSafeInteger(opts.bucket_ms) || opts.bucket_ms < 1000) throw new TypeError('signals.bucket_ms must be an integer of at least 1000');
+        query.bucket_ms = opts.bucket_ms;
+    }
+    return query;
+}
 function markerInput(marker) {
     if (!record(marker)) throw new TypeError('marker needs { at_ms, kind }');
     if (Object.keys(marker).some((key) => key !== 'at_ms' && key !== 'kind')) throw new TypeError('marker body must be { at_ms, kind }');
@@ -233,6 +278,13 @@ function createTimelineClient(client, sourceId) {
         },
         /** Creator marker writes (PUT/DELETE /v1/timelines/:objectId/markers/:markerId). */
         markers,
+        /** Downsampled signal tracks (speech coverage, sound counts, marker counts) over an elapsed window. */
+        async signals(opts = {}, { signal } = {}) {
+            const response = await call({ path: `${base}/signals`, query: signalsQuery(opts), signal });
+            const data = readJson(response, 'timeline signals');
+            if (!validSignals(data, source)) invalid(response, 'timeline signals');
+            return data;
+        },
     });
 }
 
