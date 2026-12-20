@@ -17,6 +17,35 @@ const snapshot = {
         event_ids: ['evt_00000000000000000000000000'], playback: { from_ms: 1000, to_ms: 30000 },
     }] },
 };
+const eventPage = {
+    object_id: OBJECT, head_revision: 14,
+    events: [
+        { event_id: 'evt_00000000000000000000000000', object_id: OBJECT, revision: 5, source: { kind: 'ingest', event_id: 'part_1' },
+            part_id: 'part_1', at_ms: 0, at: T0, playback: { state: 'playable', at_ms: 0 }, provenance: 'declared', kind: 'part_boundary',
+            payload: { device: 'desktop', client: 'studio' } },
+        { event_id: 'evt_11111111111111111111111111', object_id: OBJECT, revision: 6, source: { kind: 'ingest', event_id: 'gap_1' },
+            at_ms: 120000, playback: { state: 'gap' }, provenance: 'confirmed', kind: 'gap', payload: { to_ms: 125000, reason: 'restart' } },
+        { event_id: 'evt_22222222222222222222222222', object_id: OBJECT, revision: 7, source: { kind: 'vision', event_id: 'scene_1' },
+            at_ms: 126000, playback: { state: 'playable', at_ms: 126000 }, provenance: 'detected', kind: 'frame_scene',
+            payload: { frame_id: 'frame_9', score: 0.87 } },
+        { event_id: 'evt_33333333333333333333333333', object_id: OBJECT, revision: 8, source: { kind: 'creator', event_id: 'switch_1' },
+            at_ms: 130000, playback: { state: 'playable', at_ms: 130000 }, provenance: 'declared', kind: 'part_boundary',
+            payload: { device: 'phone', orientation: 'portrait', os_family: 'android', client: 'studio', capture: 'back_camera', network: 'cellular' } },
+        { event_id: 'evt_44444444444444444444444444', object_id: OBJECT, revision: 9, source: { kind: 'vision', event_id: 'app_1' },
+            at_ms: 140000, playback: { state: 'playable', at_ms: 140000 }, provenance: 'detected', kind: 'app', payload: { kind: 'game', label: 'Scraplandia' } },
+        { event_id: 'evt_55555555555555555555555555', object_id: OBJECT, revision: 10, source: { kind: 'rundown', event_id: 'topic_1' },
+            at_ms: 150000, playback: { state: 'unavailable' }, provenance: 'detected', kind: 'rundown_topic', payload: { label: 'Building the robot arm' } },
+        { event_id: 'evt_66666666666666666666666666', object_id: OBJECT, revision: 11, source: { kind: 'chat', event_id: 'voice_1' },
+            at_ms: 160000, playback: { state: 'playable', at_ms: 160000 }, provenance: 'detected', kind: 'speaker', payload: { ordinal: 2, label: 'Alex' } },
+        { event_id: 'evt_77777777777777777777777777', object_id: OBJECT, revision: 12, source: { kind: 'chat', event_id: 'raid_1' },
+            at_ms: 170000, playback: { state: 'playable', at_ms: 170000 }, provenance: 'confirmed', kind: 'raid', payload: { count: 42 } },
+        { event_id: 'evt_88888888888888888888888888', object_id: OBJECT, revision: 13, source: { kind: 'media', event_id: 'brb_1' },
+            at_ms: 180000, playback: { state: 'gap' }, provenance: 'declared', kind: 'brb', payload: { state: 'start' } },
+        { event_id: 'evt_99999999999999999999999999', object_id: OBJECT, revision: 14, source: { kind: 'media', event_id: 'health_1' },
+            at_ms: 190000, playback: { state: 'playable', at_ms: 190000 }, provenance: 'detected', kind: 'health', payload: { state: 'degraded' } },
+    ],
+    next_cursor: 'abc12345.def-6789',
+};
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
 const text = (body, type = 'text/plain') => new Response(body, { status: 200, headers: { 'content-type': `${type}; charset=utf-8` } });
 
@@ -51,6 +80,54 @@ async function runSuite(mod, label) {
         assert.strictEqual(seen[0].init.redirect, 'manual');
         assert.strictEqual(seen[0].init.headers.get('authorization'), 'Bearer owner-token');
         assert.strictEqual(seen[0].init.headers.get('accept'), 'application/json');
+    }
+
+    // Verified events page: the timeline twin route, limit/cursor passed as query, owner token, strict page validation.
+    {
+        seen.length = 0;
+        const client = make(() => json(eventPage));
+        const api = client.timeline(OBJECT);
+        assert.strictEqual(typeof api.events, 'function');
+        const out = await api.events({ limit: 2, cursor: 'abc12345.def-6789' });
+        assert.deepStrictEqual(out, eventPage);
+        const url = new URL(seen[0].url);
+        assert.strictEqual(url.origin + url.pathname, `https://media.example/v1/timelines/${OBJECT}/events`);
+        assert.strictEqual(url.searchParams.get('limit'), '2');
+        assert.strictEqual(url.searchParams.get('cursor'), 'abc12345.def-6789');
+        assert.strictEqual(seen[0].init.method, 'GET');
+        assert.strictEqual(seen[0].init.redirect, 'manual');
+        assert.strictEqual(seen[0].init.headers.get('authorization'), 'Bearer owner-token');
+        // null next_cursor and an empty page are valid contracts too.
+        const empty = make(() => json({ object_id: OBJECT, head_revision: 1, events: [], next_cursor: null }));
+        assert.deepStrictEqual(await empty.timeline(OBJECT).events(), { object_id: OBJECT, head_revision: 1, events: [], next_cursor: null });
+        // Bad inputs are refused before any request leaves.
+        const callsBefore = seen.length;
+        await assert.rejects(api.events({ limit: 0 }), TypeError);
+        await assert.rejects(api.events({ limit: 101 }), TypeError);
+        await assert.rejects(api.events({ limit: 1.5 }), TypeError);
+        await assert.rejects(api.events({ cursor: 'short' }), TypeError);
+        await assert.rejects(api.events({ cursor: 'has space in it ok' }), TypeError);
+        assert.strictEqual(seen.length, callsBefore, 'invalid events input must not fetch');
+        // Malformed pages are bad responses, never data: extra envelope key, foreign object, bad event kind, gap with playback position.
+        const bad = (mutate) => { const page = JSON.parse(JSON.stringify(eventPage)); mutate(page); return page; };
+        for (const reply of [
+            bad((x) => { x.extra = 1; }),
+            bad((x) => { x.object_id = OTHER; }),
+            bad((x) => { x.events[0].kind = 'mystery'; }),
+            bad((x) => { x.events[1].playback = { state: 'gap', at_ms: 5 }; }),
+            bad((x) => { x.events[2].payload.score = 1.5; }),
+            bad((x) => { x.next_cursor = 42; }),
+            bad((x) => { x.events[3].payload.device = 'toaster'; }),
+            bad((x) => { x.events[4].payload.label = ''; }),
+            bad((x) => { x.events[6].payload.ordinal = 0; }),
+            bad((x) => { x.events[7].payload.count = 0; }),
+            bad((x) => { x.events[8].payload.state = 'pause'; }),
+            bad((x) => { x.events[9].payload.state = 'fine'; }),
+            bad((x) => { x.head_revision = 0; }),
+        ]) {
+            const c = make(() => json(reply));
+            await assert.rejects(c.timeline(OBJECT).events(), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+        }
     }
 
     // Playback text: HLS playlist and storyboard VTT are text responses with the matching Accept headers.
