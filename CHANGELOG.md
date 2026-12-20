@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.230.0 — 2026-12-19
+
+- Add a typed Media timeline SDK client (#359)
+
 ## 0.229.0 — 2026-12-19
 
 - Add frame image bytes method to the SDK frames client (#361)
