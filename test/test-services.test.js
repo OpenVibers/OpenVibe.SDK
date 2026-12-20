@@ -15,8 +15,9 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.DOCKER_TRACE, JSON.stringify(args) + '\\n');
 if (args[0] === 'info' && process.env.DOCKER_INFO_FAIL) process.exit(1);
-if (args[0] === 'inspect' && args[1] === '-f') console.log(process.env.TEST_SHM || 1073741824);
-if (args[0] === 'ps') console.log('ovsdk-pg\\novsdk-pgbouncer\\novsdk-valkey');
+if (args[0] === 'inspect' && args[1] === '-f' && /Config\\.Cmd/.test(args[2])) console.log(process.env.TEST_CMD || 'postgres -c max_connections=200 -c fsync=off -c synchronous_commit=off -c full_page_writes=off');
+else if (args[0] === 'inspect' && args[1] === '-f') console.log(process.env.TEST_SHM || 1073741824);
+if (args[0] === 'ps') console.log(process.env.TEST_PS ?? 'ovsdk-pg\\novsdk-pgbouncer\\novsdk-valkey');
 ` , { mode: 0o755 });
 
 function up(extra = {}) {
@@ -59,6 +60,16 @@ run([
     ['up preserves a reused database even when no test has an open query connection', () => {
         const calls = up();
         assert.equal(calls.some((a) => a.includes('psql') || a.includes('rm')), false);
+    }],
+    ['the Docker PostgreSQL runs with durability off, as the local one does (12-19: CI commits were 14x slower)', () => {
+        const calls = up({ TEST_PS: '' });   // nothing running: every service starts
+        const run = calls.find((a) => a[0] === 'run' && a.includes('postgres:18-alpine'));
+        assert.ok(run, 'the PostgreSQL container is started');
+        for (const flag of ['fsync=off', 'synchronous_commit=off', 'full_page_writes=off']) assert.ok(run.includes(flag), flag);
+    }],
+    ['a running container started without those flags is replaced', () => {
+        const calls = up({ TEST_CMD: 'postgres -c max_connections=200' });
+        assert.ok(calls.some((a) => a[0] === 'rm' && a.includes('-v') && a.includes('ovsdk-pg')));
     }],
     ['replacing a small-shm container removes its anonymous volume', () => {
         const calls = up({ TEST_SHM: '67108864' });

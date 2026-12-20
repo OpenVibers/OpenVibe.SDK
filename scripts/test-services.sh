@@ -149,9 +149,13 @@ up)
     exit 0
   fi
   docker network inspect $NET >/dev/null 2>&1 || docker network create $NET >/dev/null
-  if docker inspect ovsdk-pg >/dev/null 2>&1 && [ "$(docker inspect -f '{{.HostConfig.ShmSize}}' ovsdk-pg)" -lt 1073741824 ]; then
-    # A reused ovsdk-pg from before --shm-size has the 64 MB default; remove it and PgBouncer (which points at it) so both start again.
-    docker rm -f -v ovsdk-pg ovsdk-pgbouncer >/dev/null 2>&1 || true
+  # A reused ovsdk-pg from before --shm-size (the 64 MB default) or from before durability was off (12-19) is removed,
+  # with PgBouncer (which points at it), so both start again.
+  if docker inspect ovsdk-pg >/dev/null 2>&1; then
+    stale=""
+    [ "$(docker inspect -f '{{.HostConfig.ShmSize}}' ovsdk-pg)" -lt 1073741824 ] && stale=1
+    case "$(docker inspect -f '{{join .Config.Cmd " "}}' ovsdk-pg)" in *fsync=off*) ;; *) stale=1 ;; esac
+    [ -n "$stale" ] && { docker rm -f -v ovsdk-pg ovsdk-pgbouncer >/dev/null 2>&1 || true; }
   fi
   # The running names, captured first: under pipefail, `docker ps | grep -q` fails when grep matches and exits before
   # docker has written its last line (SIGPIPE), and the script then rebuilt a running container (2026-11-20).
@@ -161,7 +165,7 @@ up)
     run_retry ovsdk-pg --network $NET -p 127.0.0.1:55432:5432 \
       --shm-size=1g \
       -e POSTGRES_USER=ov -e POSTGRES_PASSWORD=$PW -e POSTGRES_DB=ovtest -e POSTGRES_HOST_AUTH_METHOD=scram-sha-256 -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
-      postgres:18-alpine -c max_connections=200
+      postgres:18-alpine -c max_connections=200 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
   fi
   if ! printf '%s\n' "$running" | grep -x ovsdk-pgbouncer >/dev/null; then
     pull_retry edoburu/pgbouncer:latest

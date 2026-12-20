@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.232.0 — 2026-12-19
+
+- test-services: the Docker PostgreSQL runs with fsync, synchronous_commit and full_page_writes off, as the local one already did (GitHub runners take the Docker path; commit-heavy pgbench: 328 → 4,513 tps). A running container started without them is replaced.
+
 ## 0.231.0 — 2026-12-19
 
 - Chat archive client: read the relay logs (#369)
