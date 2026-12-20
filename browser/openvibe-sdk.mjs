@@ -9767,6 +9767,56 @@ function validateCapabilities(doc) {
     return { service: doc.service, ingest, egress, ...(transcode ? { transcode } : {}) };
 }
 
+const MAX_CAPABILITIES_BYTES = 256 * 1024;
+
+/**
+ * Read a discovery body under a hard byte cap, streamed where the response
+ * offers a reader, so a hostile or broken server cannot make the client
+ * buffer an arbitrarily large document before the entry caps apply.
+ */
+async function readCappedJson(res) {
+    const declared = res.headers && typeof res.headers.get === 'function' ? Number(res.headers.get('content-length')) : NaN;
+    if (Number.isFinite(declared) && declared > MAX_CAPABILITIES_BYTES) throw capError('response too large');
+    if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let total = 0;
+        const parts = [];
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength) {
+                total += value.byteLength;
+                if (total > MAX_CAPABILITIES_BYTES) {
+                    try { await reader.cancel(); } catch { /* already failing closed */ }
+                    throw capError('response too large');
+                }
+                parts.push(decoder.decode(value, { stream: true }));
+            }
+        }
+        parts.push(decoder.decode());
+        try {
+            return JSON.parse(parts.join(''));
+        } catch {
+            throw capError('response is not JSON');
+        }
+    }
+    if (typeof res.text === 'function') {
+        const text = await res.text();
+        if (new TextEncoder().encode(text).length > MAX_CAPABILITIES_BYTES) throw capError('response too large');
+        try {
+            return JSON.parse(text);
+        } catch {
+            throw capError('response is not JSON');
+        }
+    }
+    try {
+        return await res.json();
+    } catch {
+        throw capError('response is not JSON');
+    }
+}
+
 /**
  * Fetch and validate one streaming server's public capabilities document.
  * `origin` is the server origin only (https://host[:port]); the fixed
@@ -9800,11 +9850,7 @@ async function capabilities(origin, { fetchImpl, timeoutMs = 10000 } = {}) {
         });
         if (!res || typeof res.ok !== 'boolean') throw capError('fetch returned no response');
         if (!res.ok) throw new Error(`streaming.capabilities: HTTP ${res.status}`);
-        try {
-            doc = await res.json();
-        } catch {
-            throw capError('response is not JSON');
-        }
+        doc = await readCappedJson(res);
     } finally {
         if (timer) clearTimeout(timer);
     }

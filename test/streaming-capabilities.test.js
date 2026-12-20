@@ -73,6 +73,23 @@ const fetchImpl = async (url, init) => {
         }),
     });
     await assert.rejects(capabilities('https://live.example.test', { fetchImpl: slowJson, timeoutMs: 7 }), /not JSON|abort/i);
+    // A streamed byte cap bounds the body before parsing: an oversized stream (or text) rejects as too large,
+    // while a legitimately chunked small document still validates.
+    const enc = new TextEncoder();
+    const chunked = (text, at) => ({
+        ok: true, status: 200,
+        body: { getReader: () => {
+            const bytes = enc.encode(text);
+            let pos = 0;
+            return {
+                read: async () => pos >= bytes.length ? { done: true, value: undefined } : { done: false, value: bytes.subarray(pos, (pos = Math.min(bytes.length, pos + at))) },
+                cancel: async () => {},
+            };
+        } },
+    });
+    assert.deepEqual(await capabilities('https://live.example.test', { fetchImpl: async () => chunked(JSON.stringify(own), 17) }), own);
+    await assert.rejects(capabilities('https://live.example.test', { fetchImpl: async () => chunked('x'.repeat(300 * 1024), 65536) }), /too large/);
+    await assert.rejects(capabilities('https://live.example.test', { fetchImpl: async () => ({ ok: true, status: 200, text: async () => 'x'.repeat(300 * 1024) }) }), /too large/);
 
     console.log('streaming-capabilities: all checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });
