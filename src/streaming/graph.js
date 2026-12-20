@@ -32,6 +32,7 @@ const VIDEO = new Set(['h264', 'h265', 'vp8', 'vp9', 'av1', 'mpeg1']);
 const AUDIO = new Set(['opus', 'aac', 'mp2', 'mp3', 'pcm']);
 const GPU_TARGETS = new Set(['av1', 'h265']);
 const MAX_TRACKS = 16;
+const MAX_OUTPUTS = 64;
 
 const norm = (v) => String(v == null ? '' : v).trim().toLowerCase();
 const codecKind = (codec) => VIDEO.has(codec) ? 'video' : AUDIO.has(codec) ? 'audio' : null;
@@ -106,6 +107,7 @@ function normalizePolicy(transcode) {
 function plan(part, outputs, options = {}) {
     const src = normalizePart(part);
     if (!Array.isArray(outputs)) throw new TypeError('streaming.graph: outputs must be an array');
+    if (outputs.length > MAX_OUTPUTS) throw new TypeError(`streaming.graph: at most ${MAX_OUTPUTS} outputs`);
     const outs = outputs.map(normalizeOutput);
     const policy = normalizePolicy(options && options.transcode);
     const targetSet = new Set(policy.targets);

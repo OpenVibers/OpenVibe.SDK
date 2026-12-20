@@ -111,6 +111,8 @@ assert.throws(() => plan({ tracks: [{ type: 'video', codec: 'h264' }] }, [{ code
 assert.throws(() => plan({ tracks: [{ type: 'video', codec: 'h264' }] }, [{ container: 'a b' }]), TypeError);
 assert.throws(() => plan({ tracks: [{ type: 'video', codec: 'h264' }] }, [{ id: {} }]), TypeError);
 assert.throws(() => plan({ tracks: Array.from({ length: 17 }, () => ({ type: 'video', codec: 'h264' })) }, []), TypeError);
+assert.throws(() => plan({ tracks: [{ type: 'video', codec: 'h264' }] }, Array.from({ length: 65 }, (_, i) => ({ id: `o${i}` }))), /at most 64 outputs/, 'a huge outputs list is refused');
+assert.equal(plan({ tracks: [{ type: 'video', codec: 'h264' }] }, Array.from({ length: 64 }, (_, i) => ({ id: `o${i}` }))).outputs.length, 64, '64 outputs stay allowed');
 
 // Two separate source audio tracks keep their identity and never collapse into one AAC encoder; a split input
 // feeding a single muxed output is a remux, not a raw passthrough.
