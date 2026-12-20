@@ -153,6 +153,11 @@
         "verifyTelegram"
       ]
     },
+    "clips": {
+      "object": [
+        "createClipsClient"
+      ]
+    },
     "codes": {
       "object": [
         "createCodesClient"
@@ -1060,6 +1065,9 @@
     "run": "function",
     "severityOf": "function",
     "urlsOf": "function"
+  },
+  "openvibe-sdk/clips": {
+    "createClipsClient": "function"
   },
   "openvibe-sdk/code-mode": {
     "LIMITS": {

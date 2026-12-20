@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.234.0 — 2026-12-20
+
+- SDK: add the Media timeline clips client (`sdk.clips().create()` / `.get()`, R1220-0222-1): create a clip job from one verified UTC or elapsed window with a required caller Idempotency-Key, then read the processing/ready/failed result back by clip object ID
+
 ## 0.233.0 — 2026-12-19
 
 - SDK: add live.broadcasts.signals timeline signal reads (R1219-0519-1) (#364)

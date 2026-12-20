@@ -37,6 +37,7 @@ export * as agentsDispatch from './agents-dispatch';
 export * as agentsApi from './agents-api';
 export * as frame from './frame';
 export * as frames from './frames';
+export * as clips from './clips';
 export * as transcript from './transcript';
 export * as timeline from './timeline';
 export * as tools from './tools';
