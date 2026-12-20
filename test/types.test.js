@@ -146,6 +146,47 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['broadcast declarations match the browser exports and both Media list versions', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const bundle = path.join(ROOT, 'types', 'bundle').split(path.sep).join('/');
+            const types = path.join(ROOT, 'types', 'broadcast').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import sdk, { broadcast, createClient } from '${bundle}';`,
+                `import { BroadcastListItem, BroadcastPart, BroadcastTimelineEvent } from '${types}';`,
+                `const c = createClient();`,
+                `const list = broadcast.createBroadcastClient(c).list();`,
+                `const same: typeof list = sdk.broadcast.createBroadcastClient(c).list();`,
+                `const bound: typeof list = c.broadcast().list();`,
+                `const old: BroadcastListItem = { object_id: 'med_example', revision: 1, state: 'live' };`,
+                `const current: BroadcastListItem = { ...old, state: 'ended', lifecycle: { state: 'ended', ended_at: '2026-12-20T00:00:00Z', reason: 'creator_end' } };`,
+                `declare const row: BroadcastListItem;`,
+                `if (row.lifecycle?.state === 'ended') { const reason: 'creator_end' | 'grace_expired' | 'split' = row.lifecycle.reason; void reason; }`,
+                `// @ts-expect-error the pre-lifecycle server is still supported, so lifecycle must be checked`,
+                `row.lifecycle.state;`,
+                `// @ts-expect-error an ended lifecycle must have a valid end reason`,
+                `const bad: BroadcastListItem = { ...current, lifecycle: { state: 'ended', ended_at: '2026-12-20T00:00:00Z', reason: 'network' } };`,
+                `const part: BroadcastPart = { part_id: 'p', from_ms: 0, to_ms: 1500, playback: { from_ms: 0, to_ms: 1500 } };`,
+                `const timed: BroadcastPart = { ...part, from_at: '2026-12-20T00:00:00Z', to_at: '2026-12-20T00:00:01.5Z' };`,
+                `// @ts-expect-error part UTC bounds are paired`,
+                `const half: BroadcastPart = { ...part, from_at: '2026-12-20T00:00:00Z' };`,
+                `declare const event: BroadcastTimelineEvent;`,
+                `if (event.kind === 'part_boundary') { const offset: number = event.playback.at_ms; void offset; }`,
+                `if (event.kind === 'gap') { const finish: number = event.payload.to_ms; void finish;`,
+                `  // @ts-expect-error gaps cannot have playable offsets`,
+                `  event.playback.at_ms;`,
+                `}`,
+                `void [same, bound, current, timed];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, []);
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['copied contract types match openvibe-contracts', async () => {
         const candidates = [
             path.join(ROOT, 'node_modules/openvibe-contracts/generated/typescript/index.d.ts'),

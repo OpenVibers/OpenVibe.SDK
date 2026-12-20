@@ -30,11 +30,13 @@ export interface Broadcast {
     started_at: string | null;
     snapshot_at: string;
 }
-/** One row of GET /v1/broadcasts: the head revision and raw lifecycle state of one broadcast. */
+/** One row of GET /v1/broadcasts (also mounted at /api/v1/broadcasts). */
 export interface BroadcastListItem {
     object_id: string;
     revision: number;
     state: 'live' | 'interrupted' | 'ended';
+    /** Same shape as get(); older Media servers may only return state. */
+    lifecycle?: BroadcastLifecycle;
 }
 export interface BroadcastHealth {
     object_id: string;
