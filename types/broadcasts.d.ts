@@ -24,6 +24,17 @@ export interface BroadcastGap {
     reason: BroadcastGapReason;
 }
 
+export interface BroadcastMetrics {
+    as_of: string;
+    revision: number;
+    current_viewers: number | null;
+    peak_viewers: number | null;
+    chat_messages: number | null;
+    unique_chatters: number | null;
+    reactions: number | null;
+    openrestream_destinations: { enabled: number; live: number; failed: number } | null;
+}
+
 export interface BroadcastSnapshot {
     object_id: string;
     revision: number;
@@ -33,6 +44,7 @@ export interface BroadcastSnapshot {
     lineage: { previous_object_id: string | null; next_object_id: string | null };
     started_at: string | null;
     snapshot_at: string;
+    metrics?: BroadcastMetrics;
 }
 
 export interface BroadcastParts {
@@ -59,6 +71,7 @@ export interface BroadcastSummary {
     object_id: string;
     revision: number;
     state: BroadcastState;
+    lifecycle?: BroadcastLifecycle;
 }
 
 export interface BroadcastList {

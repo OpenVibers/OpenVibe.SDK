@@ -36,6 +36,10 @@ const list = {
     ],
     next_before: OBJECT,
 };
+const metrics = {
+    as_of: T1, revision: 4, current_viewers: 12, peak_viewers: 40, chat_messages: 300,
+    unique_chatters: 90, reactions: null, openrestream_destinations: { enabled: 2, live: 1, failed: 0 },
+};
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
 
 async function runSuite(mod, label) {
@@ -119,12 +123,28 @@ async function runSuite(mod, label) {
             (r) => { r.lineage.previous_object_id = 'nope'; },
             (r) => { r.snapshot_at = null; },
             (r) => { r.started_at = 'yesterday'; },
+            (r) => { r.snapshot_at = '2026-02-31T10:00:00.000Z'; },
+            (r) => { r.snapshot_at = '2026-02-29T10:00:00.000Z'; },
+            (r) => { r.snapshot_at = '2026-13-17T10:05:00.000Z'; },
+            (r) => { r.snapshot_at = '2026-12-17T24:05:00.000Z'; },
+            (r) => { r.metrics = { ...metrics, peak_viewers: -1 }; },
+            (r) => { r.metrics = { ...metrics, chat_messages: 1.5 }; },
+            (r) => { r.metrics = { ...metrics, openrestream_destinations: { enabled: 2000, live: 1, failed: 0 } }; },
+            (r) => { r.metrics = { ...metrics, bogus: 1 }; },
+            (r) => { r.metrics = { ...metrics, as_of: '2026-04-31T10:05:00.000Z' }; },
         ];
         for (const mutate of mutations) {
             const body = JSON.parse(JSON.stringify(snapshot));
             mutate(body);
             const client = make(() => json(body));
             await assert.rejects(() => client.broadcasts().get(OBJECT), badResponse);
+        }
+        // Released optional snapshot metrics pass as-is, and a real leap day is a real date.
+        {
+            const client = make(() => json({ ...snapshot, metrics, snapshot_at: '2028-02-29T10:05:00.000Z' }));
+            const got = await client.broadcasts().get(OBJECT);
+            assert.deepStrictEqual(got.metrics, metrics);
+            assert.strictEqual(got.snapshot_at, '2028-02-29T10:05:00.000Z');
         }
         // Live and ended lifecycles pass as-is.
         for (const lifecycle of [
@@ -162,6 +182,29 @@ async function runSuite(mod, label) {
             const client = make(() => json(body));
             await assert.rejects(() => client.broadcasts().list(), badResponse);
         }
+        // Released list rows carry lifecycle: all three states pass when they agree with state;
+        // a mismatch, a malformed lifecycle, an over-limit page, a short page with a cursor and an
+        // unchanging cursor are all bad_response.
+        {
+            const page = {
+                broadcasts: [
+                    { object_id: NEWER, revision: 2, state: 'live', lifecycle: { state: 'live' } },
+                    { object_id: OTHER, revision: 1, state: 'ended', lifecycle: { state: 'ended', ended_at: T1, reason: 'creator_end' } },
+                    { object_id: OBJECT, revision: 4, state: 'interrupted', lifecycle: { state: 'interrupted', interrupted_at: T0, rejoin_until_at: T1, reason: 'network' } },
+                ],
+                next_before: OBJECT,
+            };
+            const client = make(() => json(page));
+            assert.deepStrictEqual(await client.broadcasts().list({ limit: 3, before: 'med_99999999999999999999999999' }), page);
+            const badPages = [
+                () => client.broadcasts().list({ limit: 2 }),
+                () => client.broadcasts().list({ limit: 5 }),
+                () => client.broadcasts().list({ before: OBJECT }),
+                () => make(() => json({ ...page, broadcasts: page.broadcasts.map((b, i) => (i === 0 ? { ...b, lifecycle: { state: 'ended', ended_at: T1, reason: 'split' } } : b)) })).broadcasts().list({ limit: 3, before: NEWER }),
+                () => make(() => json({ ...page, broadcasts: page.broadcasts.map((b, i) => (i === 1 ? { ...b, lifecycle: { state: 'interrupted', interrupted_at: T0, rejoin_until_at: T1 } } : b)) })).broadcasts().list({ limit: 3, before: NEWER }),
+            ];
+            for (const call of badPages) await assert.rejects(call, badResponse);
+        }
     }
 }
 
@@ -173,15 +216,18 @@ async function typeCheck() {
         const fixture = path.join(dir, 'use-broadcasts.ts');
         const imp = path.join(__dirname, '..', 'types', 'broadcasts').split(path.sep).join('/');
         fs.writeFileSync(fixture, [
-            `import { createBroadcastsClient, BroadcastSnapshot, BroadcastHealth, BroadcastList } from '${imp}';`,
+            `import { createBroadcastsClient, BroadcastSnapshot, BroadcastHealth, BroadcastList, BroadcastMetrics, BroadcastSummary } from '${imp}';`,
             `declare const c: Parameters<typeof createBroadcastsClient>[0];`,
             `const api = createBroadcastsClient(c);`,
             `const g: Promise<BroadcastSnapshot> = api.get('med_00000000000000000000000000');`,
             `const h: Promise<BroadcastHealth> = api.health('med_00000000000000000000000000');`,
             `const l: Promise<BroadcastList> = api.list({ limit: 20 });`,
+            `const mm: BroadcastMetrics | undefined = (null as unknown as BroadcastSnapshot).metrics;`,
+            `const sl: BroadcastSummary['lifecycle'] = (null as unknown as BroadcastSummary).lifecycle;`,
+            `const lc: 'live' | 'interrupted' | 'ended' | undefined = sl && sl.state;`,
             `// @ts-expect-error lifecycle states are the three wire states`,
             `const s: BroadcastSnapshot['lifecycle']['state'] = 'recording';`,
-            `void [g, h, l, s];`,
+            `void [g, h, l, s, mm, lc];`,
         ].join('\n'));
         const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
         const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
