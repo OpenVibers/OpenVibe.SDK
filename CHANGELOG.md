@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.231.0 — 2026-12-19
+
+- Chat archive client: read the relay logs (#369)
+
 ## 0.230.0 — 2026-12-19
 
 - Add a typed Media timeline SDK client (#359)
