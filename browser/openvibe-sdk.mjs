@@ -13,49 +13,49 @@ function (module, exports) {
 const core = __load(1);
 
 module.exports = {
-    createWalletClient: __load(11).createWalletClient,
+    createWalletClient: __load(10).createWalletClient,
     ...core,
-    auth: __load(12),
-    locker: __load(13),
-    registry: __load(24),
-    trust: __load(25),
-    levels: __load(26),
-    modules: __load(27),
-    friends: __load(28),
-    realtime: __load(30),
-    media: __load(31),
-    composer: __load(33),
-    cam: __load(34),
-    mediaUpload: __load(35),
-    ui: __load(36),
-    uiLayout: __load(37),
-    community: __load(38),
-    homeFeed: __load(39),
-    feed: __load(40),
-    views: __load(41),
-    bot: __load(42),
-    search: __load(43),
-    compare: __load(44),
-    meme: __load(45),
-    vision: __load(46),
-    themes: __load(47),
-    elements: __load(48),
-    design: __load(49),
-    redact: __load(50),
-    chat: __load(51),
-    ai: __load(53),
-    credentials: __load(55),
-    jobs: __load(56),
-    agents: __load(58),
-    frame: __load(59),
+    auth: __load(11),
+    locker: __load(12),
+    registry: __load(23),
+    trust: __load(24),
+    levels: __load(25),
+    modules: __load(26),
+    friends: __load(27),
+    realtime: __load(29),
+    media: __load(30),
+    composer: __load(32),
+    cam: __load(33),
+    mediaUpload: __load(34),
+    ui: __load(35),
+    uiLayout: __load(36),
+    community: __load(37),
+    homeFeed: __load(38),
+    feed: __load(39),
+    views: __load(40),
+    bot: __load(41),
+    search: __load(42),
+    compare: __load(43),
+    meme: __load(44),
+    vision: __load(45),
+    themes: __load(46),
+    elements: __load(47),
+    design: __load(48),
+    redact: __load(49),
+    chat: __load(50),
+    ai: __load(52),
+    credentials: __load(54),
+    jobs: __load(55),
+    agents: __load(57),
+    frame: __load(58),
     frames: __load(7),
     transcript: __load(8),
-    clip: __load(9),
+    clip: __load(59),
     tools: __load(60),
     projects: __load(61),
     geo: __load(62),
     history: __load(63),
-    usernames: __load(29),
+    usernames: __load(28),
     userCard: __load(64),
     player: __load(65),
     agentSheet: __load(66),
@@ -70,7 +70,7 @@ const { createClient, CONTRACTS_RANGE, DEFAULT_NETWORK } = __load(2);
 const { OpenVibeError, isOpenVibeError } = __load(3);
 const { parseTraceparent, startSpan, contextFromHeaders } = __load(4);
 const { ulid, newEventId, newIdempotencyKey, isActingSubjectId } = __load(5);
-const { paginate, offsetPager } = __load(10);
+const { paginate, offsetPager } = __load(9);
 const semver = __load(6);
 
 /** The package version (test/version.test.js keeps it equal to package.json). */
@@ -118,7 +118,6 @@ const { newIdempotencyKey, randomHex } = __load(5);
 const { satisfies } = __load(6);
 const { createFramesClient } = __load(7);
 const { createTranscriptClient } = __load(8);
-const { createClipClient } = __load(9);
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
 /** Contract releases this SDK version was built and tested against. */
@@ -415,11 +414,8 @@ function build(cfg, shared, ctx) {
         }
     }
 
-    let clipsClient = null;
     const client = {
         request,
-        /** Media timeline clip requests and status (POST /v1/clips, GET /v1/clips/:id). */
-        get clips() { return clipsClient || (clipsClient = createClipClient(client)); },
         /** Bind the Media on-demand frames API to one canonical object. */
         frames: (objectId) => createFramesClient(client, objectId),
         /** Bind the Media transcript, translated captions and audio events API to one canonical object. */
@@ -1141,136 +1137,7 @@ function createTranscriptClient(client, sourceId) {
 
 module.exports = { createTranscriptClient };
 },
-// ── 9: src/clip.js ─────────────────────────────────────────────────
-function (module, exports) {
-'use strict';
-/**
- * openvibe-sdk/clip: wall-clock and elapsed Media timeline clip requests and status.
- * Bound on the client as `client.clips` (create/status) or directly with createClipClient(client).
- *
- *   create({ object_id, from, to }, { idempotencyKey? })   POST /v1/clips  → 202 accepted clip (processing)
- *   create({ object_id, from_ms, to_ms }, { idempotencyKey? })
- *   status(clipObjectId)                                   GET  /v1/clips/:clipObjectId → final/resumed status
- *
- * The request is validated locally before any network call: one canonical Media object, exactly one
- * window axis (UTC `from`/`to` in YYYY-MM-DDTHH:mm:ss[.sss]Z, or elapsed nonnegative safe-integer
- * `from_ms`/`to_ms`), no extra or mixed fields, and an 8–200 printable non-space Idempotency-Key
- * (generated when the caller does not supply one). The server's accepted/status document is
- * validated — object echo, clip object id, window, null-or-window `actual`, and clip fields —
- * and any mismatch is `sdk.bad_response`, never a worse result guessed from a partial answer.
- */
-const { OpenVibeError } = __load(3);
-const { newIdempotencyKey } = __load(5);
-
-const CREATE = 'media.timeline.clip.create';
-const READ = 'media.timeline.read';
-const OBJECT_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
-const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-const KEY = /^[!-~]{8,200}$/;
-const CLIP_STATUS = new Set(['processing', 'ready', 'failed']);
-
-const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const isObjectId = (v) => typeof v === 'string' && OBJECT_ID.exec(v)?.[0] === v;
-const elapsed = (v) => Number.isSafeInteger(v) && v >= 0;
-
-function badType(message) { return new TypeError(message); }
-function invalidResponse(response, what) {
-    throw new OpenVibeError({
-        code: 'sdk.bad_response', message: `Media returned an invalid ${what}`,
-        status: response && response.status, requestId: response && response.requestId, traceId: response && response.traceId,
-    });
-}
-
-/** Parse a strict UTC window value (canonical milliseconds, no normalized calendar days). */
-function parseUtc(value) {
-    if (typeof value !== 'string' || !UTC.test(value)) return null;
-    const ms = Date.parse(value);
-    if (!Number.isSafeInteger(ms)) return null;
-    const [seconds, fraction = ''] = value.slice(0, -1).split('.');
-    return new Date(ms).toISOString() === `${seconds}.${fraction.padEnd(3, '0')}Z` ? ms : null;
-}
-
-function validateRequest(request) {
-    if (!record(request)) throw badType('clip.create needs { object_id, from_ms, to_ms } or { object_id, from, to }');
-    const keys = Object.keys(request).sort().join(',');
-    const axis = keys === 'from,object_id,to' ? 'utc' : keys === 'from_ms,object_id,to_ms' ? 'elapsed' : null;
-    if (!axis) throw badType('clip request needs exactly { object_id, from_ms, to_ms } or { object_id, from, to }');
-    if (!isObjectId(request.object_id)) throw badType('object_id must be a canonical Media object ID (med_…)');
-    if (axis === 'elapsed') {
-        if (!elapsed(request.from_ms) || !elapsed(request.to_ms) || request.from_ms >= request.to_ms) {
-            throw badType('from_ms and to_ms must be nonnegative safe integers with from_ms before to_ms');
-        }
-        return { axis, body: { object_id: request.object_id, from_ms: request.from_ms, to_ms: request.to_ms } };
-    }
-    const from = parseUtc(request.from), to = parseUtc(request.to);
-    if (from == null || to == null) throw badType('from and to must be canonical UTC timestamps (YYYY-MM-DDTHH:mm:ss[.sss]Z)');
-    if (from >= to) throw badType('from must be before to');
-    return { axis, body: { object_id: request.object_id, from: request.from, to: request.to } };
-}
-
-function windowView(value, axis) {
-    if (!record(value)) return false;
-    if (axis === 'elapsed') return elapsed(value.from_ms) && elapsed(value.to_ms) && value.from_ms < value.to_ms
-        && Object.keys(value).every((k) => k === 'from_ms' || k === 'to_ms');
-    return parseUtc(value.from) != null && parseUtc(value.to) != null && Date.parse(value.from) < Date.parse(value.to)
-        && Object.keys(value).every((k) => k === 'from' || k === 'to');
-}
-
-function readResult(response, what, { expectStatus, clipObjectId = null, expected = null } = {}) {
-    const kind = String((response.headers && response.headers.get && response.headers.get('content-type')) || '').split(';')[0].trim().toLowerCase();
-    const data = response && response.data;
-    if (response.status !== expectStatus || kind !== 'application/json' || !record(data)) invalidResponse(response, what);
-    if (!isObjectId(data.object_id) || !isObjectId(data.clip_object_id)) invalidResponse(response, what);
-    if (clipObjectId && data.clip_object_id !== clipObjectId) invalidResponse(response, what);
-    const axis = expected ? expected.axis : (data.from_ms !== undefined || data.to_ms !== undefined ? 'elapsed' : 'utc');
-    const window = axis === 'elapsed' ? { from_ms: data.from_ms, to_ms: data.to_ms } : { from: data.from, to: data.to };
-    if (!windowView(window, axis)) invalidResponse(response, what);
-    if (expected) {
-        if (data.object_id !== expected.body.object_id) invalidResponse(response, what);
-        for (const k of Object.keys(expected.body).filter((k) => k !== 'object_id')) {
-            if (data[k] !== expected.body[k]) invalidResponse(response, what);
-        }
-    }
-    if (!(data.actual === null || windowView(data.actual, axis))) invalidResponse(response, what);
-    const clip = data.clip;
-    if (!record(clip) || !Number.isSafeInteger(clip.id) || clip.id <= 0 || typeof clip.app_id !== 'string'
-        || !CLIP_STATUS.has(clip.status) || typeof clip.visibility !== 'string' || typeof clip.is_public !== 'boolean'
-        || typeof clip.playback_url !== 'string' || !Number.isFinite(clip.start_time) || !Number.isFinite(clip.end_time)
-        || !Number.isFinite(clip.duration_seconds)
-        || (clip.watch_id !== undefined && typeof clip.watch_id !== 'string')
-        || (clip.vod_id !== undefined && !Number.isFinite(clip.vod_id))) invalidResponse(response, what);
-    return data;
-}
-
-function createClipClient(client) {
-    if (!client || typeof client.request !== 'function') throw new TypeError('createClipClient requires an OpenVibe client');
-    const call = (opts) => client.request({
-        service: 'media', audience: 'openvibe.media', redirect: 'manual', ...opts,
-    });
-    return Object.freeze({
-        /** Request one clip in one verified elapsed or UTC window of an owner's Media object. */
-        async create(request, { idempotencyKey, signal } = {}) {
-            const validated = validateRequest(request);
-            const key = idempotencyKey === undefined ? newIdempotencyKey() : idempotencyKey;
-            if (typeof key !== 'string' || !KEY.test(key)) throw badType('idempotencyKey must be 8–200 printable non-space ASCII characters');
-            const response = await call({
-                method: 'POST', path: '/v1/clips', json: validated.body, scope: CREATE,
-                headers: { 'Idempotency-Key': key }, signal,
-            });
-            return readResult(response, 'clip acceptance', { expectStatus: 202, expected: validated });
-        },
-        /** The clip's current status, accepted window and verified actual bounds. */
-        async status(clipObjectId, { signal } = {}) {
-            if (!isObjectId(clipObjectId)) throw badType('clipObjectId must be a canonical Media object ID (med_…)');
-            const response = await call({ method: 'GET', path: `/v1/clips/${clipObjectId}`, scope: READ, signal });
-            return readResult(response, 'clip status', { expectStatus: 200, clipObjectId });
-        },
-    });
-}
-
-module.exports = { createClipClient };
-},
-// ── 10: src/core/paginate.js ────────────────────────────────────────
+// ── 9: src/core/paginate.js ────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -1314,7 +1181,7 @@ function offsetPager(load, { limit = 50 } = {}) {
 
 module.exports = { paginate, offsetPager };
 },
-// ── 11: src/wallet.js ───────────────────────────────────────────────
+// ── 10: src/wallet.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -1390,7 +1257,7 @@ function createWalletClient(client, { billingUrl, inventoryUrl, networkUrl } = {
 
 module.exports = { createWalletClient };
 },
-// ── 12: src/auth/browser.js ─────────────────────────────────────────
+// ── 11: src/auth/browser.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -1533,16 +1400,16 @@ function unverifiedClaims(token) {
 
 module.exports = { createPkcePair, createState, buildAuthorizeUrl, startAuthorization, readCallback, base64url, decodeUnverified, unverifiedClaims };
 },
-// ── 13: src/locker.js ───────────────────────────────────────────────
+// ── 12: src/locker.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
  * openvibe-sdk/locker: the subpath entry. The format, the three locks, the streams and the
  * keys. WebCrypto only, in Node and in the browser.
  */
-module.exports = __load(14);
+module.exports = __load(13);
 },
-// ── 14: src/locker/index.js ─────────────────────────────────────────
+// ── 13: src/locker/index.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -1556,14 +1423,14 @@ function (module, exports) {
  *   const sealed = await seal('a note', { lock: 'people', keys: [{ subject, publicKey: person.ecdhPublic }] });
  *   const note = await open(sealed, { privateKey: person.ecdh.privateKey, subject });
  */
-const format = __load(15);
-const keys = __load(19);
-const seal = __load(21);
-const { padme } = __load(18);
-const { inspect } = __load(22);
-const { recoveryWords, isRecoveryPhrase, RECOVERY_WORDS } = __load(23);
-const { WORDS } = __load(20);
-const { LockerError } = __load(17);
+const format = __load(14);
+const keys = __load(18);
+const seal = __load(20);
+const { padme } = __load(17);
+const { inspect } = __load(21);
+const { recoveryWords, isRecoveryPhrase, RECOVERY_WORDS } = __load(22);
+const { WORDS } = __load(19);
+const { LockerError } = __load(16);
 
 module.exports = {
     // The format.
@@ -1614,7 +1481,7 @@ module.exports = {
     LockerError,
 };
 },
-// ── 15: src/locker/format.js ────────────────────────────────────────
+// ── 14: src/locker/format.js ────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -1633,9 +1500,9 @@ function (module, exports) {
  *   | len  | flags| nonce (12 bytes)         | ciphertext + 16-byte tag |
  *   +------+------+--------------------------+--------------------------+
  */
-const { utf8, fromUtf8, concat, base64, fromBase64, u32be, readU32be, canonicalJson } = __load(16);
-const { fail } = __load(17);
-const { padme } = __load(18);
+const { utf8, fromUtf8, concat, base64, fromBase64, u32be, readU32be, canonicalJson } = __load(15);
+const { fail } = __load(16);
+const { padme } = __load(17);
 
 /** The four bytes that say "this is a Locker envelope". */
 const MAGIC = 'OVLK';
@@ -1763,7 +1630,7 @@ module.exports = {
     chunkCount, lastChunkSize, paddedSize, chunkNonce, encodeChunk, nonceBaseBytes,
 };
 },
-// ── 16: src/locker/bytes.js ─────────────────────────────────────────
+// ── 15: src/locker/bytes.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -1852,7 +1719,7 @@ module.exports = {
     u32be, readU32be, u64be, readU64be, canonicalJson,
 };
 },
-// ── 17: src/locker/errors.js ────────────────────────────────────────
+// ── 16: src/locker/errors.js ────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -1878,7 +1745,7 @@ function fail(code, message) { throw new LockerError(code, message); }
 
 module.exports = { LockerError, fail };
 },
-// ── 18: src/locker/padme.js ─────────────────────────────────────────
+// ── 17: src/locker/padme.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -1929,7 +1796,7 @@ function padme(size) {
 
 module.exports = { padme, exponentOf };
 },
-// ── 19: src/locker/keys.js ──────────────────────────────────────────
+// ── 18: src/locker/keys.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -1939,9 +1806,9 @@ function (module, exports) {
  * WebCrypto only: globalThis.crypto.subtle. No other crypto library, nothing hand-rolled: the
  * ECDH, the ECDSA, the HKDF, the PBKDF2 and the AES-GCM are all the browser's own.
  */
-const { utf8, concat, base64, base64url, fromBase64, canonicalJson } = __load(16);
-const { fail } = __load(17);
-const { WORDS } = __load(20);
+const { utf8, concat, base64, base64url, fromBase64, canonicalJson } = __load(15);
+const { fail } = __load(16);
+const { WORDS } = __load(19);
 
 /** The suite of the key pairs: P-256, which every browser's WebCrypto has. */
 const CURVE = 'P-256';
@@ -2297,7 +2164,7 @@ module.exports = {
     peopleSlotAad, passwordSlotAad, wrapFor, unwrapPeopleSlot, wrapForPassword, unwrapPasswordSlot,
 };
 },
-// ── 20: src/locker/words.js ─────────────────────────────────────────
+// ── 19: src/locker/words.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2347,7 +2214,7 @@ const WORDS = [
 
 module.exports = { WORDS };
 },
-// ── 21: src/locker/seal.js ──────────────────────────────────────────
+// ── 20: src/locker/seal.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2359,17 +2226,17 @@ function (module, exports) {
  */
 const {
     utf8, fromUtf8, concat, base64, base64url, fromBase64url, u32be, readU32be, u64be, readU64be,
-} = __load(16);
-const { fail } = __load(17);
+} = __load(15);
+const { fail } = __load(16);
 const {
     MAGIC, VERSION, SUITE, CHUNK_SIZE, TAG_SIZE, NONCE_BASE_SIZE, LENGTH_PREFIX, MIN_PADDED_SIZE,
     FINAL_FLAG, coreOf, chunkAad, encodeHeader, encodeEnvelope, readHeader, chunkCount,
     lastChunkSize, paddedSize, chunkNonce, encodeChunk, nonceBaseBytes,
-} = __load(15);
+} = __load(14);
 const {
     KEY_BYTES, PASSWORD_ITERATIONS, subtle, platformRandom, importContentKey, publicJwk,
     jwkThumbprint, wrapFor, unwrapPeopleSlot, wrapForPassword, unwrapPasswordSlot, resolveEphemeral,
-} = __load(19);
+} = __load(18);
 
 /** The content as bytes: a string is UTF-8, anything else is taken as it is. */
 function toBytes(content) {
@@ -2957,7 +2824,7 @@ module.exports = {
     publicKeyOf, privateKeyOf, slotForPerson,
 };
 },
-// ── 22: src/locker/inspect.js ───────────────────────────────────────
+// ── 21: src/locker/inspect.js ───────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2970,8 +2837,8 @@ function (module, exports) {
  * The header holds no content, only wrapped keys, so this says nothing the server does not
  * already see.
  */
-const { envelopeBytes, readCore } = __load(21);
-const { readHeader } = __load(15);
+const { envelopeBytes, readCore } = __load(20);
+const { readHeader } = __load(14);
 
 /**
  * What an envelope says about itself.
@@ -3003,7 +2870,7 @@ function inspect(bytes) {
 
 module.exports = { inspect };
 },
-// ── 23: src/locker/recovery.js ──────────────────────────────────────
+// ── 22: src/locker/recovery.js ──────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3017,9 +2884,9 @@ function (module, exports) {
  * wrong simply does not open anything. isRecoveryPhrase only says whether every word is one of
  * the 256, so a UI can tell a typo from a word that was never in the list.
  */
-const { fail } = __load(17);
-const { platformRandom } = __load(19);
-const { WORDS } = __load(20);
+const { fail } = __load(16);
+const { platformRandom } = __load(18);
+const { WORDS } = __load(19);
 
 /** How many words a recovery phrase has, unless the caller says otherwise. */
 const RECOVERY_WORDS = 24;
@@ -3054,7 +2921,7 @@ function isRecoveryPhrase(phrase) {
 
 module.exports = { RECOVERY_WORDS, recoveryWords, isRecoveryPhrase };
 },
-// ── 24: src/registry.js ─────────────────────────────────────────────
+// ── 23: src/registry.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3091,7 +2958,7 @@ function createRegistryClient(client, { baseUrl } = {}) {
 
 module.exports = { createRegistryClient };
 },
-// ── 25: src/trust.js ────────────────────────────────────────────────
+// ── 24: src/trust.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -3149,7 +3016,7 @@ function atLeast(signals, band) {
 
 module.exports = { createTrustClient, isNew, atLeast, AGE_BANDS };
 },
-// ── 26: src/levels.js ───────────────────────────────────────────────
+// ── 25: src/levels.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** Network owns experience. Reads are public; awards require network.levels.award. */
@@ -3173,7 +3040,7 @@ function createLevelsClient(client, { baseUrl } = {}) {
 }
 module.exports = { createLevelsClient };
 },
-// ── 27: src/modules.js ──────────────────────────────────────────────
+// ── 26: src/modules.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3252,7 +3119,7 @@ function createModulesClient(client, { baseUrl, maxAttempts = 5 } = {}) {
 
 module.exports = { createModulesClient };
 },
-// ── 28: src/friends.js ──────────────────────────────────────────────
+// ── 27: src/friends.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3273,7 +3140,7 @@ function (module, exports) {
  * The person's own calls need their own token (list, add, accept, remove); subjects() needs a service
  * token holding network.friends.read. Browser-safe.
  */
-const { normalizeUsername, displayUsername } = __load(29);
+const { normalizeUsername, displayUsername } = __load(28);
 
 /** The path segment a call names: a usr_ subject or a username. */
 function who(subjectOrUsername) {
@@ -3322,7 +3189,7 @@ function createFriendsClient(client, { baseUrl } = {}) {
 
 module.exports = { createFriendsClient };
 },
-// ── 29: src/usernames.js ────────────────────────────────────────────
+// ── 28: src/usernames.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** Network owns names. Syntax checks and availability are hints, never grants of ownership. */
@@ -3450,7 +3317,7 @@ function createUsernameClient(client, { baseUrl } = {}) {
 
 module.exports = { createUsernameClient, normalizeUsername, displayUsername, profilePath };
 },
-// ── 30: src/realtime.js ─────────────────────────────────────────────
+// ── 29: src/realtime.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3703,7 +3570,7 @@ function createRealtimeClient(client, defaults = {}) {
 
 module.exports = { subscribe, createRealtimeClient, parseSSE, DEFAULT_ORIGIN };
 },
-// ── 31: src/media.js ────────────────────────────────────────────────
+// ── 30: src/media.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3725,8 +3592,8 @@ function (module, exports) {
  * `public_url` to null for them; other files get `public_url` (the absolute `url`).
  */
 const { isOpenVibeError } = __load(3);
-const { paginate, offsetPager } = __load(10);
-const { createObjectsClient } = __load(32);
+const { paginate, offsetPager } = __load(9);
+const { createObjectsClient } = __load(31);
 
 const DEFAULT_PUBLIC_ORIGIN = 'https://openvibe.media';
 const enc = encodeURIComponent;
@@ -3988,7 +3855,7 @@ function createMediaClient(client, { app, apiKey, actingUserId, baseUrl, publicO
 
 module.exports = { createMediaClient, createObjectsClient, mediaUrls, DEFAULT_PUBLIC_ORIGIN };
 },
-// ── 32: src/objects.js ──────────────────────────────────────────────
+// ── 31: src/objects.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4019,7 +3886,7 @@ function (module, exports) {
  */
 const { createClient } = __load(2);
 const { OpenVibeError, isOpenVibeError } = __load(3);
-const { paginate } = __load(10);
+const { paginate } = __load(9);
 
 const MIB = 1024 * 1024;
 const enc = encodeURIComponent;
@@ -4316,7 +4183,7 @@ function createObjectsClient({
 
 module.exports = { createObjectsClient };
 },
-// ── 33: src/composer.js ─────────────────────────────────────────────
+// ── 32: src/composer.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4459,7 +4326,7 @@ function createComposerClient(client, { mediaBaseUrl, networkBaseUrl } = {}) {
 
 module.exports = { createComposerClient, MEDIA_ORIGIN, NETWORK_ORIGIN, ATTACHMENT_MAX };
 },
-// ── 34: src/cam/index.js ────────────────────────────────────────────
+// ── 33: src/cam/index.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4606,10 +4473,10 @@ function defineOvCamera(options = {}) {
 
 module.exports = { defineOvCamera, OV_CAMERA_SRC, CAM_KIT_SRC, CAM_KIT_SRI, loadCamKit, open, capture, settings };
 },
-// ── 35: src/media-upload.js ─────────────────────────────────────────
+// ── 34: src/media-upload.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
-const { createObjectsClient } = __load(31);
+const { createObjectsClient } = __load(30);
 const MIB = 1024 * 1024;
 
 /** Media's resumable multipart transport, configured for 8 MiB parts and three in flight. */
@@ -4626,7 +4493,7 @@ function createUploadClient(config) {
 
 module.exports = { createUploadClient };
 },
-// ── 36: src/ui.js ───────────────────────────────────────────────────
+// ── 35: src/ui.js ───────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -4639,7 +4506,7 @@ function progress(el, options) {
 
 module.exports = { progress };
 },
-// ── 37: src/ui-layout.js ────────────────────────────────────────────
+// ── 36: src/ui-layout.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4945,7 +4812,7 @@ function merge(layout, patch) {
 
 module.exports = { validate, applyDefaults, merge, PRESSED_PX };
 },
-// ── 38: src/community.js ────────────────────────────────────────────
+// ── 37: src/community.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4968,7 +4835,7 @@ function (module, exports) {
  */
 const { isOpenVibeError } = __load(3);
 const { isActingSubjectId } = __load(5);
-const { paginate, offsetPager } = __load(10);
+const { paginate, offsetPager } = __load(9);
 
 const enc = encodeURIComponent;
 
@@ -5128,7 +4995,7 @@ function createCommunityClient(client, defaults = {}) {
 
 module.exports = { createCommunityClient, actingHeaders };
 },
-// ── 39: src/home-feed.js ────────────────────────────────────────────
+// ── 38: src/home-feed.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** The menu's portable Home layout, network day counts, what people do now and personal wall. Pass a user-token core
@@ -5160,7 +5027,7 @@ function createHomeFeedClient(client, { networkBaseUrl, communityBaseUrl } = {})
 
 module.exports = { createHomeFeedClient };
 },
-// ── 40: src/feed.js ─────────────────────────────────────────────────
+// ── 39: src/feed.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -5178,7 +5045,7 @@ function createFeedClient(client, { communityBaseUrl } = {}) {
 
 module.exports = { createFeedClient };
 },
-// ── 41: src/views.js ────────────────────────────────────────────────
+// ── 40: src/views.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -5456,7 +5323,7 @@ module.exports = {
     refOf, eventOf, MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH, DAYS, HOWS,
 };
 },
-// ── 42: src/bot.js ──────────────────────────────────────────────────
+// ── 41: src/bot.js ──────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5494,7 +5361,7 @@ function (module, exports) {
  */
 const { isOpenVibeError, OpenVibeError } = __load(3);
 const { isActingSubjectId } = __load(5);
-const { paginate } = __load(10);
+const { paginate } = __load(9);
 
 const enc = encodeURIComponent;
 const DEFAULT_BOT_URL = 'https://openvibe.bot';
@@ -5697,7 +5564,7 @@ function createBotClient(client, defaults = {}) {
 
 module.exports = { createBotClient, actingHeaders };
 },
-// ── 43: src/search.js ───────────────────────────────────────────────
+// ── 42: src/search.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5843,7 +5710,7 @@ function createSearchClient(client, defaults = {}) {
 
 module.exports = { createSearchClient, queryOf, fabricOf, codeOf };
 },
-// ── 44: src/compare.js ──────────────────────────────────────────────
+// ── 43: src/compare.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5971,7 +5838,7 @@ function createCompareClient(client, defaults = {}) {
 
 module.exports = { createCompareClient };
 },
-// ── 45: src/meme.js ─────────────────────────────────────────────────
+// ── 44: src/meme.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -6054,7 +5921,7 @@ function createMemeClient(client, defaults = {}) {
 
 module.exports = { createMemeClient };
 },
-// ── 46: src/vision.js ───────────────────────────────────────────────
+// ── 45: src/vision.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -6212,7 +6079,7 @@ function pick(o, keys) {
 
 module.exports = { createVisionClient, DEFAULT_AUDIENCE };
 },
-// ── 47: src/themes.js ───────────────────────────────────────────────
+// ── 46: src/themes.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -6362,7 +6229,7 @@ function followTheme(fn, opts = {}) {
 
 module.exports = { createThemesClient, followTheme, readTheme, applyTheme, seasonOn, onColor, DISPLAY_OPTIONS, TOKENS };
 },
-// ── 48: src/elements.js ─────────────────────────────────────────────
+// ── 47: src/elements.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -6790,7 +6657,7 @@ module.exports = {
     PRODUCTS, ACTION_KINDS, ACTION_SET, TRIGGER_KINDS, TRIGGER_SET, ROBOT_ACTIONS, ROLES, ROLE_RANK,
 };
 },
-// ── 49: src/design.js ───────────────────────────────────────────────
+// ── 48: src/design.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -6913,7 +6780,7 @@ function createDesignClient({ accessToken = null, baseUrl = DEFAULT_DESIGN_URL, 
 
 module.exports = { createDesignClient, DEFAULT_DESIGN_URL, GROUNDS, ROUNDINGS };
 },
-// ── 50: src/redact.js ───────────────────────────────────────────────
+// ── 49: src/redact.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -7160,7 +7027,7 @@ function onlySecret(text) {
 
 module.exports = { redact, onlySecret };
 },
-// ── 51: src/chat.js ─────────────────────────────────────────────────
+// ── 50: src/chat.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -7200,7 +7067,7 @@ function (module, exports) {
 const { OpenVibeError, isOpenVibeError } = __load(3);
 
 const enc = encodeURIComponent;
-const history = __load(52);
+const history = __load(51);
 
 /** The kinds chat.embed@1 names; anything else is not a preview this SDK returns. */
 const EMBED_KINDS = new Set(['link', 'video', 'image', 'live', 'picture', 'design', 'post', 'profile', 'game']);
@@ -7588,7 +7455,7 @@ function createFeedPublisher(client, { feed, key, baseUrl } = {}) {
 
 module.exports = { createChatClient, createInboxVisitor, createFeedPublisher, history, readEmbeds, MCP_TOOLS };
 },
-// ── 52: src/chat-history.js ─────────────────────────────────────────
+// ── 51: src/chat-history.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -7667,7 +7534,7 @@ function attach({ feed, status = null, fetchPage, render, hasMore = true, thresh
 
 module.exports = { pages, attach };
 },
-// ── 53: src/ai.js ───────────────────────────────────────────────────
+// ── 52: src/ai.js ───────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -7916,7 +7783,7 @@ function createAiClient(client, defaults = {}) {
     };
 
     // Files live in Media; turns carry only their Media object references.
-    const fileObjects = defaults.objectsClient || (defaults.media ? __load(32).createObjectsClient(defaults.media) : null);
+    const fileObjects = defaults.objectsClient || (defaults.media ? __load(31).createObjectsClient(defaults.media) : null);
     const requireFiles = (method) => { if (!fileObjects) throw new TypeError(`ai.files.${method}: configure defaults.media or defaults.objectsClient`); };
     const files = {
         async attach(data, { filename, mediaType, subject, signal, ...options } = {}) {
@@ -7958,7 +7825,7 @@ function createAiClient(client, defaults = {}) {
         remove(id) { requireFiles('remove'); return fileObjects.delete(id); },
     };
 
-    const metrics = __load(54).createMetricsClient(call);
+    const metrics = __load(53).createMetricsClient(call);
     const api = { tasks, creations, choices, run, turn, admin, images, credits, runs, batches, files, metrics, decide, decideModels, TERMINAL, CLASSES };
     // Direct operations: a run of workflow ai.<op> with the input as the body, waited for by AI.
     for (const op of OPS) {
@@ -7971,7 +7838,7 @@ function createAiClient(client, defaults = {}) {
 
 module.exports = { createAiClient, TERMINAL, OPS, CLASSES };
 },
-// ── 54: src/ai-metrics.js ───────────────────────────────────────────
+// ── 53: src/ai-metrics.js ───────────────────────────────────────────
 function (module, exports) {
 'use strict';
 // Public measured reads: no bearer token, prompt, person or site identifiers.
@@ -8000,7 +7867,7 @@ function createMetricsClient(call) {
 }
 module.exports = { createMetricsClient };
 },
-// ── 55: src/credentials.js ──────────────────────────────────────────
+// ── 54: src/credentials.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -8018,7 +7885,7 @@ function createCredentialsClient(client, defaults = {}) {
 
 module.exports = { createCredentialsClient };
 },
-// ── 56: src/jobs.js ─────────────────────────────────────────────────
+// ── 55: src/jobs.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -8056,8 +7923,8 @@ function (module, exports) {
  */
 const { OpenVibeError, isOpenVibeError } = __load(3);
 const { newIdempotencyKey } = __load(5);
-const { appendFiles } = __load(57);
-const { parseSSE } = __load(30);
+const { appendFiles } = __load(56);
+const { parseSSE } = __load(29);
 
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 const TERMINAL_EVENTS = new Set(['job.succeeded', 'job.failed', 'job.cancelled']);
@@ -8220,7 +8087,7 @@ function createJobsClient(client, { baseUrl, service = 'tools', audience = 'open
 
 module.exports = { createJobsClient, isTerminal, TERMINAL_STATES: [...TERMINAL] };
 },
-// ── 57: src/core/form.js ────────────────────────────────────────────
+// ── 56: src/core/form.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -8254,7 +8121,7 @@ function appendFiles(form, list, where) {
 
 module.exports = { isBlob, isUpload, appendFiles };
 },
-// ── 58: src/agents.js ───────────────────────────────────────────────
+// ── 57: src/agents.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -8289,7 +8156,7 @@ function (module, exports) {
  * at the end of this file; `openvibe-sdk/agents/loop` is where they are called.
  */
 const { OpenVibeError, isOpenVibeError } = __load(3);
-const { parseSSE } = __load(30);
+const { parseSSE } = __load(29);
 
 const enc = encodeURIComponent;
 const pause = (ms, signal) => new Promise((resolve) => {
@@ -8549,10 +8416,10 @@ function createFrameAgentsClient(client, options = {}) {
 
 module.exports = { createAgentsClient, createFrameAgentsClient, KINDS, STATUSES, END_STATUSES, isEnd, refOf, parseRef, needsPerson };
 },
-// ── 59: src/frame.js ────────────────────────────────────────────────
+// ── 58: src/frame.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
-const { createAgentsClient } = __load(58);
+const { createAgentsClient } = __load(57);
 
 /**
  * openvibe-sdk/frame — the OpenVibe Frame: the navbar, footer and themes every OpenVibe site sits in, for any app: the universal navbar (one
@@ -8772,6 +8639,135 @@ function createFrameClient(client, { baseUrl, networkBaseUrl } = {}) {
 
 module.exports = { mountFrame, frameTags, frameConfig, scriptUrls, online, createFrameClient, DEFAULT_BASE };
 },
+// ── 59: src/clip.js ─────────────────────────────────────────────────
+function (module, exports) {
+'use strict';
+/**
+ * openvibe-sdk/clip: wall-clock and elapsed Media timeline clip requests and status.
+ * Bound on the client as `client.clips` (create/status) or directly with createClipClient(client).
+ *
+ *   create({ object_id, from, to }, { idempotencyKey? })   POST /v1/clips  → 202 accepted clip (processing)
+ *   create({ object_id, from_ms, to_ms }, { idempotencyKey? })
+ *   status(clipObjectId)                                   GET  /v1/clips/:clipObjectId → final/resumed status
+ *
+ * The request is validated locally before any network call: one canonical Media object, exactly one
+ * window axis (UTC `from`/`to` in YYYY-MM-DDTHH:mm:ss[.sss]Z, or elapsed nonnegative safe-integer
+ * `from_ms`/`to_ms`), no extra or mixed fields, and an 8–200 printable non-space Idempotency-Key
+ * (generated when the caller does not supply one). The server's accepted/status document is
+ * validated — object echo, clip object id, window, null-or-window `actual`, and clip fields —
+ * and any mismatch is `sdk.bad_response`, never a worse result guessed from a partial answer.
+ */
+const { OpenVibeError } = __load(3);
+const { newIdempotencyKey } = __load(5);
+
+const CREATE = 'media.timeline.clip.create';
+const READ = 'media.timeline.read';
+const OBJECT_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
+const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const KEY = /^[!-~]{8,200}$/;
+const CLIP_STATUS = new Set(['processing', 'ready', 'failed']);
+
+const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isObjectId = (v) => typeof v === 'string' && OBJECT_ID.exec(v)?.[0] === v;
+const elapsed = (v) => Number.isSafeInteger(v) && v >= 0;
+
+function badType(message) { return new TypeError(message); }
+function invalidResponse(response, what) {
+    throw new OpenVibeError({
+        code: 'sdk.bad_response', message: `Media returned an invalid ${what}`,
+        status: response && response.status, requestId: response && response.requestId, traceId: response && response.traceId,
+    });
+}
+
+/** Parse a strict UTC window value (canonical milliseconds, no normalized calendar days). */
+function parseUtc(value) {
+    if (typeof value !== 'string' || !UTC.test(value)) return null;
+    const ms = Date.parse(value);
+    if (!Number.isSafeInteger(ms)) return null;
+    const [seconds, fraction = ''] = value.slice(0, -1).split('.');
+    return new Date(ms).toISOString() === `${seconds}.${fraction.padEnd(3, '0')}Z` ? ms : null;
+}
+
+function validateRequest(request) {
+    if (!record(request)) throw badType('clip.create needs { object_id, from_ms, to_ms } or { object_id, from, to }');
+    const keys = Object.keys(request).sort().join(',');
+    const axis = keys === 'from,object_id,to' ? 'utc' : keys === 'from_ms,object_id,to_ms' ? 'elapsed' : null;
+    if (!axis) throw badType('clip request needs exactly { object_id, from_ms, to_ms } or { object_id, from, to }');
+    if (!isObjectId(request.object_id)) throw badType('object_id must be a canonical Media object ID (med_…)');
+    if (axis === 'elapsed') {
+        if (!elapsed(request.from_ms) || !elapsed(request.to_ms) || request.from_ms >= request.to_ms) {
+            throw badType('from_ms and to_ms must be nonnegative safe integers with from_ms before to_ms');
+        }
+        return { axis, body: { object_id: request.object_id, from_ms: request.from_ms, to_ms: request.to_ms } };
+    }
+    const from = parseUtc(request.from), to = parseUtc(request.to);
+    if (from == null || to == null) throw badType('from and to must be canonical UTC timestamps (YYYY-MM-DDTHH:mm:ss[.sss]Z)');
+    if (from >= to) throw badType('from must be before to');
+    return { axis, body: { object_id: request.object_id, from: request.from, to: request.to } };
+}
+
+function windowView(value, axis) {
+    if (!record(value)) return false;
+    if (axis === 'elapsed') return elapsed(value.from_ms) && elapsed(value.to_ms) && value.from_ms < value.to_ms
+        && Object.keys(value).every((k) => k === 'from_ms' || k === 'to_ms');
+    return parseUtc(value.from) != null && parseUtc(value.to) != null && Date.parse(value.from) < Date.parse(value.to)
+        && Object.keys(value).every((k) => k === 'from' || k === 'to');
+}
+
+function readResult(response, what, { expectStatus, clipObjectId = null, expected = null } = {}) {
+    const kind = String((response.headers && response.headers.get && response.headers.get('content-type')) || '').split(';')[0].trim().toLowerCase();
+    const data = response && response.data;
+    if (response.status !== expectStatus || kind !== 'application/json' || !record(data)) invalidResponse(response, what);
+    if (!isObjectId(data.object_id) || !isObjectId(data.clip_object_id)) invalidResponse(response, what);
+    if (clipObjectId && data.clip_object_id !== clipObjectId) invalidResponse(response, what);
+    const axis = expected ? expected.axis : (data.from_ms !== undefined || data.to_ms !== undefined ? 'elapsed' : 'utc');
+    const window = axis === 'elapsed' ? { from_ms: data.from_ms, to_ms: data.to_ms } : { from: data.from, to: data.to };
+    if (!windowView(window, axis)) invalidResponse(response, what);
+    if (expected) {
+        if (data.object_id !== expected.body.object_id) invalidResponse(response, what);
+        for (const k of Object.keys(expected.body).filter((k) => k !== 'object_id')) {
+            if (data[k] !== expected.body[k]) invalidResponse(response, what);
+        }
+    }
+    if (!(data.actual === null || windowView(data.actual, axis))) invalidResponse(response, what);
+    const clip = data.clip;
+    if (!record(clip) || !Number.isSafeInteger(clip.id) || clip.id <= 0 || typeof clip.app_id !== 'string'
+        || !CLIP_STATUS.has(clip.status) || typeof clip.visibility !== 'string' || typeof clip.is_public !== 'boolean'
+        || typeof clip.playback_url !== 'string' || !Number.isFinite(clip.start_time) || !Number.isFinite(clip.end_time)
+        || !Number.isFinite(clip.duration_seconds)
+        || (clip.watch_id !== undefined && typeof clip.watch_id !== 'string')
+        || (clip.vod_id !== undefined && !Number.isFinite(clip.vod_id))) invalidResponse(response, what);
+    return data;
+}
+
+function createClipClient(client) {
+    if (!client || typeof client.request !== 'function') throw new TypeError('createClipClient requires an OpenVibe client');
+    const call = (opts) => client.request({
+        service: 'media', audience: 'openvibe.media', redirect: 'manual', ...opts,
+    });
+    return Object.freeze({
+        /** Request one clip in one verified elapsed or UTC window of an owner's Media object. */
+        async create(request, { idempotencyKey, signal } = {}) {
+            const validated = validateRequest(request);
+            const key = idempotencyKey === undefined ? newIdempotencyKey() : idempotencyKey;
+            if (typeof key !== 'string' || !KEY.test(key)) throw badType('idempotencyKey must be 8–200 printable non-space ASCII characters');
+            const response = await call({
+                method: 'POST', path: '/v1/clips', json: validated.body, scope: CREATE,
+                headers: { 'Idempotency-Key': key }, signal,
+            });
+            return readResult(response, 'clip acceptance', { expectStatus: 202, expected: validated });
+        },
+        /** The clip's current status, accepted window and verified actual bounds. */
+        async status(clipObjectId, { signal } = {}) {
+            if (!isObjectId(clipObjectId)) throw badType('clipObjectId must be a canonical Media object ID (med_…)');
+            const response = await call({ method: 'GET', path: `/v1/clips/${clipObjectId}`, scope: READ, signal });
+            return readResult(response, 'clip status', { expectStatus: 200, clipObjectId });
+        },
+    });
+}
+
+module.exports = { createClipClient };
+},
 // ── 60: src/tools.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
@@ -8806,8 +8802,8 @@ function (module, exports) {
  */
 const { OpenVibeError, isOpenVibeError } = __load(3);
 const { newIdempotencyKey } = __load(5);
-const { isUpload, appendFiles } = __load(57);
-const { createJobsClient } = __load(56);
+const { isUpload, appendFiles } = __load(56);
+const { createJobsClient } = __load(55);
 
 const enc = encodeURIComponent;
 const ID_RE = /^[a-z][a-z0-9-]{0,39}$/;
@@ -9091,7 +9087,7 @@ function (module, exports) {
  * Other mutations that Network does not dedupe are not retried either; reads, PUT and DELETE are.
  */
 const { isOpenVibeError } = __load(3);
-const { paginate } = __load(10);
+const { paginate } = __load(9);
 
 const enc = encodeURIComponent;
 
@@ -9280,7 +9276,7 @@ module.exports = { createHistoryClient };
 // ── 64: src/user-card.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
-const { displayUsername, normalizeUsername } = __load(29);
+const { displayUsername, normalizeUsername } = __load(28);
 /** One public Network aggregate. Hidden/unavailable fields stay absent; no credentials are needed. */
 function createUserCardClient(client, { baseUrl } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createUserCardClient: pass an SDK core client');
