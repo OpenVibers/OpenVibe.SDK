@@ -156,6 +156,27 @@ function createLiveClient(client, { baseUrl } = {}) {
         return v;
     };
     const broadcastCall = ({ method = 'GET', ...opts }) => call({ ...opts, method, service: 'media', audience: 'openvibe.media', baseUrl: undefined });
+    const signalKinds = new Set(['speech', 'sound', 'markers']);
+    const signalQuery = ({ kinds, from, to, bucket_ms } = {}) => {
+        const q = {};
+        if (kinds !== undefined && kinds !== null) {
+            const list = (Array.isArray(kinds) ? kinds : String(kinds).split(',')).map((k) => String(k).trim()).filter(Boolean);
+            if (!list.length || list.some((k) => !signalKinds.has(k)) || new Set(list).size !== list.length) {
+                throw new TypeError('live.broadcasts.signals: kinds must be speech, sound or markers');
+            }
+            q.kinds = list.join(',');
+        }
+        const int = (name, value, min) => {
+            if (value === undefined || value === null) return;
+            if (!Number.isSafeInteger(value) || value < min) throw new TypeError(`live.broadcasts.signals: ${name} must be an integer >= ${min}`);
+            q[name] = value;
+        };
+        int('from', from, 0);
+        int('to', to, 0);
+        int('bucket_ms', bucket_ms, 1000);
+        if (from != null && to != null && to <= from) throw new TypeError('live.broadcasts.signals: to must be greater than from');
+        return q;
+    };
     /** One canonical broadcast for the signed-in person: sealed parts, gaps, revision and state (owner). */
     const broadcast = (objectId, { signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}`, signal });
     const broadcasts = {
@@ -168,6 +189,11 @@ function createLiveClient(client, { baseUrl } = {}) {
         events: (objectId, { limit, cursor, signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}/events`, query: { limit, cursor }, signal }),
         /** Interruption health for one broadcast: count, total/longest gap and causes (owner). */
         health: (objectId, { signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}/health`, signal }),
+        /** Downsampled timeline signal tracks (speech, sound, markers) for one broadcast. */
+        signals: (objectId, { kinds, from, to, bucket_ms, signal } = {}) => broadcastCall({
+            path: `/api/v1/timelines/${enc(broadcastId(objectId))}/signals`,
+            query: signalQuery({ kinds, from, to, bucket_ms }), signal,
+        }),
     };
 
     return { streams, slots, goLive, channels, content, whip, broadcast, broadcasts };

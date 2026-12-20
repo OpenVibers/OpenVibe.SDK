@@ -56,6 +56,17 @@ export interface TimelineSnapshot {
     chapters?: TimelineChapters;
 }
 
+export interface TimelineRangesResult {
+    object_id: string;
+    revision: number;
+    snapshot_at: string;
+    started_at: string | null;
+    live_edge_at: string | null;
+    live_edge_ms: number | null;
+    ranges: TimelineRange[];
+    gaps: TimelineGap[];
+}
+
 export interface TimelineMarkerInput {
     at_ms: number;
     kind: TimelineMarkerKind;
@@ -128,6 +139,7 @@ export interface TimelineClient {
     readonly objectId: string;
     get(opts?: { signal?: AbortSignal }): Promise<TimelineSnapshot>;
     snapshot(opts?: { signal?: AbortSignal }): Promise<TimelineSnapshot>;
+    ranges(opts?: { signal?: AbortSignal }): Promise<TimelineRangesResult>;
     hls(opts?: { signal?: AbortSignal }): Promise<string>;
     storyboard(opts?: { signal?: AbortSignal }): Promise<string>;
     markers: TimelineMarkersClient;
