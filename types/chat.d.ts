@@ -108,7 +108,8 @@ export interface PersonMemoryResult {
     }[];
 }
 
-export type ChatArchiveScope = 'global' | 'room' | 'channel';
+/** relay: the relay logs, public chat on other platforms (Twitch, Kick, YouTube, RobotStreamer) logged where it was sent. */
+export type ChatArchiveScope = 'global' | 'room' | 'channel' | 'relay';
 export interface ChatArchiveRequest {
     /** Live channel scope is reserved: reports chat.archive_channel_unsupported until Live archives are available. */
     scope?: ChatArchiveScope;
@@ -117,7 +118,10 @@ export interface ChatArchiveRequest {
     channelSlug?: string;
     /** Reserved Live username for scope=channel, never a server channel slug. */
     channel?: string;
+    /** With scope=relay and a platform: one channel on that platform (a RobotStreamer robot id, a Twitch channel), 1 to 120 characters. */
+    relayChannel?: string;
     person?: string;
+    /** Relay platform: twitch, kick, youtube (yt) or rs (robotstreamer). */
     platform?: string;
     after?: string;
     before?: string;
@@ -133,9 +137,12 @@ export interface ChatArchiveAuthor {
     subjectId?: string | null;
 }
 export interface ChatArchiveMessage {
+    /** c<id> global chat, r<id> a room, l<id> a relay log message. */
     ref: string;
-    source: 'chat' | 'room';
+    source: 'chat' | 'room' | 'log';
     scope: ChatArchiveScope;
+    /** Where a relay log message was sent (scope relay); null otherwise. */
+    relayChannel?: { platform: string; id: string | null; name: string | null } | null;
     roomId?: number | null;
     serverId?: number | null;
     author: ChatArchiveAuthor;
@@ -161,7 +168,7 @@ export interface ChatArchivePerson {
     displayName: string | null;
     subjectId: string | null;
     platform: string | null;
-    counts: { chat: number; rooms: number; total: number };
+    counts: { chat: number; rooms: number; relay?: number; total: number };
 }
 export interface ChatArchivePersonResult {
     ok: true;
