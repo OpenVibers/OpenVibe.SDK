@@ -2,16 +2,22 @@ import type { OpenVibeClient } from './core';
 
 export type ClipStatus = 'ready' | 'failed' | 'processing';
 
+// One window axis per request (review SDK#390 FIX): the other axis's fields are `never`, so a
+// request carrying BOTH complete windows is a type error exactly as the runtime rejects it pre-I/O.
 export interface ClipCreateUtcRequest {
     object_id: string;
     from: string;
     to: string;
+    from_ms?: never;
+    to_ms?: never;
 }
 
 export interface ClipCreateElapsedRequest {
     object_id: string;
     from_ms: number;
     to_ms: number;
+    from?: never;
+    to?: never;
 }
 
 export type ClipCreateRequest = ClipCreateUtcRequest | ClipCreateElapsedRequest;

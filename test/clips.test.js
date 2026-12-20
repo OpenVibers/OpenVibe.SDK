@@ -92,6 +92,7 @@ async function runSuite(mod, label) {
             [{ object_id: OBJECT, from_ms: 0, to_ms: 1 }, 'short'],
             [{ object_id: OBJECT, from_ms: 0, to_ms: 1 }, 'has space in key'],
             [{ object_id: OBJECT, from: '2026-02-30T10:00:00Z', to: T1 }, KEY],
+            [{ object_id: OBJECT, from: T0, to: T1, from_ms: 0, to_ms: 1000 }, KEY],
         ];
         for (const [request, key] of bad) {
             await assert.rejects(() => client.clips().create(request, { idempotencyKey: key }), TypeError);
@@ -192,6 +193,8 @@ async function typeCheck() {
             `api.create(req, {});`,
             `// @ts-expect-error a clip window is one axis, never mixed`,
             `api.create({ object_id: 'x', from_ms: 0, to: 'now' }, { idempotencyKey: 'clip-create-1' });`,
+            `// @ts-expect-error both complete windows together are not a request shape`,
+            `api.create({ object_id: 'x', from: '2026-01-01T00:00:00Z', to: '2026-01-01T00:01:00Z', from_ms: 0, to_ms: 1000 }, { idempotencyKey: 'clip-create-1' });`,
             `void [p, g];`,
         ].join('\n'));
         const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
