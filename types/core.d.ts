@@ -111,6 +111,14 @@ export interface Discovery {
     raw: any;
 }
 
+/** Every Media per-object capability bound to one canonical object (client.media). */
+export interface MediaObjectClient {
+    objectId: string;
+    timeline: TimelineClient;
+    frames: FramesClient;
+    transcript: TranscriptClient;
+}
+
 export interface OpenVibeClient {
     request<T = any>(opts: RequestOptions): Promise<ClientResponse<T>>;
     /** Bind the Media on-demand frames API to one canonical object. */
@@ -119,6 +127,8 @@ export interface OpenVibeClient {
     transcript(objectId: string): TranscriptClient;
     /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
     timeline(objectId: string): TimelineClient;
+    /** Bind every Media per-object capability (timeline, frames, transcript) to one canonical object. */
+    media(objectId: string): MediaObjectClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
     discover(opts?: { force?: boolean }): Promise<Discovery>;
     discovery(): Discovery | null;
