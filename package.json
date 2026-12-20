@@ -446,6 +446,12 @@
       "import": "./esm/transcript.mjs",
       "default": "./src/transcript.js"
     },
+    "./timeline": {
+      "types": "./types/timeline.d.ts",
+      "browser": "./src/timeline.js",
+      "import": "./esm/timeline.mjs",
+      "default": "./src/timeline.js"
+    },
     "./menu": {
       "types": "./types/menu.d.ts",
       "browser": null,
