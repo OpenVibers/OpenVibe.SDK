@@ -171,6 +171,8 @@ run([
         await assert.rejects(() => chat.archive.messages({ scope: 'everywhere' }), (err) => err.code === 'chat.archive_query_invalid');
         // Relay logs (Contracts 0.479.0): the same rules as Chat's API, so a bad query fails here and not as a 400.
         await assert.rejects(() => chat.archive.messages({ scope: 'relay', roomSlug: 'builders' }), (err) => err.code === 'chat.archive_query_invalid' && /relay scope/.test(err.message));
+        await assert.rejects(() => chat.archive.messages({ scope: 'relay', roomSlug: '' }), (err) => err.code === 'chat.archive_query_invalid', 'an empty roomSlug is still a room filter, as Chat reads it');
+        await assert.rejects(() => chat.archive.messages({ scope: 'global', serverSlug: '' }), (err) => err.code === 'chat.archive_query_invalid');
         await assert.rejects(() => chat.archive.messages({ scope: 'relay', relayChannel: '1234' }), (err) => err.code === 'chat.archive_query_invalid' && /platform/.test(err.message), 'relayChannel needs a platform');
         await assert.rejects(() => chat.archive.messages({ platform: 'rs', relayChannel: '1234' }), (err) => err.code === 'chat.archive_query_invalid', 'relayChannel needs scope=relay');
         await assert.rejects(() => chat.archive.messages({ scope: 'relay', platform: 'rs', relayChannel: 'x'.repeat(121) }), (err) => err.code === 'chat.archive_query_invalid');
@@ -181,6 +183,7 @@ run([
         assert.deepEqual(MCP_TOOLS[0].inputSchema.required, ['q']);
         assert.strictEqual(MCP_TOOLS[0].inputSchema.additionalProperties, false);
         assert.deepEqual(MCP_TOOLS[0].inputSchema.dependentRequired, { channelSlug: ['serverSlug'], relayChannel: ['platform'] });
+        assert.deepEqual(MCP_TOOLS[0].inputSchema.dependentSchemas, { relayChannel: { required: ['scope', 'platform'], properties: { scope: { const: 'relay' } } } }, 'a relay channel needs scope relay in the MCP schema');
         await chat.mcpCall('chat_archive_search', { q: 'hello', scope: 'global', ignored: 'x' });
         assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=hello&scope=global');
         await chat.mcpCall('chat_archive_search', { q: 'refund', scope: 'relay', platform: 'rs', relayChannel: '1234' });

@@ -88,6 +88,8 @@ const MCP_TOOLS = [
             },
             required: ['q'],
             dependentRequired: { channelSlug: ['serverSlug'], relayChannel: ['platform'] },
+            // A relay channel only means something in the relay logs: it needs scope relay as well as a platform.
+            dependentSchemas: { relayChannel: { required: ['scope', 'platform'], properties: { scope: { const: 'relay' } } } },
             additionalProperties: false,
         },
     },
@@ -116,14 +118,16 @@ function createChatClient(client, defaults = {}) {
         if (q.order !== undefined && !['asc', 'desc'].includes(q.order)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: order must be asc or desc` });
         if (q.limit !== undefined && (!Number.isInteger(q.limit) || q.limit < 1)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: limit must be a positive integer` });
         const roomFilter = q.roomSlug || q.serverSlug || q.channelSlug;
-        if (q.scope === 'channel' && (roomFilter || q.relayChannel !== undefined)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: Live channel scope cannot be combined with room or relay filters` });
+        // Chat tests presence, not truthiness (an empty roomSlug is still a room filter): match it where it decides.
+        const roomGiven = [q.roomSlug, q.serverSlug, q.channelSlug].some((v) => v !== undefined);
+        if (q.scope === 'channel' && (roomGiven || q.relayChannel !== undefined)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: Live channel scope cannot be combined with room or relay filters` });
         if (q.channel != null && q.scope !== 'channel') throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channel names a Live username and requires scope=channel` });
         if (q.scope === 'channel') throw new OpenVibeError({ code: 'chat.archive_channel_unsupported', message: `${verb}: Live channel archives are not available yet` });
-        if (q.scope === 'relay' && roomFilter) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: relay scope cannot be combined with roomSlug, serverSlug or channelSlug` });
+        if (q.scope === 'relay' && roomGiven) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: relay scope cannot be combined with roomSlug, serverSlug or channelSlug` });
         if (q.relayChannel !== undefined && (q.scope !== 'relay' || typeof q.platform !== 'string' || !q.platform.trim() || typeof q.relayChannel !== 'string' || !q.relayChannel.trim() || q.relayChannel.length > 120)) {
             throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: relayChannel needs scope=relay, a platform and a channel of 1 to 120 characters` });
         }
-        if (q.scope === 'global' && roomFilter) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: room or server-channel filters need scope=room or no scope, not scope=global` });
+        if (q.scope === 'global' && roomGiven) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: room or server-channel filters need scope=room or no scope, not scope=global` });
         if (q.roomSlug && q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: roomSlug names a standalone room; pair serverSlug with channelSlug instead` });
         if (q.channelSlug && !q.serverSlug) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channelSlug is a server room channel and needs serverSlug` });
         return q;
