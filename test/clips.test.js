@@ -66,6 +66,7 @@ async function runSuite(mod, label) {
         assert.strictEqual(seen[0].init.method, 'POST');
         assert.strictEqual(seen[0].init.headers.get('idempotency-key'), KEY);
         assert.strictEqual(seen[0].init.headers.get('authorization'), `Bearer ${'owner'}-${'token'}`);
+        assert.strictEqual(seen[0].init.credentials, 'omit', 'clip calls omit credentials so Media credential-less CORS preflight passes');
         assert.deepStrictEqual(JSON.parse(seen[0].init.body), { object_id: OBJECT, from_ms: 10000, to_ms: 130000 });
     }
 

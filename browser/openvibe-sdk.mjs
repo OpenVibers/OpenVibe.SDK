@@ -1102,8 +1102,10 @@ function readResult(response, expected) {
  */
 function createClipsClient(client) {
     if (!client || typeof client.request !== 'function') throw new TypeError('createClipsClient requires an OpenVibe client');
+    // Credentials omitted (review #762 (3)): Media's clip CORS is a credential-less wildcard, so an
+    // inherited 'same-origin'/'include' from the app config fails its preflight in browsers.
     const call = (opts) => client.request({
-        service: 'media', audience: 'openvibe.media', redirect: 'manual', ...opts,
+        service: 'media', audience: 'openvibe.media', credentials: 'omit', redirect: 'manual', ...opts,
     });
     return Object.freeze({
         /**
