@@ -1,0 +1,75 @@
+'use strict';
+// openvibe-sdk/agent (plan-agent-web item 17, design §8): discover(host) walks agent.json → api-catalog →
+// mcp card; fetchTwin(url) parses the twin's signal/tokens (header and frontmatter agree); searchSite(host, q)
+// parses the Markdown search answer. Against a fixture host: round-trip on real well-known shapes.
+const assert = require('assert');
+const http = require('http');
+const { discover, fetchTwin, searchSite } = require('../src/agent');
+
+const MANIFEST = { id: 'guide', name: 'Guide', home: 'https://guide.example/', openapi: 'https://guide.example/openapi.json', docs: 'https://guide.example/docs', mcp: { url: 'https://guide.example/mcp' } };
+const CATALOG = { linkset: [{ anchor: 'https://guide.example/', 'service-desc': [{ href: 'https://guide.example/openapi.json', type: 'application/vnd.oai.openapi+json' }], self: [{ href: 'https://guide.example/' }] }] };
+const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupdated: "2026-12-20"\nsignal: search=yes, ai-input=yes, ai-train=yes\ntokens: 42\n---\n\n# Guide\n\nHello from the twin.\n`;
+
+(async () => {
+    const seen = [];
+    const server = http.createServer((req, res) => {
+        seen.push(`${req.method} ${req.url}`);
+        const url = new URL(req.url, 'http://127.0.0.1');
+        if (url.pathname === '/.well-known/agent.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(MANIFEST)); }
+        if (url.pathname === '/.well-known/api-catalog') { res.writeHead(200, { 'Content-Type': 'application/linkset+json' }); return res.end(JSON.stringify(CATALOG)); }
+        if (url.pathname === '/.well-known/mcp.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ serverInfo: { name: 'guide', version: '1' }, transport: { type: 'streamable-http', endpoint: '/mcp' } })); }
+        if (url.pathname === '/guide.md') {
+            if (req.headers['if-none-match'] === '"tw1"') { res.writeHead(304, { ETag: '"tw1"' }); return res.end(); }
+            res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Signal': 'search=yes, ai-input=yes, ai-train=yes', 'X-Markdown-Tokens': '42', ETag: '"tw1"' });
+            return res.end(TWIN);
+        }
+        if (url.pathname === '/.well-known/search') {
+            if (url.searchParams.get('q') === 'unindexed') { res.writeHead(503, { 'Retry-After': '60' }); return res.end('not indexed'); }
+            res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+            return res.end('# Search results for: "robots"\n\n## /guide (score: 0.95)\n\nRobots may crawl twins.\n\n---\n\n## /api (score: 0.5)\n\nThe API surface.\n\n---\n');
+        }
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ code: 'not_found', detail: 'no such well-known file' }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const host = `127.0.0.1:${server.address().port}`;
+    try {
+        const found = await discover(`http://${host}`);
+        assert.equal(found.host, `http://${host}`);
+        assert.deepEqual(found.manifest, MANIFEST);
+        assert.deepEqual(found.catalog, CATALOG);
+        assert.equal(found.mcp.serverInfo.name, 'guide');
+        assert.equal(found.searchEndpoint, `http://${host}/.well-known/search`);
+
+        const missing = await discover('nonexistent-host.invalid');
+        assert.equal(missing.manifest, null, 'a host with no agent.json discovers as empty, not an exception');
+
+        const twin = await fetchTwin(`http://${host}/guide.md`);
+        assert.equal(twin.title, 'Guide');
+        assert.equal(twin.canonical, 'https://guide.example/guide');
+        assert.equal(twin.updated, '2026-12-20');
+        assert.equal(twin.signal, 'search=yes, ai-input=yes, ai-train=yes');
+        assert.equal(twin.tokens, 42, 'header and frontmatter tokens agree');
+        assert.equal(twin.etag, '"tw1"');
+        assert.ok(twin.markdown.includes('Hello from the twin.'));
+
+        const cached = await fetchTwin(`http://${host}/guide.md`, { etag: '"tw1"' });
+        assert.equal(cached.notModified, true, 'a matching ETag answers 304 notModified');
+
+        const search = await searchSite(`http://${host}`, 'robots');
+        assert.equal(search.indexed, true);
+        assert.equal(search.results.length, 2);
+        assert.equal(search.results[0].path, '/guide');
+        assert.equal(search.results[0].score, 0.95);
+        assert.ok(search.results[0].passage.includes('Robots may crawl'));
+        assert.equal(search.results[0].url, `http://${host}/guide`);
+
+        const unindexed = await searchSite(`http://${host}`, 'unindexed');
+        assert.equal(unindexed.indexed, false, 'an unindexed host answers indexed:false, not an exception');
+        assert.equal(unindexed.retryAfter, 60);
+        assert.deepEqual(unindexed.results, []);
+
+        await assert.rejects(() => fetchTwin(`http://${host}/nope.md`), (err) => err.status === 404, 'a missing twin is a typed 404');
+        console.log('sdk agent: discover/fetchTwin/searchSite round-trip on a fixture host passed');
+    } finally { await new Promise((resolve) => server.close(resolve)); }
+})().catch((err) => { console.error(err); process.exitCode = 1; });

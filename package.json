@@ -336,6 +336,11 @@
       "import": "./esm/agents.mjs",
       "default": "./src/agents.js"
     },
+    "./agent": {
+      "types": "./types/agent.d.ts",
+      "import": "./esm/agent.mjs",
+      "default": "./src/agent.js"
+    },
     "./agents/loop": {
       "types": "./types/agents-loop.d.ts",
       "import": "./esm/agents-loop.mjs",
