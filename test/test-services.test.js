@@ -20,9 +20,9 @@ const names = () => (fs.existsSync(st) ? fs.readFileSync(st, 'utf8') : (process.
 const save = (list) => fs.writeFileSync(st, list.join('\\n'));
 if (args[0] === 'inspect' && args[1] !== '-f' && !names().includes(args[1])) process.exit(1);
 if (args[0] === 'inspect' && args[1] === '-f' && process.env.TEST_INSPECT_FAIL) process.exit(1);
-if (args[0] === 'inspect' && args[1] === '-f' && /Config\\.Cmd/.test(args[2]) && process.env.TEST_CMD_FAIL) process.exit(1);
+if (args[0] === 'inspect' && args[1] === '-f' && /Labels/.test(args[2]) && process.env.TEST_LABEL_FAIL) process.exit(1);
 if (args[0] === 'inspect' && args[1] === '-f' && /ShmSize/.test(args[2]) && process.env.TEST_SHM_FAIL) process.exit(1);
-if (args[0] === 'inspect' && args[1] === '-f' && /Config\\.Cmd/.test(args[2])) console.log(process.env.TEST_CMD || 'postgres -c max_connections=200 -c fsync=off -c synchronous_commit=off -c full_page_writes=off');
+if (args[0] === 'inspect' && args[1] === '-f' && /Labels/.test(args[2])) console.log(process.env.TEST_LABEL ?? 'shm1g-durability-off');
 else if (args[0] === 'inspect' && args[1] === '-f') console.log(process.env.TEST_SHM || 1073741824);
 if (args[0] === 'ps') console.log(names().join('\\n'));
 if (args[0] === 'rm') { if (process.env.TEST_RM_FAIL) process.exit(1); save(names().filter((n) => !args.includes(n))); }
@@ -79,35 +79,39 @@ run([
         assert.ok(run, 'the PostgreSQL container is started');
         for (const flag of ['fsync=off', 'synchronous_commit=off', 'full_page_writes=off']) assert.ok(run.includes(flag), flag);
     }],
-    ['a running container missing any of the three flags is replaced, and the new one has all three', () => {
-        for (const cmd of ['postgres -c max_connections=200', 'postgres -c fsync=off', 'postgres -c fsync=off -c synchronous_commit=off']) {
-            const calls = up({ TEST_CMD: cmd });
+    ['a running container without the current settings label is replaced, and the new one has the flags and the label', () => {
+        // whatever its command line says: no label (a container from before 12-19), or another settings name
+        for (const label of ['', '<no value>', 'shm1g']) {
+            const calls = up({ TEST_LABEL: label });
             const rm = calls.findIndex((a) => a[0] === 'rm' && a.includes('-v') && a.includes('ovsdk-pg') && a.includes('ovsdk-pgbouncer'));
             const run = calls.findIndex((a) => a[0] === 'run' && a.includes('postgres:18-alpine'));
-            assert.ok(rm >= 0, `${cmd}: the stale pair is removed`);
-            assert.ok(run > rm, `${cmd}: a new PostgreSQL starts after the removal`);
-            for (const flag of ['fsync=off', 'synchronous_commit=off', 'full_page_writes=off']) assert.ok(calls[run].includes(flag), `${cmd}: ${flag}`);
-            assert.ok(calls.some((a, i) => i > rm && a[0] === 'run' && a.includes('ovsdk-pgbouncer')), `${cmd}: PgBouncer starts again`);
+            assert.ok(rm >= 0, `${label || 'no label'}: the stale pair is removed`);
+            assert.ok(run > rm, `${label || 'no label'}: a new PostgreSQL starts after the removal`);
+            for (const flag of ['fsync=off', 'synchronous_commit=off', 'full_page_writes=off', 'ovsdk.settings=shm1g-durability-off']) {
+                assert.ok(calls[run].includes(flag), `${label || 'no label'}: ${flag}`);
+            }
+            assert.ok(calls.some((a, i) => i > rm && a[0] === 'run' && a.includes('ovsdk-pgbouncer')), `${label || 'no label'}: PgBouncer starts again`);
         }
     }],
-    ['a later -c that turns a setting back on wins, as in PostgreSQL', () => {
-        const calls = up({ TEST_CMD: 'postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c fsync=on' });
-        assert.ok(calls.some((a) => a[0] === 'rm' && a.includes('ovsdk-pg')), 'fsync=on after fsync=off is stale');
+    ['a container with today\'s label is kept, and its command line is never read', () => {
+        const calls = up();
+        assert.equal(calls.some((a) => a[0] === 'rm' || a[0] === 'run'), false);
+        assert.equal(calls.some((a) => a.some((x) => /Config\.Cmd/.test(x))), false);
     }],
-    ['each reading stands on its own: a small shm with an unreadable command, or a bad command with an unreadable shm', () => {
-        const a = up({ TEST_SHM: '67108864', TEST_CMD_FAIL: '1' });
-        assert.ok(a.some((c) => c[0] === 'rm' && c.includes('ovsdk-pg')), 'small shm is replaced though the command read failed');
-        const b = up({ TEST_SHM_FAIL: '1', TEST_CMD: 'postgres -c max_connections=200' });
-        assert.ok(b.some((c) => c[0] === 'rm' && c.includes('ovsdk-pg')), 'missing flags are replaced though the shm read failed');
+    ['each reading stands on its own: a small shm with an unreadable label, or a stale label with an unreadable shm', () => {
+        const a = up({ TEST_SHM: '67108864', TEST_LABEL_FAIL: '1' });
+        assert.ok(a.some((c) => c[0] === 'rm' && c.includes('ovsdk-pg')), 'small shm is replaced though the label read failed');
+        const b = up({ TEST_SHM_FAIL: '1', TEST_LABEL: '' });
+        assert.ok(b.some((c) => c[0] === 'rm' && c.includes('ovsdk-pg')), 'a missing label is replaced though the shm read failed');
         const c = up({ TEST_SHM_FAIL: '1' });
-        assert.equal(c.some((x) => x[0] === 'rm'), false, 'a good command with an unreadable shm stays');
+        assert.equal(c.some((x) => x[0] === 'rm'), false, 'today\'s label with an unreadable shm stays');
     }],
     ['an inspection that fails leaves a healthy pair alone', () => {
         const calls = up({ TEST_INSPECT_FAIL: '1' });
         assert.equal(calls.some((a) => a[0] === 'rm' || a[0] === 'run'), false);
     }],
     ['a removal that fails stops before printing the URLs of the stale pair', () => {
-        const { result } = up({ TEST_CMD: 'postgres -c max_connections=200', TEST_RM_FAIL: '1', EXPECT_FAIL: '1' });
+        const { result } = up({ TEST_LABEL: '', TEST_RM_FAIL: '1', EXPECT_FAIL: '1' });
         assert.match(result.stderr, /cannot replace the stale ovsdk-pg/);
     }],
     ['replacing a small-shm container removes its anonymous volume', () => {
