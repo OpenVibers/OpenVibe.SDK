@@ -157,6 +157,64 @@ function validSnapshot(data, object) {
     if (Object.hasOwn(data, 'chapters') && !validChapters(data.chapters)) return false;
     return true;
 }
+const SEARCH_KINDS = new Set(['transcript', 'sound', 'markers']);
+const SEARCH_MAX_SPAN_MS = 30 * 24 * 60 * 60 * 1000;
+function searchQuery(opts) {
+    if (!record(opts)) throw new TypeError('search needs an options object with q');
+    const q = typeof opts.q === 'string' ? opts.q.trim() : '';
+    if (!q || q.length > 120) throw new TypeError('search.q must be 1..120 characters');
+    const query = { q };
+    if (opts.kinds !== undefined) {
+        const kinds = opts.kinds;
+        if (!Array.isArray(kinds) || !kinds.length || new Set(kinds).size !== kinds.length
+            || kinds.some((k) => typeof k !== 'string' || !SEARCH_KINDS.has(k))) {
+            throw new TypeError('search.kinds must be a nonempty subset of transcript, sound, markers');
+        }
+        query.kinds = kinds.join(',');
+    }
+    for (const name of ['from', 'to']) {
+        if (opts[name] !== undefined) {
+            if (!Number.isSafeInteger(opts[name]) || opts[name] < 0) throw new TypeError(`search.${name} must be a nonnegative integer millisecond offset`);
+            query[name] = opts[name];
+        }
+    }
+    if (query.from !== undefined && query.to !== undefined) {
+        if (query.to <= query.from) throw new TypeError('search.to must be greater than from');
+        if (query.to - query.from > SEARCH_MAX_SPAN_MS) throw new TypeError('search range must be at most 30 days');
+    }
+    if (opts.limit !== undefined) {
+        if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > 50) throw new TypeError('search.limit must be an integer between 1 and 50');
+        query.limit = opts.limit;
+    }
+    return query;
+}
+function validSearchTrack(track) {
+    if (!record(track) || !exact(track, ['available'], ['reason']) || typeof track.available !== 'boolean') return false;
+    return track.available || (typeof track.reason === 'string' && track.reason.length > 0);
+}
+function validSearchMatch(match) {
+    if (!record(match) || !isOffset(match.at_ms)) return false;
+    if (match.kind === 'transcript') return exact(match, ['kind', 'at_ms', 'end_ms', 'text'])
+        && isOffset(match.end_ms) && typeof match.text === 'string' && match.text.length <= 160;
+    if (match.kind === 'sound') return exact(match, ['kind', 'at_ms', 'end_ms', 'label'])
+        && isOffset(match.end_ms) && typeof match.label === 'string' && match.label.length <= 160;
+    if (match.kind === 'marker') return exact(match, ['kind', 'at_ms', 'marker_kind'], ['label', 'title'])
+        && (match.marker_kind === null || typeof match.marker_kind === 'string')
+        && (match.label === undefined || (typeof match.label === 'string' && match.label.length <= 160))
+        && (match.title === undefined || (typeof match.title === 'string' && match.title.length <= 160));
+    return false;
+}
+function validSearch(data, object, q) {
+    if (!exact(data, ['object_id', 'revision', 'query', 'from_ms', 'to_ms', 'tracks', 'matches', 'truncated'])) return false;
+    if (data.object_id !== object || !isRevision(data.revision) || data.query !== q) return false;
+    if (!isOffset(data.from_ms) || !isOffset(data.to_ms) || data.to_ms < data.from_ms) return false;
+    if (typeof data.truncated !== 'boolean' || !Array.isArray(data.matches) || data.matches.length > 50) return false;
+    if (!record(data.tracks) || !exact(data.tracks, ['transcript', 'sound', 'markers'])) return false;
+    return data.tracks.transcript && validSearchTrack(data.tracks.transcript)
+        && validSearchTrack(data.tracks.sound) && validSearchTrack(data.tracks.markers)
+        && data.tracks.markers.available === true
+        && data.matches.every(validSearchMatch);
+}
 function markerInput(marker) {
     if (!record(marker)) throw new TypeError('marker needs { at_ms, kind }');
     if (Object.keys(marker).some((key) => key !== 'at_ms' && key !== 'kind')) throw new TypeError('marker body must be { at_ms, kind }');
@@ -233,6 +291,14 @@ function createTimelineClient(client, sourceId) {
         },
         /** Creator marker writes (PUT/DELETE /v1/timelines/:objectId/markers/:markerId). */
         markers,
+        /** Consent-aware search over the object's transcript text, sound events and timeline markers. */
+        async search(opts = {}, { signal } = {}) {
+            const query = searchQuery(opts);
+            const response = await call({ path: `${base}/search`, query, signal });
+            const data = readJson(response, 'timeline search');
+            if (!validSearch(data, source, query.q)) invalid(response, 'timeline search');
+            return data;
+        },
     });
 }
 
