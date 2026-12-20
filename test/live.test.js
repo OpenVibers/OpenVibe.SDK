@@ -24,6 +24,7 @@ const { createLiveClient } = require('../src/live');
             }
             if (req.method === 'POST' && req.url === '/api/streams') return json(201, { stream: { id: 77 }, endpoint: { whipUrlBase: 'x' } });
             if (req.url === `/api/v1/broadcasts/${BROADCAST_ID}/health`) return json(200, { object_id: BROADCAST_ID, revision: 7, lifecycle: { state: 'ended' }, interruptions: { count: 1, total_ms: 25000, longest_ms: 25000, causes: { restart: { count: 1, total_ms: 25000 } } } });
+            if (req.url.startsWith(`/api/v1/timelines/${BROADCAST_ID}/signals`)) return json(200, { object_id: BROADCAST_ID, revision: 7, bucket_ms: 5000, tracks: { speech: { available: true }, sound: { available: true }, markers: { available: true } }, moments: [] });
             if (req.url === '/api/v1/broadcasts' || req.url.startsWith('/api/v1/broadcasts/')) return json(200, { object_id: BROADCAST_ID, revision: 7, state: 'ended' });
             // A slot's profile: Live's own ingest (5), OpenRestream's (6), and one with no WHIP address (7).
             if (req.url === '/api/streams/managed/5/profile') return json(200, { managed_stream: { id: 5 }, stream_key: 'sk_live_5', whip_url_base: 'https://whip.example.test/', rtmp_url: 'rtmp://x/live' });
@@ -61,6 +62,8 @@ const { createLiveClient } = require('../src/live');
         const health = await live.broadcasts.health(BROADCAST_ID);
         assert.strictEqual(health.interruptions.count, 1);
         assert.strictEqual(health.interruptions.causes.restart.total_ms, 25000);
+        const signals = await live.broadcasts.signals(BROADCAST_ID, { kinds: ['speech', 'markers'], from: 0, to: 60000, bucket_ms: 5000 });
+        assert.strictEqual(signals.bucket_ms, 5000);
         assert.deepStrictEqual(seen.map((s) => `${s.method} ${s.url}`), [
             'GET /api/v1/broadcasts/' + BROADCAST_ID,
             'GET /api/v1/broadcasts?limit=2&before=' + BROADCAST_ID,
@@ -68,11 +71,17 @@ const { createLiveClient } = require('../src/live');
             'GET /api/v1/broadcasts/' + BROADCAST_ID + '/parts',
             'GET /api/v1/broadcasts/' + BROADCAST_ID + '/events?limit=3&cursor=next%40abc',
             'GET /api/v1/broadcasts/' + BROADCAST_ID + '/health',
+            'GET /api/v1/timelines/' + BROADCAST_ID + '/signals?kinds=speech%2Cmarkers&from=0&to=60000&bucket_ms=5000',
         ]);
         assert.ok(seen.every((s) => s.auth === 'Bearer person-token' && s.method === 'GET'));
         assert.throws(() => live.broadcast('med_short'), /broadcast id/);
         assert.throws(() => live.broadcasts.parts('12; DROP'), /broadcast id/);
         assert.throws(() => live.broadcasts.health('med_short'), /broadcast id/);
+        assert.throws(() => live.broadcasts.signals('med_short'), /broadcast id/);
+        assert.throws(() => live.broadcasts.signals(BROADCAST_ID, { kinds: 'vision' }), /kinds/);
+        assert.throws(() => live.broadcasts.signals(BROADCAST_ID, { from: -1 }), /from/);
+        assert.throws(() => live.broadcasts.signals(BROADCAST_ID, { bucket_ms: 500 }), /bucket_ms/);
+        assert.throws(() => live.broadcasts.signals(BROADCAST_ID, { from: 10, to: 10 }), /to must be greater/);
         const askedAudiences = [];
         const mediaClient = createClient({ baseUrls: { live: base, media: base }, tokenProvider: { getToken: async (ctx) => { askedAudiences.push(ctx); return 'owner-token'; } } });
         await createLiveClient(mediaClient).broadcast(BROADCAST_ID);
