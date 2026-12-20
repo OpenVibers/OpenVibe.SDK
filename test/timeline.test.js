@@ -92,6 +92,7 @@ async function runSuite(mod, label) {
             bad((x) => { x.elapsed_ms = 9000; }),
             bad((x) => { x.elapsed_ms = -1; }),
             bad((x) => { x.in_gap = 'yes'; }),
+            bad((x) => { x.in_gap = true; }),
             bad((x) => { x.revision = 0; }),
             bad((x) => { x.range.from = x.range.to; }),
         ]) {

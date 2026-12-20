@@ -1245,7 +1245,7 @@ function validAtResult(data, object, wallMs) {
         || typeof data.in_gap !== 'boolean'
         || !(data.revision === null || isRevision(data.revision))) return false;
     if (data.elapsed_ms === null || data.range === null) return data.elapsed_ms === null && data.range === null;
-    return isOffset(data.elapsed_ms) && record(data.range)
+    return data.in_gap === false && isOffset(data.elapsed_ms) && record(data.range)
         && exact(data.range, ['from_ms', 'to_ms', 'from', 'to'])
         && isOffset(data.range.from_ms) && isOffset(data.range.to_ms) && data.range.from_ms < data.range.to_ms
         && data.elapsed_ms >= data.range.from_ms && data.elapsed_ms < data.range.to_ms
