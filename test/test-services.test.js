@@ -20,6 +20,8 @@ const names = () => (fs.existsSync(st) ? fs.readFileSync(st, 'utf8') : (process.
 const save = (list) => fs.writeFileSync(st, list.join('\\n'));
 if (args[0] === 'inspect' && args[1] !== '-f' && !names().includes(args[1])) process.exit(1);
 if (args[0] === 'inspect' && args[1] === '-f' && process.env.TEST_INSPECT_FAIL) process.exit(1);
+if (args[0] === 'inspect' && args[1] === '-f' && /Config\\.Cmd/.test(args[2]) && process.env.TEST_CMD_FAIL) process.exit(1);
+if (args[0] === 'inspect' && args[1] === '-f' && /ShmSize/.test(args[2]) && process.env.TEST_SHM_FAIL) process.exit(1);
 if (args[0] === 'inspect' && args[1] === '-f' && /Config\\.Cmd/.test(args[2])) console.log(process.env.TEST_CMD || 'postgres -c max_connections=200 -c fsync=off -c synchronous_commit=off -c full_page_writes=off');
 else if (args[0] === 'inspect' && args[1] === '-f') console.log(process.env.TEST_SHM || 1073741824);
 if (args[0] === 'ps') console.log(names().join('\\n'));
@@ -87,6 +89,18 @@ run([
             for (const flag of ['fsync=off', 'synchronous_commit=off', 'full_page_writes=off']) assert.ok(calls[run].includes(flag), `${cmd}: ${flag}`);
             assert.ok(calls.some((a, i) => i > rm && a[0] === 'run' && a.includes('ovsdk-pgbouncer')), `${cmd}: PgBouncer starts again`);
         }
+    }],
+    ['a later -c that turns a setting back on wins, as in PostgreSQL', () => {
+        const calls = up({ TEST_CMD: 'postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c fsync=on' });
+        assert.ok(calls.some((a) => a[0] === 'rm' && a.includes('ovsdk-pg')), 'fsync=on after fsync=off is stale');
+    }],
+    ['each reading stands on its own: a small shm with an unreadable command, or a bad command with an unreadable shm', () => {
+        const a = up({ TEST_SHM: '67108864', TEST_CMD_FAIL: '1' });
+        assert.ok(a.some((c) => c[0] === 'rm' && c.includes('ovsdk-pg')), 'small shm is replaced though the command read failed');
+        const b = up({ TEST_SHM_FAIL: '1', TEST_CMD: 'postgres -c max_connections=200' });
+        assert.ok(b.some((c) => c[0] === 'rm' && c.includes('ovsdk-pg')), 'missing flags are replaced though the shm read failed');
+        const c = up({ TEST_SHM_FAIL: '1' });
+        assert.equal(c.some((x) => x[0] === 'rm'), false, 'a good command with an unreadable shm stays');
     }],
     ['an inspection that fails leaves a healthy pair alone', () => {
         const calls = up({ TEST_INSPECT_FAIL: '1' });

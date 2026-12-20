@@ -155,11 +155,22 @@ up)
   # here, before any URL to the stale pair is printed.
   if docker inspect ovsdk-pg >/dev/null 2>&1; then
     stale=""
-    if shm=$(docker inspect -f '{{.HostConfig.ShmSize}}' ovsdk-pg 2>/dev/null) && cmd=$(docker inspect -f '{{join .Config.Cmd " "}}' ovsdk-pg 2>/dev/null); then
+    # Each reading is judged on its own: a small shm read stands even if the command cannot be read, and the reverse.
+    if shm=$(docker inspect -f '{{.HostConfig.ShmSize}}' ovsdk-pg 2>/dev/null); then
       case "$shm" in ''|*[!0-9]*) ;; *) [ "$shm" -lt 1073741824 ] && stale=1 ;; esac
-      for flag in fsync=off synchronous_commit=off full_page_writes=off; do
-        case " $cmd " in *" $flag "*) ;; *) stale=1 ;; esac
+    fi
+    if cmd=$(docker inspect -f '{{join .Config.Cmd " "}}' ovsdk-pg 2>/dev/null); then
+      # As PostgreSQL reads them: the last -c for a setting wins, and an unset one is on.
+      fsync=on sync_commit=on fpw=on
+      read -r -a words <<< "$cmd"
+      for word in "${words[@]}"; do
+        case "$word" in
+          fsync=*) fsync=${word#*=} ;;
+          synchronous_commit=*) sync_commit=${word#*=} ;;
+          full_page_writes=*) fpw=${word#*=} ;;
+        esac
       done
+      if [ "$fsync" != off ] || [ "$sync_commit" != off ] || [ "$fpw" != off ]; then stale=1; fi
     fi
     if [ -n "$stale" ]; then
       docker rm -f -v ovsdk-pg ovsdk-pgbouncer >/dev/null 2>&1 || { echo 'test-services: cannot replace the stale ovsdk-pg (docker rm failed)' >&2; exit 1; }
