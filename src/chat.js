@@ -118,8 +118,10 @@ function createChatClient(client, defaults = {}) {
         if (q.order !== undefined && !['asc', 'desc'].includes(q.order)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: order must be asc or desc` });
         if (q.limit !== undefined && (!Number.isInteger(q.limit) || q.limit < 1)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: limit must be a positive integer` });
         const roomFilter = q.roomSlug || q.serverSlug || q.channelSlug;
-        // Chat tests presence, not truthiness (an empty roomSlug is still a room filter): match it where it decides.
-        const roomGiven = [q.roomSlug, q.serverSlug, q.channelSlug].some((v) => v !== undefined);
+        // Chat tests presence, not truthiness (an empty roomSlug is still a room filter): a filter is given when the request
+        // builder sends it, so undefined, null and false (which it leaves out, src/core/client.js) are not filters.
+        const sent = (v) => v !== undefined && v !== null && v !== false;
+        const roomGiven = [q.roomSlug, q.serverSlug, q.channelSlug].some(sent);
         if (q.scope === 'channel' && (roomGiven || q.relayChannel !== undefined)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: Live channel scope cannot be combined with room or relay filters` });
         if (q.channel != null && q.scope !== 'channel') throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: channel names a Live username and requires scope=channel` });
         if (q.scope === 'channel') throw new OpenVibeError({ code: 'chat.archive_channel_unsupported', message: `${verb}: Live channel archives are not available yet` });

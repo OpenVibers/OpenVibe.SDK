@@ -173,6 +173,12 @@ run([
         await assert.rejects(() => chat.archive.messages({ scope: 'relay', roomSlug: 'builders' }), (err) => err.code === 'chat.archive_query_invalid' && /relay scope/.test(err.message));
         await assert.rejects(() => chat.archive.messages({ scope: 'relay', roomSlug: '' }), (err) => err.code === 'chat.archive_query_invalid', 'an empty roomSlug is still a room filter, as Chat reads it');
         await assert.rejects(() => chat.archive.messages({ scope: 'global', serverSlug: '' }), (err) => err.code === 'chat.archive_query_invalid');
+        // ...but a null or false filter is left out by the request builder, so it is no filter (as before).
+        const before = srv.requests.length;
+        await chat.archive.messages({ scope: 'relay', roomSlug: null, serverSlug: false });
+        await chat.archive.search({ q: 'hi', scope: 'global', channelSlug: null });
+        await chat.mcpCall('chat_archive_search', { q: 'hi', scope: 'relay', roomSlug: null });
+        assert.deepEqual(srv.requests.slice(before).map((r) => r.url), ['/api/v1/archive/messages?scope=relay', '/api/v1/archive/search?q=hi&scope=global', '/api/v1/archive/search?q=hi&scope=relay']);
         await assert.rejects(() => chat.archive.messages({ scope: 'relay', relayChannel: '1234' }), (err) => err.code === 'chat.archive_query_invalid' && /platform/.test(err.message), 'relayChannel needs a platform');
         await assert.rejects(() => chat.archive.messages({ platform: 'rs', relayChannel: '1234' }), (err) => err.code === 'chat.archive_query_invalid', 'relayChannel needs scope=relay');
         await assert.rejects(() => chat.archive.messages({ scope: 'relay', platform: 'rs', relayChannel: 'x'.repeat(121) }), (err) => err.code === 'chat.archive_query_invalid');
