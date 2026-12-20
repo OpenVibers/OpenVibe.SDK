@@ -202,7 +202,9 @@ const optedOutOf = (optedOut) => {
  * events } — with people counted distinctly and opted-out people excluded before anything is counted, so
  * an opted-out person's events contribute to nothing published. A group under the floor is omitted
  * entirely, never shown as a smaller number. Rows whose group reads null are skipped; rows without a
- * subject (anonymous edge counts) count as events but never as people.
+ * subject (anonymous edge counts) count as events but never as people. A bucket is a string, a number
+ * (hourly summaries) or a boolean (bot/human): anything else is a programming mistake and throws, like
+ * `may()` on an unknown use, rather than publishing a group nobody's formatter can render.
  */
 function publicAggregate(rows, { groupOf, subjectOf, optedOut = null, minPeople = MIN_PUBLIC_PEOPLE } = {}) {
     const out = optedOutOf(optedOut);
@@ -211,6 +213,10 @@ function publicAggregate(rows, { groupOf, subjectOf, optedOut = null, minPeople 
     for (const row of rows || []) {
         const group = groupOf ? groupOf(row) : null;
         if (group == null || group === '') continue;
+        const kind = typeof group;
+        if (kind !== 'string' && kind !== 'number' && kind !== 'boolean') {
+            throw new TypeError(`publicAggregate: groupOf must return a string, number or boolean bucket, not ${kind}`);
+        }
         const who = subjectOf ? subjectOf(row) : null;
         if (who != null && out(who)) continue;
         let g = groups.get(group);

@@ -157,12 +157,17 @@ run([
                 `import { publicAggregate, hideSmallCounts, PublicAggregateRow } from '${imp}';`,
                 `declare const rows: { hour: number; site: string; who: string }[];`,
                 `const hourly: PublicAggregateRow[] = publicAggregate(rows, { groupOf: (r) => r.hour, subjectOf: (r) => r.who });`,
-                `const gs: (string | number)[] = hourly.map((g) => g.group);`,
+                `const gs: (string | number | boolean)[] = hourly.map((g) => g.group);`,
                 `// @ts-expect-error a bucket may be a number: assigning the group to a string must not compile`,
                 `const forced: string = hourly[0].group;`,
                 `const bySite = publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => r.who });`,
                 `const kept = hideSmallCounts(bySite);`,
-                `void [gs, forced, kept];`,
+                `declare const flags: { bot: boolean; who: string }[];`,
+                `const byKind = publicAggregate(flags, { groupOf: (r) => r.bot, subjectOf: (r) => r.who });`,
+                `const all: (string | number | boolean)[] = byKind.map((g) => g.group);`,
+                `// @ts-expect-error an object is not a bucket a public number may be grouped by`,
+                `publicAggregate(rows, { groupOf: (r) => ({ hour: r.hour }), subjectOf: (r) => r.who });`,
+                `void [gs, forced, kept, all];`,
             ].join('\n'));
             const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
             const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));

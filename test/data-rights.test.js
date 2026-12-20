@@ -124,6 +124,20 @@ test('publicAggregate: numeric buckets (hourly summaries) keep their type and va
     assert.equal(typeof out[0].group, 'number');
 });
 
+test('publicAggregate: boolean buckets (bot/human) keep their type; other key kinds are refused', () => {
+    const rows = [];
+    for (const bot of [true, false]) for (const who of ['a', 'b', 'c', 'd', 'e']) rows.push({ bot, who });
+    const out = r.publicAggregate(rows, { groupOf: (x) => x.bot, subjectOf: (x) => x.who });
+    assert.deepEqual(out.map((g) => g.group), [false, true], 'boolean buckets come back as booleans, false first');
+    assert.equal(typeof out[0].group, 'boolean');
+    assert.throws(
+        () => r.publicAggregate([{ k: {}, who: 'a' }], { groupOf: (x) => x.k, subjectOf: (x) => x.who }),
+        /string, number or boolean/, 'an object bucket is a programming mistake, not a group to publish');
+    assert.throws(
+        () => r.publicAggregate([{ k: 10n, who: 'a' }], { groupOf: (x) => x.k, subjectOf: (x) => x.who }),
+        /string, number or boolean/);
+});
+
 test('hideSmallCounts: pre-aggregated public numbers pass only at or above the floor', () => {
     const groups = [{ group: 'a', people: 4, events: 40 }, { group: 'b', people: 5, events: 50 }, { group: 'c', people: 9, events: 90 }];
     assert.deepEqual(r.hideSmallCounts(groups).map((g) => g.group), ['b', 'c']);
