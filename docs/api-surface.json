@@ -1601,9 +1601,6 @@
   "openvibe-sdk/modules": {
     "createModulesClient": "function"
   },
-  "openvibe-sdk/moments": {
-    "createMomentsClient": "function"
-  },
   "openvibe-sdk/news": {
     "createNewsClient": "function"
   },

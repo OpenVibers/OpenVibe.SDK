@@ -12,7 +12,8 @@ const document = (over = {}) => ({
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
 
 async function runSuite(mod, label) {
-    const { createClient, OpenVibeError } = mod;
+    const { createClient } = mod;
+    const isErr = (e, code, status) => e && e.name === 'OpenVibeError' && e.code === code && (status === undefined || e.status === status);
     const createMomentsClient = (mod.moments && mod.moments.createMomentsClient) || require('../src/moments').createMomentsClient;
     const momentsOf = (c) => createMomentsClient(c, OBJECT);
     const seen = [];
@@ -84,7 +85,7 @@ async function runSuite(mod, label) {
         ];
         for (const reply of bad) {
             const client = make(reply);
-            await assert.rejects(() => momentsOf(client).get(), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+            await assert.rejects(() => momentsOf(client).get(), (err) => isErr(err, 'sdk.bad_response'));
         }
     }
     {
@@ -94,7 +95,7 @@ async function runSuite(mod, label) {
     }
     {
         const client = make(json({ status: 404, title: 'Not found', code: 'resource.not_found', detail: 'Moments not found' }, 404));
-        await assert.rejects(() => momentsOf(client).get(), (err) => err instanceof OpenVibeError && err.status === 404 && err.code === 'resource.not_found');
+        await assert.rejects(() => momentsOf(client).get(), (err) => isErr(err, 'resource.not_found', 404));
     }
     console.log(`moments sdk (${label}): query bounds/serialization, validated document (tracks/moments/bounds), refusals and browser bundle pass`);
 }
