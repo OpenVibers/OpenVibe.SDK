@@ -6,6 +6,10 @@ export type TranscodeBlockReason = 'transcode_disabled' | 'target_not_allowed' |
 export interface GraphPartTrack {
     type: TrackType;
     codec: string;
+    /** Source track identity from streaming.part@1; distinct tracks never share an encoder. */
+    track_id?: string;
+    /** Which input the track arrives on for a split-input part (0-15); absent for one muxed input. */
+    input?: number;
     [key: string]: unknown;
 }
 
@@ -30,6 +34,8 @@ export interface GraphTranscodePolicy {
 
 export interface GraphTrackPlan {
     type: TrackType;
+    track_id?: string;
+    input?: number;
     from: string;
     to: string;
     path: 'passthrough' | 'transcode';
@@ -46,6 +52,8 @@ export interface GraphOutputPlan {
 export interface GraphTranscodeNode {
     kind: 'transcode';
     type: TrackType;
+    track_id?: string;
+    input?: number;
     from: string;
     to: string;
     hardware: string[];

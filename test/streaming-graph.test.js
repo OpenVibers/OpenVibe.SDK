@@ -112,4 +112,57 @@ assert.throws(() => plan({ tracks: [{ type: 'video', codec: 'h264' }] }, [{ cont
 assert.throws(() => plan({ tracks: [{ type: 'video', codec: 'h264' }] }, [{ id: {} }]), TypeError);
 assert.throws(() => plan({ tracks: Array.from({ length: 17 }, () => ({ type: 'video', codec: 'h264' })) }, []), TypeError);
 
+// Two separate source audio tracks keep their identity and never collapse into one AAC encoder; a split input
+// feeding a single muxed output is a remux, not a raw passthrough.
+const dualAudio = { container: 'rtp', tracks: [
+    { type: 'audio', codec: 'opus', track_id: 'opus-left', input: 0 },
+    { type: 'audio', codec: 'opus', track_id: 'opus-right', input: 2 },
+    { type: 'video', codec: 'h264', track_id: 'cam', input: 1 },
+] };
+p = plan(dualAudio, [{ container: 'mp4', codecs: ['h264', 'aac'] }], { transcode: { allowed: true, targets: ['aac'] } });
+assert.equal(p.outputs[0].path, 'transcode');
+assert.deepStrictEqual(p.outputs[0].tracks, [
+    { type: 'audio', track_id: 'opus-left', input: 0, from: 'opus', to: 'aac', path: 'transcode' },
+    { type: 'audio', track_id: 'opus-right', input: 2, from: 'opus', to: 'aac', path: 'transcode' },
+    { type: 'video', track_id: 'cam', input: 1, from: 'h264', to: 'h264', path: 'passthrough' },
+]);
+assert.equal(p.nodes.length, 2, 'two source audio tracks need two encoders');
+assert.deepStrictEqual(p.nodes.map((n) => [n.type, n.track_id, n.input, n.from, n.to, n.outputs]), [
+    ['audio', 'opus-left', 0, 'opus', 'aac', [0]],
+    ['audio', 'opus-right', 2, 'opus', 'aac', [0]],
+]);
+p = plan({ tracks: [{ type: 'audio', codec: 'opus', track_id: 'a1' }] },
+    [{ container: 'mp4', codecs: ['aac'] }, { container: 'fmp4', codecs: ['aac'] }],
+    { transcode: { allowed: true, targets: ['aac'] } });
+assert.deepStrictEqual(p.nodes, [{ kind: 'transcode', type: 'audio', track_id: 'a1', from: 'opus', to: 'aac', hardware: [], outputs: [0, 1] }],
+    'the same source track shares its encoder across outputs');
+const splitPart = { container: 'mpegts', tracks: [
+    { type: 'video', codec: 'h264', track_id: 'v', input: 0 },
+    { type: 'audio', codec: 'opus', track_id: 'a', input: 1 },
+] };
+p = plan(splitPart, [{ id: 'mux', container: 'mpegts', codecs: ['h264', 'opus'] }]);
+assert.strictEqual(p.outputs[0].path, 'remux', 'split inputs must be muxed into one output stream');
+assert.strictEqual(p.outputs[0].container, 'mpegts');
+assert.deepStrictEqual(p.outputs[0].tracks, [
+    { type: 'video', track_id: 'v', input: 0, from: 'h264', to: 'h264', path: 'passthrough' },
+    { type: 'audio', track_id: 'a', input: 1, from: 'opus', to: 'opus', path: 'passthrough' },
+]);
+assert.deepStrictEqual(p.nodes, []);
+p = plan({ container: 'rtp', tracks: [
+    { type: 'video', codec: 'h264', track_id: 'v', input: 0 },
+    { type: 'audio', codec: 'opus', track_id: 'a', input: 0 },
+] }, [{ container: 'rtp', codecs: ['h264', 'opus'] }]);
+assert.strictEqual(p.outputs[0].path, 'passthrough', 'one shared input stays a passthrough');
+
+// Every accepted codec the policy allows is tried, whatever the output codec order.
+for (const order of [['av1', 'mp2', 'h265', 'aac'], ['h265', 'aac', 'av1', 'mp2']]) {
+    p = plan(rtc, [{ id: 'pick', container: 'fmp4', codecs: order }], { transcode: { allowed: true, targets: ['h265', 'aac'] } });
+    assert.strictEqual(p.outputs[0].path, 'transcode', JSON.stringify(order));
+    assert.deepStrictEqual(p.outputs[0].tracks.map((t) => [t.type, t.to]), [['video', 'h265'], ['audio', 'aac']]);
+    assert.deepStrictEqual(p.nodes.map((n) => [n.type, n.from, n.to]), [['video', 'h264', 'h265'], ['audio', 'opus', 'aac']]);
+    assert.deepStrictEqual(p.nodes[0].hardware, ['gpu']);
+}
+p = plan(rtc, [{ codecs: ['av1', 'mp2'] }], { transcode: { allowed: true, targets: ['h265', 'aac'] } });
+assert.strictEqual(p.outputs[0].reason, 'target_not_allowed', 'no accepted listed codec is permitted');
+
 console.log('streaming-graph: cheapest path per output (passthrough/remux/transcode), policy-gated targets, shared nodes, GPU hints and reasons');

@@ -12,13 +12,17 @@
  *
  * An output names what the destination needs: { id?, container?, codecs? }. When codecs is omitted the destination
  * takes the part's own codecs; when present, a part codec in the list is kept, otherwise the first listed codec of
- * that track's media type is the transcode target. A server's `transcode: { allowed, targets }` policy is captured
- * once, the same policy shape the streaming registry takes; an invalid policy never enables transcoding.
+ * that track's media type that the transcode policy permits is the target (every listed accepted codec is tried).
+ * A server's `transcode: { allowed, targets }` policy is captured once, the same policy shape the streaming registry
+ * takes; an invalid policy never enables transcoding.
  *
- * Outputs are the destinations watching or recording right now: a destination that is not passed creates no node.
- * One transcode node is returned per (track type, source codec, target codec), listing every output it feeds, so
- * one encode serves them all. A node targeting AV1 or H.265 lists ['gpu'] in `hardware`; availability is checked by
- * the caller's placement, never assumed here. This module does no I/O and does not mutate its inputs.
+ * Source track identity (`track_id`) and input layout (`input`) are preserved through the plan. Outputs are the
+ * destinations watching or recording right now: a destination that is not passed creates no node. One transcode node
+ * is returned per (source track, source codec, target codec), listing every output it feeds, so one encode serves
+ * that source track's outputs but two separate source tracks never collapse into one encoder. A split-input part must
+ * be muxed for an output's single stream, so matching codecs/container is a remux rather than a raw passthrough. A
+ * node targeting AV1 or H.265 lists ['gpu'] in `hardware`; availability is checked by the caller's placement, never
+ * assumed here. This module does no I/O and does not mutate its inputs.
  */
 
 const CODEC = /^[a-z0-9][a-z0-9.+-]{0,31}$/;
@@ -51,6 +55,7 @@ function containerOf(value, label) {
     return c;
 }
 
+const TRACK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function normalizePart(part) {
     if (!part || typeof part !== 'object' || Array.isArray(part)) throw new TypeError('streaming.graph: part must be an object');
     if (!Array.isArray(part.tracks) || !part.tracks.length) throw new TypeError('streaming.graph: part.tracks must be a non-empty array');
@@ -62,7 +67,17 @@ function normalizePart(part) {
         if (typeof t.codec !== 'string') throw new TypeError(`streaming.graph: track ${i} needs a codec`);
         const codec = norm(t.codec);
         if (!CODEC.test(codec)) throw new TypeError(`streaming.graph: track ${i} has an invalid codec: ${t.codec}`);
-        return { type, codec };
+        let track_id = null;
+        if (t.track_id !== undefined) {
+            if (typeof t.track_id !== 'string' || !TRACK_ID.test(t.track_id)) throw new TypeError(`streaming.graph: track ${i} has an invalid track_id`);
+            track_id = t.track_id;
+        }
+        let input = null;
+        if (t.input !== undefined) {
+            if (!Number.isInteger(t.input) || t.input < 0 || t.input > 15) throw new TypeError(`streaming.graph: track ${i} input must be an integer from 0 to 15`);
+            input = t.input;
+        }
+        return { index: i, type, codec, track_id, input };
     });
     return { container: containerOf(part.container, 'part'), tracks };
 }
@@ -94,12 +109,17 @@ function plan(part, outputs, options = {}) {
     const outs = outputs.map(normalizeOutput);
     const policy = normalizePolicy(options && options.transcode);
     const targetSet = new Set(policy.targets);
-    const nodes = new Map(); // `${type}:${from}>${to}` → node
+    const splitInput = new Set(src.tracks.map((t) => t.input).filter((x) => x != null)).size > 1;
+    const nodes = new Map(); // `${source track}:${from}>${to}` → node; never share an encoder across distinct source tracks
+    const sourceFields = (track) => ({
+        ...(track.track_id != null ? { track_id: track.track_id } : {}),
+        ...(track.input != null ? { input: track.input } : {}),
+    });
     const addNode = (track, to, outputIndex) => {
-        const key = `${track.type}:${track.codec}>${to}`;
+        const key = `${track.index}:${track.type}:${track.codec}>${to}`;
         let node = nodes.get(key);
         if (!node) {
-            node = { kind: 'transcode', type: track.type, from: track.codec, to, hardware: GPU_TARGETS.has(to) ? ['gpu'] : [], outputs: [] };
+            node = { kind: 'transcode', type: track.type, ...sourceFields(track), from: track.codec, to, hardware: GPU_TARGETS.has(to) ? ['gpu'] : [], outputs: [] };
             nodes.set(key, node);
         }
         if (!node.outputs.includes(outputIndex)) node.outputs.push(outputIndex);
@@ -111,21 +131,24 @@ function plan(part, outputs, options = {}) {
         for (const track of src.tracks) {
             let to = track.codec;
             if (out.codecs && !out.codecs.includes(track.codec)) {
-                // The first output codec of this track's media type is the target; an unknown codec has no type.
-                const wanted = out.codecs.find((c) => codecKind(c) === track.type);
-                if (!wanted) { failure ||= 'no_codec_for_track'; continue; }
-                to = wanted;
+                // Try every codec of this track's media type the policy allows; the first listed permitted target wins.
+                const accepted = out.codecs.filter((c) => codecKind(c) === track.type);
+                if (!accepted.length) { failure ||= 'no_codec_for_track'; continue; }
                 if (!policy.allowed) { failure ||= 'transcode_disabled'; continue; }
-                if (!targetSet.has(to)) { failure ||= 'target_not_allowed'; continue; }
+                const wanted = accepted.find((c) => targetSet.has(c));
+                if (!wanted) { failure ||= 'target_not_allowed'; continue; }
+                to = wanted;
                 pendingNodes.push({ track, to });
             }
-            tracks.push({ type: track.type, from: track.codec, to, path: to === track.codec ? 'passthrough' : 'transcode' });
+            tracks.push({ type: track.type, ...sourceFields(track), from: track.codec, to, path: to === track.codec ? 'passthrough' : 'transcode' });
         }
         if (failure) return { id: out.id, path: null, reason: failure, container: null, tracks: [] };
         for (const { track, to } of pendingNodes) addNode(track, to, index);
         const outContainer = out.container || src.container;
         const containerChanged = !!(out.container && (!src.container || out.container !== src.container));
-        const path = pendingNodes.length ? 'transcode' : containerChanged ? 'remux' : 'passthrough';
+        // Split source inputs must be muxed into an output's single stream, so matching codecs/container is not a raw
+        // passthrough even when the container name is unchanged.
+        const path = pendingNodes.length ? 'transcode' : (containerChanged || splitInput) ? 'remux' : 'passthrough';
         return { id: out.id, path, container: outContainer, tracks };
     });
     return { outputs: planned, nodes: [...nodes.values()] };
