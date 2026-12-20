@@ -101,6 +101,9 @@ INI
 
 # A pulled image can fail transiently (Docker Hub auth/rate limits on shared runners). Retry before designing the
 # runner around a one-off pull failure; each attempt removes a half-created container.
+# The settings the Docker PostgreSQL starts with, named in its ovsdk.settings label (change the name with the flags).
+PG_SETTINGS=shm1g-durability-off
+
 pull_retry() {
   local image=$1 attempt
   docker image inspect "$image" >/dev/null 2>&1 && return 0
@@ -149,9 +152,23 @@ up)
     exit 0
   fi
   docker network inspect $NET >/dev/null 2>&1 || docker network create $NET >/dev/null
-  if docker inspect ovsdk-pg >/dev/null 2>&1 && [ "$(docker inspect -f '{{.HostConfig.ShmSize}}' ovsdk-pg)" -lt 1073741824 ]; then
-    # A reused ovsdk-pg from before --shm-size has the 64 MB default; remove it and PgBouncer (which points at it) so both start again.
-    docker rm -f -v ovsdk-pg ovsdk-pgbouncer >/dev/null 2>&1 || true
+  # A reused ovsdk-pg this script did not start with today's settings is removed with PgBouncer (which points at it), so
+  # both start again: before --shm-size it had the 64 MB default, and before 12-19 durability was on (fsync,
+  # synchronous_commit, full_page_writes). The container says which settings it was started with in its
+  # ovsdk.settings label, so its command line is never parsed (PostgreSQL accepts too many spellings of an option).
+  # Only what was read is judged: an inspection that fails leaves a healthy pair alone, and a removal that fails stops
+  # here, before any URL to the stale pair is printed.
+  if docker inspect ovsdk-pg >/dev/null 2>&1; then
+    stale=""
+    if shm=$(docker inspect -f '{{.HostConfig.ShmSize}}' ovsdk-pg 2>/dev/null); then
+      case "$shm" in ''|*[!0-9]*) ;; *) [ "$shm" -lt 1073741824 ] && stale=1 ;; esac
+    fi
+    if label=$(docker inspect -f '{{index .Config.Labels "ovsdk.settings"}}' ovsdk-pg 2>/dev/null); then
+      [ "$label" = "$PG_SETTINGS" ] || stale=1
+    fi
+    if [ -n "$stale" ]; then
+      docker rm -f -v ovsdk-pg ovsdk-pgbouncer >/dev/null 2>&1 || { echo 'test-services: cannot replace the stale ovsdk-pg (docker rm failed)' >&2; exit 1; }
+    fi
   fi
   # The running names, captured first: under pipefail, `docker ps | grep -q` fails when grep matches and exits before
   # docker has written its last line (SIGPIPE), and the script then rebuilt a running container (2026-11-20).
@@ -159,9 +176,9 @@ up)
   if ! printf '%s\n' "$running" | grep -x ovsdk-pg >/dev/null; then
     pull_retry postgres:18-alpine
     run_retry ovsdk-pg --network $NET -p 127.0.0.1:55432:5432 \
-      --shm-size=1g \
+      --shm-size=1g --label ovsdk.settings="$PG_SETTINGS" \
       -e POSTGRES_USER=ov -e POSTGRES_PASSWORD=$PW -e POSTGRES_DB=ovtest -e POSTGRES_HOST_AUTH_METHOD=scram-sha-256 -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
-      postgres:18-alpine -c max_connections=200
+      postgres:18-alpine -c max_connections=200 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
   fi
   if ! printf '%s\n' "$running" | grep -x ovsdk-pgbouncer >/dev/null; then
     pull_retry edoburu/pgbouncer:latest
