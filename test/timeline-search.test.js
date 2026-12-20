@@ -64,5 +64,24 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
         await assert.rejects(timeline.search({ q: 'launch' }), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response', `malformed search answer refused: ${JSON.stringify(badBody).slice(0, 80)}`);
     }
 
+    // Browser bundle parity: the same search on the browser build's timeline client.
+    {
+        const browser = await import('../browser/openvibe-sdk.mjs');
+        const bseen = [];
+        const bclient = browser.createClient({
+            baseUrls: { media: 'https://media.example' },
+            audiences: { media: 'openvibe.media' },
+            token: 'owner-token',
+            retries: 0,
+            fetch: async (url, init) => { bseen.push({ url: String(url), init }); return json(answer); },
+        });
+        const btimeline = bclient.timeline(OBJECT);
+        assert.strictEqual(typeof btimeline.search, 'function', 'browser timeline.search exists');
+        assert.deepStrictEqual(await btimeline.search({ q: 'launch countdown', kinds: ['transcript', 'markers'], from: 0, to: 60000, limit: 10 }), answer);
+        assert.ok(bseen[0].url.includes(`/v1/timelines/${OBJECT}/search?q=launch+countdown&kinds=transcript%2Cmarkers&from=0&to=60000&limit=10`), `browser query: ${bseen[0].url}`);
+        await assert.rejects(btimeline.search({ q: '' }), TypeError, 'browser search refuses empty q');
+        await assert.rejects(btimeline.search({ q: 'a', limit: 51 }), TypeError, 'browser search refuses limit > 50');
+    }
+
     console.log('timeline-search.test.js passed');
 })().catch((err) => { console.error(err); process.exit(1); });
