@@ -5,7 +5,7 @@
  * well-known search. Browser-safe core (fetch only; inject one with `fetch` in options): the server
  * signer of item 11 layers on later, nothing here needs it.
  *
- *   const { discover, fetchTwin, searchSite } = require('openvibe-sdk/agent');
+ *   const { discover, fetchTwin, searchSite } = require the SDK's "agent" subpath;
  *   const found = await discover('openvibe.network');        // { host, manifest, catalog, mcp, searchEndpoint }
  *   const twin = await fetchTwin('https://openvibe.network/guide.md');
  *   const hits = await searchSite('openvibe.network', 'robots');
