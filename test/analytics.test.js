@@ -76,6 +76,8 @@ run([
             m(null, null, () => called++);
             assert.equal(called, 1);
             assert.equal(m.recordUpgrade(null, {}), false);
+            assert.equal(m.track('went_live', { title: 'Launch' }), false, 'track on a disabled collector accepts nothing');
+            assert.throws(() => m.track('bad name!', {}), /invalid or missing event name/);
             await m.flush();
             await m.stop();
             assert.deepEqual(m.stats(), { captured: 0, delivered: 0, dropped: 0, failedBatches: 0, buffered: 0 });
@@ -417,5 +419,35 @@ run([
             assert.equal(redirected, 0);
             assert.equal(m.stats().failedBatches, 1);
         } finally { await m.stop(); await redirect.close(); await receiver.close(); }
+    }],
+    ['track(): product events ride the same pipeline, sanitized, bounded and never throwing on bad props', async () => {
+        const { middleware, all } = setup();
+        assert.equal(middleware.track('checkout.completed', { plan: 'pro', total: 2599, gifts: 2, nested: { x: 1 }, 'bad key': 1, long: 'x'.repeat(101), nan: NaN }), true);
+        assert.equal(middleware.track('went_live', { title: 'Launch day' }, {
+            route: '/streams/:id', clientClass: 'browser', deviceClass: 'desktop', account: ACCOUNT,
+            visitor: 'a'.repeat(64), session: '0123456789abcdef0123456789abcdef',
+        }), true);
+        assert.equal(middleware.track('went_live', {}, { account: 'not-an-account', route: 'no-slash' }), true);
+        assert.equal(middleware.track('page.shared', {}, { anonymous: true, account: ACCOUNT, visitor: 'b'.repeat(64) }), true);
+        assert.throws(() => middleware.track('bad name!', {}), /invalid or missing event name/);
+        assert.throws(() => middleware.track('', {}), /invalid or missing event name/);
+        await middleware.flush();
+        const evs = all();
+        assert.equal(evs.length, 4);
+        const [first, second, third, fourth] = evs;
+        assert.equal(first.event, 'checkout.completed');
+        assert.deepEqual(first.props, { plan: 'pro', total: 2599, gifts: 2 }, 'only flat scalar props survive, each within its bound');
+        assert.equal(first.kind, 'beacon');
+        assert.deepEqual([first.method, first.status, first.duration_ms, first.bytes, first.route], [null, null, null, null, null]);
+        assert.deepEqual([first.client_class, first.device_class, first.account, first.visitor, first.session, first.anonymous],
+            ['unknown', 'unknown', null, null, null, false]);
+        assert.equal(second.route, '/streams/:id');
+        assert.deepEqual([second.client_class, second.device_class, second.account, second.visitor, second.session],
+            ['browser', 'desktop', ACCOUNT, 'a'.repeat(64), '0123456789abcdef0123456789abcdef']);
+        assert.deepEqual([third.account, third.route], [null, null], 'invalid account/route drop those fields, not the event');
+        assert.deepEqual([fourth.anonymous, fourth.account, fourth.visitor, fourth.session], [true, null, null, null],
+            'anonymous track events carry no identity or attribution');
+        await middleware.stop();
+        assert.equal(middleware.track('went_live', {}), false, 'a stopped collector accepts nothing');
     }],
 ]);

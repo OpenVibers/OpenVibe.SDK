@@ -14,6 +14,32 @@ const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ROUTE = /^\/(?!\/)[A-Za-z0-9/@_.:{}*+\-]{0,199}$/;
 const UTM_VALUE = /^[a-zA-Z0-9][a-zA-Z0-9_+-]{0,99}$/;
 const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const EVENT_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+const PROP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
+const VISITOR_RE = /^[0-9a-f]{64}$/;
+const SESSION_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const DEVICE_CLASSES = new Set(['desktop', 'mobile', 'tablet', 'other', 'unknown']);
+const MAX_PROPS = 20;
+
+/** A product-event name must fit analytics/event.v1; anything else is a programmer error. */
+function trackName(name) {
+    if (typeof name !== 'string' || !EVENT_NAME.test(name)) throw invalid('event name');
+    return name;
+}
+
+/** Flat scalar props only, each within its bound; anything else is dropped, never sent. */
+function sanitizeProps(props) {
+    const out = {};
+    if (!props || typeof props !== 'object' || Array.isArray(props)) return out;
+    for (const [key, value] of Object.entries(props)) {
+        if (Object.keys(out).length >= MAX_PROPS) break;
+        if (!PROP_KEY.test(key)) continue;
+        if (value === null || typeof value === 'boolean' ||
+            (typeof value === 'number' && Number.isFinite(value)) ||
+            (typeof value === 'string' && value.length <= 100)) out[key] = value;
+    }
+    return out;
+}
 const SESSION_GAP = 30 * 60 * 1000;
 const MAX_DURATION = 7 * 24 * 60 * 60 * 1000;
 const MAX_URL = 8192;
@@ -216,6 +242,7 @@ function collect(options = {}) {
     if (!ingestUrl) {
         return Object.assign((_req, _res, next) => next(), {
             recordUpgrade: () => false, stats: noStats, flush: async () => {}, stop: async () => {},
+            track(name) { trackName(name); return false; },
         });
     }
 
@@ -417,7 +444,39 @@ function collect(options = {}) {
         }
         return next();
     };
+    /**
+     * A product event (plan-analytics module 4): what a page view cannot say — went live, message
+     * sent, checkout — on the same batched pipeline as request capture. `props` is a flat scalar
+     * map (sanitized: bad keys/values dropped, at most 20 entries); `opts` may carry the validated
+     * route/client/device/account/visitor/session the event is about, or `anonymous: true` to strip
+     * identity and attribution like a DNT request. An invalid name throws (a programmer error, as in
+     * the server tracker's trackEvent); a full buffer or a stopped collector returns false.
+     */
+    function track(name, props = {}, opts = {}) {
+        const event = trackName(name);
+        if (stopped) return false;
+        if (queue.length + sending >= maxBuffered) { dropped++; return false; }
+        const o = opts && typeof opts === 'object' ? opts : {};
+        const anonymous = o.anonymous === true;
+        queue.push({
+            id: randomUUID(), time: new Date(now()).toISOString(), site,
+            event, props: sanitizeProps(props),
+            route: routeTemplate(o.route), method: null, status: null, duration_ms: null, bytes: null,
+            kind: 'beacon',
+            client_class: CLIENTS.has(o.clientClass) ? o.clientClass : 'unknown',
+            device_class: DEVICE_CLASSES.has(o.deviceClass) ? o.deviceClass : 'unknown',
+            anonymous, referrer_host: null, utm: {}, country: null,
+            visitor: !anonymous && typeof o.visitor === 'string' && VISITOR_RE.test(o.visitor) ? o.visitor : null,
+            session: !anonymous && typeof o.session === 'string' && SESSION_RE.test(o.session) ? o.session : null,
+            account: !anonymous && typeof o.account === 'string' && SUBJECT.test(o.account) ? o.account : null,
+        });
+        captured++;
+        schedule();
+        return true;
+    }
+
     return Object.assign(middleware, {
+        track,
         recordUpgrade(req, result = {}) {
             if (stopped || observed.has(req)) return false;
             observed.add(req);

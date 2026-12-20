@@ -86,8 +86,41 @@ export interface AnalyticsUpgradeResult {
     bytes?: number;
 }
 
+export type AnalyticsTrackProps = Record<string, string | number | boolean | null>;
+
+export interface AnalyticsTrackOptions {
+    route?: string | null;
+    clientClass?: AnalyticsClientClass;
+    deviceClass?: AnalyticsDeviceClass;
+    account?: string | null;
+    visitor?: string | null;
+    session?: string | null;
+    anonymous?: boolean;
+}
+
+/** A product event on the same pipeline: no HTTP fields, flat scalar props, kind 'beacon'. */
+export type AnalyticsTrackedEvent = Omit<AnalyticsEventBase, 'method' | 'status' | 'duration_ms' | 'bytes'> & {
+    method: null;
+    status: null;
+    duration_ms: null;
+    bytes: null;
+    event: string;
+    props: AnalyticsTrackProps;
+    client_class: AnalyticsClientClass;
+    device_class: AnalyticsDeviceClass;
+    country: null;
+    anonymous: boolean;
+    referrer_host: null;
+    utm: Partial<Record<AnalyticsUtmKey, never>>;
+    visitor: string | null;
+    session: string | null;
+    account: string | null;
+};
+
 export interface AnalyticsMiddleware<Req extends AnalyticsRequest, Res extends AnalyticsResponse> {
     (req: Req, res: Res, next: () => void): void;
+    /** Queue a product event; false when the collector is disabled, stopped or full. Throws on an invalid event name. */
+    track(name: string, props?: AnalyticsTrackProps, opts?: AnalyticsTrackOptions): boolean;
     recordUpgrade(req: Req, result: AnalyticsUpgradeResult): boolean;
     stats(): AnalyticsStats;
     flush(): Promise<void>;
