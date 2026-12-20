@@ -9789,23 +9789,24 @@ async function capabilities(origin, { fetchImpl, timeoutMs = 10000 } = {}) {
     if (typeof doFetch !== 'function') throw capError('no fetch implementation available');
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    let res;
-    try {
-        res = await doFetch(url.origin + CAPABILITIES_PATH, {
-            method: 'GET',
-            headers: { accept: 'application/json' },
-            ...(controller ? { signal: controller.signal } : {}),
-        });
-    } finally {
-        if (timer) clearTimeout(timer);
-    }
-    if (!res || typeof res.ok !== 'boolean') throw capError('fetch returned no response');
-    if (!res.ok) throw new Error(`streaming.capabilities: HTTP ${res.status}`);
     let doc;
     try {
-        doc = await res.json();
-    } catch {
-        throw capError('response is not JSON');
+        const res = await doFetch(url.origin + CAPABILITIES_PATH, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+            credentials: 'omit',
+            redirect: 'manual',
+            ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!res || typeof res.ok !== 'boolean') throw capError('fetch returned no response');
+        if (!res.ok) throw new Error(`streaming.capabilities: HTTP ${res.status}`);
+        try {
+            doc = await res.json();
+        } catch {
+            throw capError('response is not JSON');
+        }
+    } finally {
+        if (timer) clearTimeout(timer);
     }
     return validateCapabilities(doc);
 }

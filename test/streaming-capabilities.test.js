@@ -30,6 +30,8 @@ const fetchImpl = async (url, init) => {
     assert.equal(seen[0].url, 'https://live.example.test' + CAPABILITIES_PATH);
     assert.equal(seen[0].init.method, 'GET');
     assert.deepEqual(Object.keys(seen[0].init.headers), ['accept'], 'public discovery sends no credential');
+    assert.equal(seen[0].init.credentials, 'omit', 'credentials explicitly omitted');
+    assert.equal(seen[0].init.redirect, 'manual', 'redirects are not followed off the requested origin');
 
     const bad = (mutate, pattern) => {
         const doc = JSON.parse(JSON.stringify(own));
@@ -62,6 +64,15 @@ const fetchImpl = async (url, init) => {
     await assert.rejects(capabilities('https://live.example.test/path', { fetchImpl }), /no path/);
     await assert.rejects(capabilities('https://user:pass@live.example.test', { fetchImpl }), /credentials/);
     await assert.rejects(capabilities('ftp://live.example.test', { fetchImpl }), /origin/);
+    // The deadline stays armed through body decoding: a slow json() under a 7 ms timeout rejects instead of completing.
+    const slowJson = async (url, init) => ({
+        ok: true, status: 200,
+        json: () => new Promise((resolve, reject) => {
+            const t = setTimeout(() => resolve(JSON.parse(JSON.stringify(own))), 60);
+            init.signal.addEventListener('abort', () => { clearTimeout(t); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); });
+        }),
+    });
+    await assert.rejects(capabilities('https://live.example.test', { fetchImpl: slowJson, timeoutMs: 7 }), /not JSON|abort/i);
 
     console.log('streaming-capabilities: all checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });
