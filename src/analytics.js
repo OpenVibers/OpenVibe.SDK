@@ -37,10 +37,12 @@ function limit(value, min, max, name) {
 }
 
 function hostname(value) {
-    // The ingest's host rule: at most 253 characters (a name of 254 is refused by the ingest, which reads the
-    // same rule).
-    if (typeof value !== 'string' || value.length > 253) return null;
+    // The ingest reads the host the way it is sent: lower case, without the terminal dot, and at most 253
+    // characters of that. The length that counts is the normalized one, so a legal 253-character name stays legal
+    // when it is given with a trailing dot - and a name of 254 is refused, which is what the ingest does.
+    if (typeof value !== 'string' || value.length > 254) return null;
     const host = value.toLowerCase().replace(/\.$/, '');
+    if (host.length > 253) return null;
     const labels = host.split('.');
     return labels.length >= 2 && /^[a-z]/.test(labels.at(-1)) && labels.every((label) => DNS_LABEL.test(label)) ? host : null;
 }

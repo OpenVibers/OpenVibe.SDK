@@ -14,7 +14,9 @@ const { report } = require('openvibe-sdk/analytics');
 const INGEST = 'https://network.test/api/v1/analytics/ingest';
 const FIELDS = 'id time site route method status duration_ms bytes kind client_class device_class referrer_host utm country visitor session account anonymous'.split(' ');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const TIME = Date.parse('2026-12-19T03:00:00.000Z');
+// The window the ingest reads is around the clock of the moment, so the fixture's moment moves with it: a
+// fixed date would make these cases fail on their own once it is older than thirty days.
+const TIME = Date.now();
 
 // The ingest's own rules (OpenVibe.Network, server/analytics/p1-store.js): an event that breaks one of them is
 // refused as a whole. This is a port of that validator, so an emitted event is checked by the rules of the reader
@@ -81,7 +83,7 @@ run([
         const ev = body.events[0];
         assert.deepStrictEqual(Object.keys(ev).sort(), FIELDS.slice().sort());
         assert.match(ev.id, UUID);
-        assert.strictEqual(ev.time, '2026-12-19T03:00:00.000Z');
+        assert.strictEqual(ev.time, new Date(TIME).toISOString());
         assert.strictEqual(ev.site, 'openvibe.test');
         assert.strictEqual(ev.route, '/v1/tools/run');
         assert.strictEqual(ev.method, 'OTHER');
@@ -215,6 +217,12 @@ run([
         const { sent: sent2, fetch: fetch2 } = stub();
         await report({ ...base, fetch: fetch2, referrerHost: host253, now: TIME });
         assert.equal(ingestAccepts(JSON.parse(sent2[0].init.body).events[0]), true, 'and the ingest takes it');
+        // the same name with the optional terminal dot is the same name: the length that counts is the
+        // normalized one, so the ingest takes that one too.
+        const { sent: sent3, fetch: fetch3 } = stub();
+        await report({ ...base, fetch: fetch3, referrerHost: host253 + '.', now: TIME });
+        assert.equal(ingestAccepts(JSON.parse(sent3[0].init.body).events[0]), true, 'a host of 253 characters with a trailing dot is still that host');
+        await assert.rejects(() => report({ ...base, referrerHost: host254 + '.' }), /referrer host/, 'and a host of 254 characters is refused with one as well');
     }],    ['the ESM build carries the named export', async () => {
         const mod = await import('../esm/analytics.mjs');
         assert.strictEqual(typeof mod.report, 'function', 'the ESM build exports report by name');
