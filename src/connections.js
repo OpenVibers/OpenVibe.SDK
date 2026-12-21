@@ -47,8 +47,8 @@ function requireServiceBearer(headers) {
         claims.sub.startsWith('svc:') && SITE_RE.test(claims.sub.slice(4).toLowerCase());
     const audience = Array.isArray(claims?.aud) ? claims.aud.includes(AUDIENCE) : claims?.aud === AUDIENCE;
     const capabilities = Array.isArray(claims?.cap) ? claims.cap : [];
-    const granted = [SERVICE_CAP, 'connections.use'].some((required) => capabilities.some((cap) =>
-        typeof cap === 'string' && (cap === required || (cap.endsWith('.*') && required.startsWith(cap.slice(0, -1))))));
+    const granted = capabilities.some((cap) =>
+        typeof cap === 'string' && (cap === SERVICE_CAP || (cap.endsWith('.*') && SERVICE_CAP.startsWith(cap.slice(0, -1)))));
     if (!(service && audience && granted)) {
         throw new OpenVibeError({ status: 403, code: 'connections.service_capability', message: `forPerson requires a Network service token with ${SERVICE_CAP}` });
     }
@@ -56,10 +56,11 @@ function requireServiceBearer(headers) {
 
 function createConnectionsClient(client, { baseUrl, subject } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createConnectionsClient: pass an openvibe-sdk/core client');
+    const core = isCoreClient(client);
     const delegated = subject !== undefined;
     if (delegated) {
         requiredSubject(subject);
-        if (!isCoreClient(client)) throw new TypeError('connections.forPerson: pass a client created by openvibe-sdk/core');
+        if (!core) throw new TypeError('connections.forPerson: pass a client created by openvibe-sdk/core');
     }
     const at = { service: 'network', baseUrl, audience: AUDIENCE };
     const call = (opts, onSend) => client.json({
@@ -86,13 +87,16 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
         requestId: cause?.requestId, traceId: cause?.traceId, cause,
     });
     async function deleteOnce(path, signal, confirmed) {
-        let sent = !isCoreClient(client);
+        let sent = !core;
         let response;
         try {
             response = await call({ method: 'DELETE', path, signal, retries: 0, idempotencyKey: false }, () => { sent = true; });
         } catch (err) {
-            if (sent && (err.status >= 500 || err.status === 408 ||
-                ['sdk.aborted', 'sdk.deadline_exceeded', 'sdk.network_error', 'sdk.timeout'].includes(err.code))) {
+            const status = err?.status;
+            // A JSON-only adapter cannot say whether an error without an HTTP status happened before or after the write.
+            if (sent && (status >= 500 || status === 408 ||
+                (!core && !(Number.isInteger(status) && status >= 400 && status < 500)) ||
+                ['sdk.aborted', 'sdk.deadline_exceeded', 'sdk.network_error', 'sdk.timeout'].includes(err?.code))) {
                 throw uncertain(err);
             }
             throw err;

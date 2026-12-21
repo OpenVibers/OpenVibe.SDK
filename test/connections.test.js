@@ -24,6 +24,7 @@ const { createConnectionsClient } = require('../src/connections');
     let presentConnection = true;
     let presentGrant = true;
     let dropWriteReply = false;
+    let omitWriteBody = false;
     const VIEW = { id: 7, platform: 'robotstreamer', account_id: 'rs-1', label: 'Main robot', avatar: null, scopes: ['chat'], state: 'linked', has_secret: true, created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z', used_at: null };
     const server = http.createServer((req, res) => {
         let body = '';
@@ -50,6 +51,7 @@ const { createConnectionsClient } = require('../src/connections');
                 if (!presentConnection) return json(404, { code: 'connections.not_found' });
                 presentConnection = false;
                 if (dropWriteReply) return res.destroy();
+                if (omitWriteBody) { res.writeHead(204); return res.end(); }
                 return json(200, { deleted: true, id: 7 });
             }
             if (path === '/api/v1/connections/grants' && req.method === 'GET') return json(200, { grants: [{ site: 'live', platform: 'robotstreamer', capability: 'connections.use:robotstreamer', created_at: '2026-12-20T00:00:00Z', revoked_at: null }] });
@@ -58,6 +60,7 @@ const { createConnectionsClient } = require('../src/connections');
                 if (!presentGrant) return json(404, { code: 'connections.grant_not_found' });
                 presentGrant = false;
                 if (dropWriteReply) return res.destroy();
+                if (omitWriteBody) { res.writeHead(204); return res.end(); }
                 return json(200, { revoked: true, site: 'live', platform: 'robotstreamer', capability: 'connections.use:robotstreamer' });
             }
             return json(404, { type: 'about:blank', title: 'nope', status: 404 });
@@ -106,6 +109,45 @@ const { createConnectionsClient } = require('../src/connections');
         assert.strictEqual(seen[8].subject, U1, 'forPerson names the person (the service acts under its grant)');
         assert.strictEqual(seen[8].cookie, undefined, 'delegated requests omit browser credentials');
 
+        const adapterCalls = [];
+        const jsonOnly = {
+            async json(opts) {
+                adapterCalls.push(opts);
+                const response = await fetch(base + opts.path, { method: opts.method, signal: opts.signal });
+                const body = response.status === 204 ? undefined : await response.json();
+                if (!response.ok) throw Object.assign(new Error(body.code), { status: response.status, code: body.code });
+                return body;
+            },
+        };
+        for (const [remove, restore, confirmation, absent] of [
+            [(c) => c.remove(7), () => { presentConnection = true; }, { deleted: true, id: 7 }, 'connections.not_found'],
+            [(c) => c.grants.revoke('live', 'robotstreamer'), () => { presentGrant = true; },
+                { revoked: true, site: 'live', platform: 'robotstreamer', capability: 'connections.use:robotstreamer' },
+                'connections.grant_not_found'],
+        ]) {
+            restore();
+            const adapter = createConnectionsClient(jsonOnly);
+            assert.deepStrictEqual(await remove(adapter), confirmation);
+            restore();
+            dropWriteReply = true;
+            const prior = seen.length;
+            await assert.rejects(remove(adapter), (error) =>
+                error.code === 'connections.outcome_unknown' && error.cause instanceof TypeError,
+            'a JSON-only client can lose the reply after the write commits');
+            assert.strictEqual(seen.length, prior + 1, 'the write is sent once');
+            assert.strictEqual(adapterCalls.at(-1).retries, 0);
+            dropWriteReply = false;
+            const restarted = createConnectionsClient(jsonOnly);
+            await assert.rejects(remove(restarted), { status: 404, code: absent });
+            restore();
+            omitWriteBody = true;
+            await assert.rejects(remove(restarted), { code: 'connections.outcome_unknown' });
+            omitWriteBody = false;
+        }
+        assert.deepStrictEqual(await createConnectionsClient(jsonOnly).list(), { connections: [] });
+        assert.ok(!('retries' in adapterCalls.at(-1)), 'reads keep the adapter default retry budget');
+        assert.ok(!('idempotencyKey' in adapterCalls.at(-1)), 'reads retain the default idempotency behavior');
+
         // Argument checks happen before any call.
         const before = seen.length;
         assert.throws(() => conn.create({ platform: 'robotstreamer', account_id: 'rs-1' }), TypeError, 'create without a secret is refused client-side');
@@ -119,9 +161,19 @@ const { createConnectionsClient } = require('../src/connections');
         await assert.rejects(conn.forPerson(U1).list(), { code: 'connections.service_capability' });
         const narrow = createConnectionsClient(coreWithToken(serviceToken([]))).forPerson(U1);
         await assert.rejects(narrow.list(), { code: 'connections.service_capability' });
+        for (const cap of ['connections.use', 'connections.*', 'connections.use:robotstreamer', 'network.connections.robotstreamer.use']) {
+            const unsupported = createConnectionsClient(coreWithToken(serviceToken([cap]))).forPerson(U1);
+            await assert.rejects(unsupported.list(), { code: 'connections.service_capability' });
+        }
         assert.throws(() => site.grants.list(), { code: 'connections.grants_person_only' });
+        assert.throws(() => site.grants.create({ site: 'live', platform: 'robotstreamer' }), { code: 'connections.grants_person_only' });
         assert.throws(() => site.grants.revoke('live', 'robotstreamer'), { code: 'connections.grants_person_only' });
         assert.strictEqual(seen.length, before, 'no refused call reached the server');
+
+        for (const cap of ['network.connections.*', 'network.*']) {
+            await createConnectionsClient(coreWithToken(serviceToken([cap]))).forPerson(U1).list();
+            assert.strictEqual(seen.at(-1).subject, U1);
+        }
 
         activeGrant = false;
         await assert.rejects(site.list(), { status: 403, code: 'connections.grant_required' });

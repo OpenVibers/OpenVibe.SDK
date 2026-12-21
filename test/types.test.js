@@ -44,7 +44,7 @@ run([
         assert.deepEqual(missing, []);
     }],
 
-    ['connections types accept Network account IDs and nullable state', async () => {
+    ['connections types cover Network account IDs, nullable state and credential state', async () => {
         const ts = require('typescript');
         const os = require('node:os');
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
@@ -54,6 +54,12 @@ run([
             fs.writeFileSync(fixture, [
                 `import { ConnectionsClient } from '${imp}';`,
                 `declare const connections: ConnectionsClient;`,
+                `async function credentialState() {`,
+                `  const { connections: [view] } = await connections.list();`,
+                `  const state: 'present' | 'cleared' | 'unreadable' | undefined = view.secret_state;`,
+                `  const unreadable: boolean | undefined = view.secret_unreadable;`,
+                `  return { state, unreadable };`,
+                `}`,
                 `connections.create({ platform: 'robotstreamer', account_id: 123, secret: 'fixture', state: null });`,
                 `connections.update(7, { state: null });`,
                 `const site = connections.forPerson('usr_01JAB2C3D4E5F6G7H8J9K0MNPQ');`,

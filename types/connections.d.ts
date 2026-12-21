@@ -8,6 +8,9 @@ export type ConnectionState = 'linked' | 'needs_sign_in' | 'error' | 'disabled';
 export interface Connection {
     id: number; platform: string; account_id: string; label: string | null; avatar: string | null;
     scopes: string[]; state: ConnectionState; has_secret: boolean;
+    /** Older Network servers can omit the credential state fields. */
+    secret_state?: 'present' | 'cleared' | 'unreadable';
+    secret_unreadable?: boolean;
     created_at: string; updated_at: string; used_at: string | null;
 }
 export interface ConnectionGrant {
