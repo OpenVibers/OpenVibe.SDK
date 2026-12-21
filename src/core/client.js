@@ -27,6 +27,11 @@ const CONTRACTS_RANGE = '>=0.5.0 <1.0.0';
 const IDEMPOTENT = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']);
 const RETRY_STATUS = new Set([408, 425, 429, 502, 503, 504]);
 
+// SDK subclients can constrain the final credentials or track whether a write reached transport.
+const beforeSend = Symbol('beforeSend');
+const coreClients = new WeakSet();
+const isCoreClient = (client) => coreClients.has(client);
+
 const trimSlash = (s) => String(s).replace(/\/+$/, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -282,6 +287,8 @@ function build(cfg, shared, ctx) {
             const remaining = deadline - Date.now();
             if (remaining <= 0) throw new OpenVibeError({ ...meta, code: 'sdk.deadline_exceeded', message: `${method} ${url.split('?')[0]}: deadline exceeded after ${attempt} attempt(s)` });
 
+            if (opts[beforeSend]) opts[beforeSend](headers);
+
             let out;
             try {
                 out = await attemptOnce(cfg.fetch, url, { method, headers, body, credentials: opts.credentials ?? cfg.credentials, redirect: opts.redirect, signal: opts.signal, responseType: opts.responseType }, Math.min(timeoutMs, remaining), meta);
@@ -349,6 +356,7 @@ function build(cfg, shared, ctx) {
         options: cfg,
     };
     client.views = createViewsClient(client);
+    coreClients.add(client);
     return client;
 }
 
@@ -412,4 +420,4 @@ async function parseBody(res, responseType) {
     return text;
 }
 
-module.exports = { createClient, CONTRACTS_RANGE, DEFAULT_NETWORK, IDEMPOTENT_METHODS: IDEMPOTENT, RETRY_STATUS };
+module.exports = { createClient, CONTRACTS_RANGE, DEFAULT_NETWORK, IDEMPOTENT_METHODS: IDEMPOTENT, RETRY_STATUS, beforeSend, isCoreClient };
