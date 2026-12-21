@@ -187,6 +187,48 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['timeline ranges declarations compile: ranges() projects the snapshot and hands back nothing else', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'timeline').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { TimelineClient, TimelineGap, TimelineRange, TimelineRangesResult, TimelineSnapshot } from '${imp}';`,
+                `declare const c: TimelineClient;`,
+                `const p = c.ranges();`,
+                `const out: Promise<TimelineRangesResult> = p;`,
+                `const withOpts = c.ranges({ signal: new AbortController().signal });`,
+                `async () => {`,
+                `  const r = await c.ranges();`,
+                `  const ranges: TimelineRange[] = r.ranges;`,
+                `  const gaps: TimelineGap[] = r.gaps;`,
+                `  const edgeMs: number | null = r.live_edge_ms;`,
+                `  const edgeAt: string | null = r.live_edge_at;`,
+                `  const started: string | null = r.started_at;`,
+                `  // @ts-expect-error the ranges projection does not hand back markers`,
+                `  const markers = r.markers;`,
+                `  // @ts-expect-error the ranges projection does not hand back chapters`,
+                `  const chapters = r.chapters;`,
+                `  // @ts-expect-error the ranges projection does not hand back the hls playlist`,
+                `  const hls = r.hls;`,
+                `  // @ts-expect-error a ranges projection is not a full snapshot`,
+                `  const snap: TimelineSnapshot = r;`,
+                `  // @ts-expect-error live_edge_ms is a number or null, never a string`,
+                `  const badEdge: string = r.live_edge_ms;`,
+                `  void [ranges, gaps, edgeMs, edgeAt, started, markers, chapters, hls, snap, badEdge];`,
+                `};`,
+                `// @ts-expect-error ranges takes opts, not a bare string`,
+                `c.ranges('soon');`,
+                `void [p, out, withOpts];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the timeline ranges declarations compile as the runtime behaves');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['copied contract types match openvibe-contracts', async () => {
         const candidates = [
             path.join(ROOT, 'node_modules/openvibe-contracts/generated/typescript/index.d.ts'),
