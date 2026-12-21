@@ -903,6 +903,9 @@
   "openvibe-sdk/analytics": {
     "collect": "function"
   },
+  "openvibe-sdk/analytics-query": {
+    "createAnalyticsQueryClient": "function"
+  },
   "openvibe-sdk/app-signin": {
     "createAppSignIn": "function",
     "normalizeScope": "function"

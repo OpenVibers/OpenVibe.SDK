@@ -208,6 +208,12 @@
       "import": "./esm/analytics.mjs",
       "default": "./src/analytics.js"
     },
+    "./analytics-query": {
+      "types": "./types/analytics-query.d.ts",
+      "browser": null,
+      "import": "./esm/analytics-query.mjs",
+      "default": "./src/analytics-query.js"
+    },
     "./telemetry": {
       "types": "./types/telemetry.d.ts",
       "browser": null,
@@ -889,7 +895,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",
     "iovalkey": "^0.4.0",
-    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.483.0.tar.gz",
+    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.484.0.tar.gz",
     "pg": "^8.23.0",
     "typescript": "^5.9.3"
   },
