@@ -208,6 +208,12 @@
       "import": "./esm/analytics.mjs",
       "default": "./src/analytics.js"
     },
+    "./analytics-query": {
+      "types": "./types/analytics-query.d.ts",
+      "browser": null,
+      "import": "./esm/analytics-query.mjs",
+      "default": "./src/analytics-query.js"
+    },
     "./telemetry": {
       "types": "./types/telemetry.d.ts",
       "browser": null,

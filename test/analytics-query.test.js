@@ -2,6 +2,8 @@
 /** The analytics query client (plan-analytics-1219.md, module 7): the request the contract names, the answer it
  *  gives, and every refusal that has to happen before the network is asked. */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { stubServer, send, problem, run } = require('./helpers');
 const { createClient } = require('../src/core');
 const { createAnalyticsQueryClient } = require('../src/analytics-query');
@@ -366,4 +368,18 @@ run([
         } finally { await published.close(); }
     }],
 
+
+    ['the packed entry loads from CommonJS and from ESM', async () => {
+        // The client is a packed entry: a consumer installs the package and imports the subpath by name.
+        const pkg = require('../package.json');
+        const entry = pkg.exports['./analytics-query'];
+        assert.ok(entry, 'the analytics query client is a packed entry');
+        assert.strictEqual(entry.types, './types/analytics-query.d.ts', 'the entry is typed');
+        assert.ok(fs.existsSync(path.join(__dirname, '..', 'types', 'analytics-query.d.ts')), 'the types are there');
+        const cjs = require('openvibe-sdk/analytics-query');
+        const esm = await import('openvibe-sdk/analytics-query');
+        assert.strictEqual(typeof cjs.createAnalyticsQueryClient, 'function', 'the client is there');
+        assert.strictEqual(esm.createAnalyticsQueryClient, cjs.createAnalyticsQueryClient, 'import and require share one module');
+        assert.strictEqual(esm.default, cjs);
+    }],
 ]);
