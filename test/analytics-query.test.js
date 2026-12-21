@@ -399,13 +399,16 @@ run([
             // A whole second and a day.
             assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-20', to: '2026-12-19T10:00:00Z', granularity: 'day' } }), TypeError);
             assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00Z', to: '2026-12-18', granularity: 'day' } }), TypeError);
-            // A day as the end is that day's last moment: the tail of a second still tells a reversed window.
-            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-19T23:59:59.9995Z', to: '2026-12-19', granularity: 'day' } }), TypeError);
+            // A day as the end is the end of that day's last second: the whole day is in the window, the tail
+            // of that second included.
+            await a.query({ metrics: ['views'], range: { from: '2026-12-19T23:59:59.9995Z', to: '2026-12-19', granularity: 'day' } });
+            // The next midnight is not in that day, so a window that starts there and ends on the day is reversed.
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-20T00:00:00Z', to: '2026-12-19', granularity: 'day' } }), TypeError);
             // The windows that are in order go out.
             await a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00Z', to: '2026-12-19T11:00:00Z', granularity: 'day' } });
             await a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00Z', to: '2026-12-19', granularity: 'day' } });
             await a.query({ metrics: ['views'], range: { from: '2026-12-19', to: '2026-12-19T10:00:00Z', granularity: 'day' } });
-            assert.strictEqual(srv.requests.length, 3, 'only the windows in order left the client');
+            assert.strictEqual(srv.requests.length, 4, 'only the windows in order left the client');
         } finally { await srv.close(); }
     }],
 

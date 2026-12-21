@@ -142,15 +142,16 @@ function carries(answer, field) {
 
 /**
  * A day or a UTC moment, as the moment it names, at the precision it was written: the whole seconds and the
- * fraction of a second. A day is that day's start, and as the end of a range it is that day's end - so a window
- * that ends on a day covers that day.
+ * fraction of a second. A day is that day's start, and as the end of a range it is the end of that day's last
+ * second - so a window that ends on a day covers that whole day, every fraction of that second included, and
+ * the next midnight is not in it.
  */
 function instant(value, what, endOfDay) {
     if (typeof value !== 'string') throw invalid(`${what} must be a day (YYYY-MM-DD) or a UTC moment`);
     if (DAY.test(value)) {
         const ms = Date.parse(`${value}T${endOfDay ? '23:59:59' : '00:00:00'}Z`);
         if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) throw invalid(`${what} is not a day: ${value}`);
-        return { seconds: ms, frac: endOfDay ? '999' : '000' };
+        return { seconds: ms, frac: endOfDay ? '999' : '000', endOfDay: !!endOfDay };
     }
     if (MOMENT.test(value)) {
         // A moment that names a day that does not exist (2026-02-30T10:00:00Z) or an hour of 24 parses to
@@ -167,6 +168,7 @@ function instant(value, what, endOfDay) {
         return {
             seconds: Date.parse(whole + 'Z'),
             frac: dot === -1 ? '000' : value.slice(dot + 1, -1),
+            endOfDay: false,
         };
     }
     throw invalid(`${what} must be a day (YYYY-MM-DD) or a UTC moment: ${value}`);
@@ -175,6 +177,10 @@ function instant(value, what, endOfDay) {
 /** Whether one moment is after another, compared at the precision both were written. */
 function after(a, b) {
     if (a.seconds !== b.seconds) return a.seconds > b.seconds;
+    // The end of a day is the end of that day's last second: a moment in that second is inside the day whatever
+    // its tail is, and the next midnight (a second later) is not.
+    if (a.endOfDay) return !b.endOfDay;
+    if (b.endOfDay) return false;
     const width = Math.max(a.frac.length, b.frac.length);
     return a.frac.padEnd(width, '0') > b.frac.padEnd(width, '0');
 }
