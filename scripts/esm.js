@@ -35,6 +35,7 @@ const ENTRIES = {
     'levels.mjs': '../src/levels.js',
     'notifications.mjs': '../src/notifications.js',
     'modules.mjs': '../src/modules.js',
+    'connections.mjs': '../src/connections.js',
     'friends.mjs': '../src/friends.js',
     'confirmations.mjs': '../src/confirmations.js',
     'events.mjs': '../src/events.js',

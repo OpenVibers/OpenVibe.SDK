@@ -67,6 +67,11 @@
       "import": "./esm/modules.mjs",
       "default": "./src/modules.js"
     },
+    "./connections": {
+      "types": "./types/connections.d.ts",
+      "import": "./esm/connections.mjs",
+      "default": "./src/connections.js"
+    },
     "./friends": {
       "types": "./types/friends.d.ts",
       "import": "./esm/friends.mjs",
