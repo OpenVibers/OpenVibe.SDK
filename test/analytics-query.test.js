@@ -10,7 +10,7 @@ const { createAnalyticsQueryClient } = require('../src/analytics-query');
 
 const RANGE = { from: '2026-12-01', to: '2026-12-19', granularity: 'day' };
 const ANSWER = {
-    buckets: [{ key: { day: '2026-12-01', site: 'openvibe.live' }, values: { views: 12, visitors: 7 } }],
+    buckets: [{ key: { day: '2026-12-01', site: 'live' }, values: { views: 12, visitors: 7 } }],
     totals: { views: 120, visitors: 64, errors: null },
     compare: { totals: { views: 100, visitors: 55 }, buckets: [] },
     next_cursor: 'cursor-2',
@@ -268,12 +268,16 @@ run([
             { key: { kind: 'page-ish' }, why: 'a kind that is not in the list' },
             { key: { client: 'robot' }, why: 'a client that is not in the list' },
             { key: { device: 'watch' }, why: 'a device that is not in the list' },
-            { key: { site: 's'.repeat(121) }, why: 'a site over 120 characters' },
-            { key: { route: 'r'.repeat(201) }, why: 'a route over 200 characters' },
-            { key: { method: 'M'.repeat(13) }, why: 'a method over 12 characters' },
-            { key: { referrer: 'r'.repeat(121) }, why: 'a referrer over 120 characters' },
-            { key: { utm: 'u'.repeat(121) }, why: 'a campaign over 120 characters' },
-            { key: { country: 'c'.repeat(81) }, why: 'a country over 80 characters' },
+            { key: { site: 'openvibe.live' }, why: 'a site that is not its own id' },
+            { key: { site: 'OpenVibe-Live' }, why: 'a site in capitals' },
+            { key: { route: 'api/v1/thing' }, why: 'a route that is not a path' },
+            { key: { route: '/api/' + 'x'.repeat(200) }, why: 'a route over 200 characters' },
+            { key: { method: 'get' }, why: 'a method in lower case' },
+            { key: { method: 'M'.repeat(21) }, why: 'a method over 20 characters' },
+            { key: { referrer: 'not a host' }, why: 'a referrer that is not a host' },
+            { key: { utm: 'two words' }, why: 'a campaign that is not one word' },
+            { key: { country: 'DEU' }, why: 'a country that is not two letters' },
+            { key: { country: 'de' }, why: 'a country in lower case' },
         ];
         for (const { key, why } of bad) {
             const srv = await network((req, res) => send(res, 200, { buckets: [{ key, values: { views: 12 } }], totals: { views: 120 } }));
@@ -300,6 +304,7 @@ run([
             { next_cursor: null },
             { truncated: null },
             { generated_at: null },
+            { in_progress: null },
         ];
         for (const extra of nulls) {
             const srv = await network((req, res) => send(res, 200, { ...ANSWER, ...extra }));
@@ -403,4 +408,55 @@ run([
             assert.strictEqual(srv.requests.length, 3, 'only the windows in order left the client');
         } finally { await srv.close(); }
     }],
+
+    ['the labels the contract names come back whole', async () => {
+        const srv = await network((req, res) => send(res, 200, {
+            buckets: [{ key: { day: '2026-12-01', site: 'live', route: '/watch/:id', method: 'GET', status: 200, kind: 'page', client: 'browser', device: 'desktop', referrer: 'example.com', utm: 'launch', country: 'DE' }, values: { views: 12 } }],
+            totals: { views: 120 },
+            compare: { totals: { views: 100 }, buckets: [{ key: { route: null, referrer: null, utm: null, country: null }, values: { views: 12 } }] },
+        }));
+        try {
+            const answer = await analytics(srv).query({ metrics: ['views'], range: RANGE });
+            assert.strictEqual(answer.buckets[0].key.site, 'live');
+            assert.strictEqual(answer.buckets[0].key.route, '/watch/:id');
+            assert.strictEqual(answer.buckets[0].key.method, 'GET');
+            assert.strictEqual(answer.compare.buckets[0].key.route, null, 'the label of a thing that was not there is null');
+            assert.strictEqual(answer.compare.buckets[0].key.country, null);
+        } finally { await srv.close(); }
+    }],
+
+    ['the answer carries a thousand rows at most', async () => {
+        const rows = (n) => Array.from({ length: n }, () => ({ key: { day: '2026-12-01' }, values: { views: 12 } }));
+        const thousand = await network((req, res) => send(res, 200, { buckets: rows(1000), totals: { views: 120 } }));
+        try {
+            const answer = await analytics(thousand).query({ metrics: ['views'], range: RANGE });
+            assert.strictEqual(answer.buckets.length, 1000, 'a thousand rows come back whole');
+        } finally { await thousand.close(); }
+        const tooMany = await network((req, res) => send(res, 200, { buckets: rows(1001), totals: { views: 120 } }));
+        try {
+            await assert.rejects(() => analytics(tooMany).query({ metrics: ['views'], range: RANGE }),
+                (err) => err.code === 'sdk.bad_response', 'a thousand and one rows are not the answer');
+        } finally { await tooMany.close(); }
+        const compared = await network((req, res) => send(res, 200, { buckets: [], totals: { views: 120 }, compare: { buckets: rows(1001) } }));
+        try {
+            await assert.rejects(() => analytics(compared).query({ metrics: ['views'], range: RANGE }),
+                (err) => err.code === 'sdk.bad_response', 'the compared rows are held to the same cap');
+        } finally { await compared.close(); }
+    }],
+
+    ['the running period is named, never carried', async () => {
+        const running = await network((req, res) => send(res, 200, { ...ANSWER, in_progress: 'day' }));
+        try {
+            const answer = await analytics(running).query({ metrics: ['views'], range: RANGE });
+            assert.strictEqual(answer.in_progress, 'day', 'the running period comes back');
+        } finally { await running.close(); }
+        for (const bad of [null, 'week', 'month', 'minutes', 3]) {
+            const srv = await network((req, res) => send(res, 200, { ...ANSWER, in_progress: bad }));
+            try {
+                await assert.rejects(() => analytics(srv).query({ metrics: ['views'], range: RANGE }),
+                    (err) => err.code === 'sdk.bad_response', 'the running period is ' + JSON.stringify(bad));
+            } finally { await srv.close(); }
+        }
+    }],
+
 ]);

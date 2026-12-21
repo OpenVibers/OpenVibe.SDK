@@ -43,14 +43,28 @@ const ZONE = /^(UTC|[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*)$/;
 // A person's canonical subject: an answer that carries one carries a person, not an aggregate.
 const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 // The fields the answer declares, and the fields a bucket and a compared period declare.
-const ANSWER_FIELDS = new Set(['buckets', 'totals', 'compare', 'next_cursor', 'truncated', 'generated_at']);
+const ANSWER_FIELDS = new Set(['buckets', 'totals', 'compare', 'next_cursor', 'truncated', 'generated_at', 'in_progress']);
 const COMPARE_FIELDS = new Set(['totals', 'buckets']);
 const BUCKET_FIELDS = new Set(['key', 'values']);
+// The period of one bucket: an hour or a day. The running period of an answer is named by one of them.
+const PERIODS = new Set(['day', 'hour']);
 // The classes the contract gives the kind, the client and the device.
 const KINDS = new Set(['page', 'api', 'asset', 'websocket', 'feed', 'beacon']);
 const CLIENTS = new Set(['browser', 'link', 'android', 'cli', 'api_key', 'agent', 'bot', 'unknown']);
 const DEVICES = new Set(['desktop', 'mobile', 'tablet', 'other', 'unknown']);
+// The canonical labels the store keeps (the answer contract, analytics-query-result@1): the site by its own id,
+// the route template as a path, the method in capitals, the host the visit came from, the campaign word and the
+// two-letter country. A label outside its own rule is not a label the answer carries.
+const SITE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const ROUTE = /^\/[A-Za-z0-9_:/.*{}@+-]{0,199}$/;
+const METHOD = /^[A-Z][A-Z-]{0,19}$/;
+const REFERRER = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const UTM = /^[a-zA-Z0-9][a-zA-Z0-9_+-]{0,99}$/;
+const COUNTRY = /^[A-Z]{2}$/;
 const MAX_LIMIT = 1000;
+// The rows an answer carries: a thousand at most - in the rows of the period and in the rows of the period it
+// is compared with.
+const MAX_ROWS = 1000;
 const MAX_CURSOR = 300;
 const MAX_VALUE = 300;
 const MAX_LIST = 50;
@@ -108,16 +122,17 @@ function shortString(value, max) {
 const DIMENSION_RULES = {
     day: (v) => isDay(v),
     hour: (v) => isHour(v),
-    site: (v) => shortString(v, 120),
-    route: (v) => shortString(v, 200),
-    method: (v) => shortString(v, 12),
+    site: (v) => typeof v === 'string' && SITE.test(v),
+    // The label of a thing that was not there: no route template, no host, no campaign, no country.
+    route: (v) => v === null || (typeof v === 'string' && ROUTE.test(v)),
+    method: (v) => typeof v === 'string' && METHOD.test(v),
     status: (v) => Number.isInteger(v) && v >= 100 && v <= 599,
     kind: (v) => KINDS.has(v),
     client: (v) => CLIENTS.has(v),
     device: (v) => DEVICES.has(v),
-    referrer: (v) => shortString(v, 120),
-    utm: (v) => shortString(v, 120),
-    country: (v) => shortString(v, 80),
+    referrer: (v) => v === null || (typeof v === 'string' && REFERRER.test(v)),
+    utm: (v) => v === null || (typeof v === 'string' && UTM.test(v)),
+    country: (v) => v === null || (typeof v === 'string' && COUNTRY.test(v)),
 };
 
 /** Whether the answer carries a field at all: an absent field and a field that is null are two different things. */
@@ -237,6 +252,17 @@ function bucketOf(bucket) {
 }
 
 /**
+ * The rows of an answer: a list of buckets, and a thousand of them at most - in the rows of the period and in
+ * the rows of the period it is compared with. Every row is held to the contract's shape.
+ */
+function rowsOf(rows, what) {
+    if (!Array.isArray(rows)) throw badAnswer(what + ' are not a list');
+    if (rows.length > MAX_ROWS) throw badAnswer(what + ' are more than ' + MAX_ROWS);
+    for (const bucket of rows) bucketOf(bucket);
+    return rows;
+}
+
+/**
  * The analytics query client: one way to ask the network its own numbers. The core client carries the token and
  * names the Network (its own network service, or the baseUrl given here).
  */
@@ -284,8 +310,7 @@ function createAnalyticsQueryClient(client, { baseUrl } = {}) {
                 // Only the fields the answer declares: a field nobody declared is a field nobody knows, and the
                 // answer carries aggregates only.
                 for (const field of Object.keys(answer)) if (!ANSWER_FIELDS.has(field)) throw badAnswer(`the answer carries an unknown field: ${field}`);
-                if (!Array.isArray(answer.buckets)) throw badAnswer('the answer carries no buckets');
-                for (const bucket of answer.buckets) bucketOf(bucket);
+                rowsOf(answer.buckets, 'the rows');
                 measures(answer.totals, 'the answer carries no totals');
                 // The optional fields may be left out, but they are never null: a field that is there has to
                 // carry what the contract says it carries.
@@ -293,14 +318,14 @@ function createAnalyticsQueryClient(client, { baseUrl } = {}) {
                     if (!answer.compare || typeof answer.compare !== 'object' || Array.isArray(answer.compare)) throw badAnswer('the compared period is not an object');
                     for (const field of Object.keys(answer.compare)) if (!COMPARE_FIELDS.has(field)) throw badAnswer(`the compared period carries an unknown field: ${field}`);
                     if (carries(answer.compare, 'totals')) measures(answer.compare.totals, 'the compared totals');
-                    if (carries(answer.compare, 'buckets')) {
-                        if (!Array.isArray(answer.compare.buckets)) throw badAnswer('the compared buckets are not a list');
-                        for (const bucket of answer.compare.buckets) bucketOf(bucket);
-                    }
+                    if (carries(answer.compare, 'buckets')) rowsOf(answer.compare.buckets, 'the compared rows');
                 }
                 if (carries(answer, 'next_cursor') && (typeof answer.next_cursor !== 'string' || chars(answer.next_cursor) > MAX_CURSOR)) throw badAnswer('the next cursor is not a short string');
                 if (carries(answer, 'truncated') && typeof answer.truncated !== 'boolean') throw badAnswer('truncated is not a boolean');
                 if (carries(answer, 'generated_at') && !isMoment(answer.generated_at)) throw badAnswer('generated_at is not a UTC moment');
+                // The period that is still running is named, never carried, and never null: a period the answer
+                // does not name is over.
+                if (carries(answer, 'in_progress') && !PERIODS.has(answer.in_progress)) throw badAnswer('the running period is not a period the answer carries');
                 return answer;
             });
         },

@@ -63,11 +63,11 @@ export interface AnalyticsQueryBucketKey {
     day?: string;
     /** The hour the row covers (YYYY-MM-DDTHH:MM:SSZ): a real day, and an hour, minute and second that exist. */
     hour?: string;
-    /** The site the counts are from: at most 120 characters. */
+    /** The site the counts are from, by its own id (live, chat, media-hub): lower-case words and dashes. */
     site?: string;
-    /** The route template: at most 200 characters. */
-    route?: string;
-    /** The HTTP method: at most 12 characters. */
+    /** The route template, as the store keeps it: a path, and nothing when the request had no template. */
+    route?: string | null;
+    /** The HTTP method, as the store keeps it: the name of a method, in capitals. */
     method?: string;
     /** The status code: an integer from 100 to 599. */
     status?: number;
@@ -77,12 +77,12 @@ export interface AnalyticsQueryBucketKey {
     client?: AnalyticsQueryClient;
     /** The class of the device. */
     device?: AnalyticsQueryDevice;
-    /** The host the visit came from: at most 120 characters. */
-    referrer?: string;
-    /** The campaign the visit came with: at most 120 characters. */
-    utm?: string;
-    /** The country the edge saw: at most 80 characters. */
-    country?: string;
+    /** The host the visit came from, and nothing when the visit came from nowhere. */
+    referrer?: string | null;
+    /** The campaign the visit came with, and nothing when the visit came with none. */
+    utm?: string | null;
+    /** The country the edge saw, and nothing when the edge did not say. */
+    country?: string | null;
 }
 export interface AnalyticsQueryBucket {
     key: AnalyticsQueryBucketKey;
@@ -103,6 +103,11 @@ export interface AnalyticsQueryResult {
     truncated?: boolean;
     /** When the answer was drawn: a UTC moment. It may be left out, but it is never null. */
     generated_at?: string;
+    /**
+     * The period of the answer that is still running: an hour or a day. The answer carries the periods that
+     * are over, so the running one is named here and never carried. It may be left out, but it is never null.
+     */
+    in_progress?: 'day' | 'hour';
 }
 export function createAnalyticsQueryClient(
     client: { json(opts: Record<string, unknown>): Promise<any> },
