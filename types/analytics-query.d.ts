@@ -4,9 +4,13 @@ export interface CallOptions { signal?: AbortSignal }
 export type AnalyticsQueryMetric = 'events' | 'views' | 'visitors' | 'sessions' | 'errors' | 'bytes' | 'duration_ms';
 export type AnalyticsQueryDimension = 'site' | 'route' | 'method' | 'status' | 'kind' | 'client' | 'device' | 'referrer' | 'utm' | 'country' | 'day' | 'hour';
 export type AnalyticsQueryFilterOp = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'contains' | 'starts_with';
-export type AnalyticsQueryGranularity = 'hour' | 'day' | 'week' | 'month';
+/** The size of one bucket: an hour or a day. The week and the month are not buckets the answer carries yet. */
+export type AnalyticsQueryGranularity = 'hour' | 'day';
 export type AnalyticsQueryCompare = 'none' | 'previous_period' | 'previous_year';
-/** A counted measure, or null when the answer hides it (a count under five). */
+/**
+ * A counted measure, or null when the answer hides it (a count under five, and a zero with it). A published
+ * count is a whole number of five or more.
+ */
 export type AnalyticsQueryCount = number | null;
 export interface AnalyticsQueryFilter {
     field: AnalyticsQueryDimension;
@@ -35,8 +39,11 @@ export interface AnalyticsQueryOptions extends CallOptions {
     range: AnalyticsQueryRange;
     compare?: AnalyticsQueryCompare;
     /**
-     * UTC or an IANA zone like Europe/Berlin: a day starts where the reader's day starts. The zone has to be
-     * one the platform knows - a zone nobody has is refused before the request.
+     * UTC or an IANA zone like Europe/Berlin: a day starts where the reader's day starts. The spelling is the
+     * contract's - a zone with a place in it (Europe/Berlin), a place with more than one part
+     * (America/Indiana/Indianapolis), a dash in the name (America/Port-au-Prince) and the one-name zones the
+     * platform still knows (Japan, EST). The zone has to be one the platform knows - a zone nobody has is
+     * refused before the request.
      */
     timezone?: string;
     limit?: number;

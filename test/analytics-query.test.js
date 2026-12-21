@@ -327,4 +327,43 @@ run([
         } finally { await srv.close(); }
     }],
 
+    ['a zone the contract names reaches the network', async () => {
+        const srv = await network();
+        try {
+            const a = analytics(srv);
+            // The spellings the contract names: a place with more than one part, a dash in the name and the
+            // one-name zones the platform still knows. The old check refused all four before the request.
+            for (const zone of ['America/Indiana/Indianapolis', 'America/Port-au-Prince', 'Japan', 'EST']) {
+                await a.query({ metrics: ['views'], range: RANGE, timezone: zone });
+                assert.strictEqual(JSON.parse(srv.requests.at(-1).body.toString()).timezone, zone, zone + ' reached the network');
+            }
+        } finally { await srv.close(); }
+    }],
+
+    ['a week or a month is not a bucket the answer carries', async () => {
+        const srv = await network();
+        try {
+            const a = analytics(srv);
+            assert.throws(() => a.query({ metrics: ['views'], range: { ...RANGE, granularity: 'week' } }), TypeError);
+            assert.throws(() => a.query({ metrics: ['views'], range: { ...RANGE, granularity: 'month' } }), TypeError);
+            assert.strictEqual(srv.requests.length, 0, 'no request left the client');
+        } finally { await srv.close(); }
+    }],
+
+    ['a count the answer publishes is a whole number of five or more', async () => {
+        for (const count of [4, 0, 3.5, -1]) {
+            const srv = await network((req, res) => send(res, 200, { buckets: [], totals: { views: count } }));
+            try {
+                await assert.rejects(() => analytics(srv).query({ metrics: ['views'], range: RANGE }),
+                    (err) => err.code === 'sdk.bad_response', 'a count of ' + count + ' is not published');
+            } finally { await srv.close(); }
+        }
+        const published = await network((req, res) => send(res, 200, { buckets: [], totals: { views: 5, errors: null } }));
+        try {
+            const answer = await analytics(published).query({ metrics: ['views'], range: RANGE });
+            assert.strictEqual(answer.totals.views, 5, 'a published count comes back whole');
+            assert.strictEqual(answer.totals.errors, null, 'a count the answer hides is null');
+        } finally { await published.close(); }
+    }],
+
 ]);

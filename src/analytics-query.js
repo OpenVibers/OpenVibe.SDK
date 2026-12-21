@@ -18,7 +18,7 @@
  * totals over the window, plus the compared period when one was asked for.
  *
  * The answer carries aggregates only: counts and rates, never a person - no visitor, no session, no account, no
- * address - and a count under five comes back null. Every name, operator, window, zone and page size is checked
+ * address - and a count under five comes back null: a count that is published is a whole number of five or more. Every name, operator, window, zone and page size is checked
  * before the request, and the answer is checked against the contract, so a nonsense query never reaches the network
  * and an answer that carries a person never reaches the caller.
  */
@@ -28,12 +28,18 @@ const METRICS = new Set(['events', 'views', 'visitors', 'sessions', 'errors', 'b
 const DIMENSIONS = new Set(['site', 'route', 'method', 'status', 'kind', 'client', 'device', 'referrer', 'utm', 'country', 'day', 'hour']);
 const OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'contains', 'starts_with']);
 const LIST_OPS = new Set(['in', 'not_in']);
-const GRANULARITIES = new Set(['hour', 'day', 'week', 'month']);
+// The size of one bucket: an hour or a day. The week and the month are not buckets the answer carries yet -
+// the engine refuses them - so a query that asks for one is refused here too.
+const GRANULARITIES = new Set(['hour', 'day']);
 const COMPARES = new Set(['none', 'previous_period', 'previous_year']);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const HOUR = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
-const ZONE = /^(UTC|[A-Za-z]+\/[A-Za-z_]+)$/;
+// The spelling of a zone is the contract's: UTC, a zone with a place in it (Europe/Berlin), a place with more
+// than one part (America/Indiana/Indianapolis), a dash in the name (America/Port-au-Prince) and the one-name
+// zones the platform still knows (Japan, EST). Whether the platform knows the zone is a separate question, and
+// isZone() asks it.
+const ZONE = /^(UTC|[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*)$/;
 // A person's canonical subject: an answer that carries one carries a person, not an aggregate.
 const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 // The fields the answer declares, and the fields a bucket and a compared period declare.
@@ -194,12 +200,16 @@ function rangeOf(range) {
     return { from, to, granularity };
 }
 
-/** The measures of a row or of the totals: a known measure, and a number or null (a count under five). */
+/**
+ * The measures of a row or of the totals: a known measure, and a count or null. A published count is a whole
+ * number of five or more - the answer hides a count under five, and a zero with it - so a count that is
+ * published is never a fraction and never a small number.
+ */
 function measures(values, what) {
     if (!values || typeof values !== 'object' || Array.isArray(values)) throw badAnswer(`${what} is not an object`);
     for (const [name, value] of Object.entries(values)) {
         if (!METRICS.has(name)) throw badAnswer(`${what} names an unknown measure: ${name}`);
-        if (value !== null && !(typeof value === 'number' && Number.isFinite(value) && value >= 0)) throw badAnswer(`${what} carries a count that is not a number: ${name}`);
+        if (value !== null && !(Number.isInteger(value) && value >= 5)) throw badAnswer(`${what} carries a count that is not a whole number of five or more: ${name}`);
     }
     return values;
 }
