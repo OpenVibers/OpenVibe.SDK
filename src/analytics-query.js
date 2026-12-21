@@ -144,8 +144,13 @@ function instant(value, what, endOfDay) {
         // The fraction of a second is kept as it was written: the millisecond a moment is rounded to is not the
         // precision the contract accepts.
         const dot = value.indexOf('.');
+        // The moment is written with its own Z: the whole second is read from it without that Z, and the Z is
+        // put back once. A second Z is not a moment at all, and a moment that does not parse compares with
+        // nothing - a reversed window went out, and an end that was a whole second lost the tail the other
+        // end was written at.
+        const whole = dot === -1 ? value.slice(0, -1) : value.slice(0, dot);
         return {
-            seconds: Date.parse((dot === -1 ? value : value.slice(0, dot)) + 'Z'),
+            seconds: Date.parse(whole + 'Z'),
             frac: dot === -1 ? '000' : value.slice(dot + 1, -1),
         };
     }

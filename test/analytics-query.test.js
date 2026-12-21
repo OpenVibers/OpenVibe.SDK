@@ -382,4 +382,25 @@ run([
         assert.strictEqual(esm.createAnalyticsQueryClient, cjs.createAnalyticsQueryClient, 'import and require share one module');
         assert.strictEqual(esm.default, cjs);
     }],
+
+    ['a window that is reversed never reaches the network', async () => {
+        const srv = await network();
+        try {
+            const a = analytics(srv);
+            // Two whole seconds: the window that starts after it ends.
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00Z', to: '2026-12-19T09:00:00Z', granularity: 'day' } }), TypeError);
+            // A whole second and a fraction: only the tail of the second tells them apart.
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00.0009Z', to: '2026-12-19T10:00:00Z', granularity: 'day' } }), TypeError);
+            // A whole second and a day.
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-20', to: '2026-12-19T10:00:00Z', granularity: 'day' } }), TypeError);
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00Z', to: '2026-12-18', granularity: 'day' } }), TypeError);
+            // A day as the end is that day's last moment: the tail of a second still tells a reversed window.
+            assert.throws(() => a.query({ metrics: ['views'], range: { from: '2026-12-19T23:59:59.9995Z', to: '2026-12-19', granularity: 'day' } }), TypeError);
+            // The windows that are in order go out.
+            await a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00Z', to: '2026-12-19T11:00:00Z', granularity: 'day' } });
+            await a.query({ metrics: ['views'], range: { from: '2026-12-19T10:00:00Z', to: '2026-12-19', granularity: 'day' } });
+            await a.query({ metrics: ['views'], range: { from: '2026-12-19', to: '2026-12-19T10:00:00Z', granularity: 'day' } });
+            assert.strictEqual(srv.requests.length, 3, 'only the windows in order left the client');
+        } finally { await srv.close(); }
+    }],
 ]);
