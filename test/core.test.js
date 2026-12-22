@@ -198,8 +198,12 @@ run([
         assert.deepEqual(seen, [{ service: 'media', audience: 'openvibe.media' }, { invalidated: 'openvibe.media' }, { service: 'media', audience: 'openvibe.media' }]);
         assert.equal(srv.requests.length, 2);
         good = 'never';
+        const before = seen.length;
         await assert.rejects(client.json({ service: 'media', path: '/b' }), { status: 401 });
         assert.equal(srv.requests.length, 4, 'only one refresh per call');
+        // every refusal drops its token, the last one too: the next call never starts with a token already refused
+        assert.deepEqual(seen.slice(before).filter((x) => x.invalidated).length, 2);
+        assert.deepEqual(seen.at(-1), { invalidated: 'openvibe.media' });
         const noAuth = await srv.requests.length;
         await client.json({ service: 'media', path: '/c', auth: false }).catch(() => null);
         assert.equal(srv.requests[noAuth].headers.authorization, undefined);

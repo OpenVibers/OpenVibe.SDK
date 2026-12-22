@@ -66,7 +66,7 @@ export interface AnalyticsOptions<Req extends AnalyticsRequest, Res extends Anal
     getServiceToken?: () => string | Promise<string>;
     /** Drops the token `getServiceToken` caches. Called when ingest answers 401; the batch is then sent once more with a new one. */
     invalidateServiceToken?: () => void;
-    /** The longest `stop()` may take, in ms (at most 30000). Nothing is sent after it. Without it, `stop()` waits for the last batch. */
+    /** The longest `stop()` may take, in ms (at most 30000). Nothing is sent after it, and what was not sent by then is dropped. Without it, `stop()` waits for the last batch. */
     stopMs?: number;
     describeRequest?: (req: Req, res: Res | null) => AnalyticsRequestDescription | null | undefined;
     identify?: (req: Req, res: Res | null) => AnalyticsIdentity | null | undefined;

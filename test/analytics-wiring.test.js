@@ -37,14 +37,20 @@ function setup(options = {}, ingest = () => new Response(null, { status: 202 }))
 const until = async (ready) => { while (!ready()) await new Promise((r) => { setImmediate(r); }); };
 
 /** One request as Express leaves it when the response ends: the prefix as requested, the route as written. */
-function visit(traffic, url, { base = '', route, ip = '203.0.113.10', headers = {} } = {}) {
+function visit(traffic, url, { base = '', route, ip = '203.0.113.10', headers = {}, app } = {}) {
     const req = {
         method: 'GET', originalUrl: url, url, baseUrl: base, headers: { 'user-agent': UA, ...headers },
-        socket: { remoteAddress: '127.0.0.1' }, ips: ip ? [ip] : [], ip: ip || '127.0.0.1',
+        socket: { remoteAddress: '127.0.0.1' }, ips: ip ? [ip] : [], ip: ip || '127.0.0.1', app,
     };
     const res = Object.assign(new EventEmitter(), { statusCode: 200, getHeader: () => 'text/html', write() { return true; }, end() {} });
-    traffic(req, res, () => { if (route) req.route = { path: route }; res.emit('finish'); });
+    traffic(req, res, () => { if (route) req.route = typeof route === 'object' && !Array.isArray(route) ? route : { path: route }; res.emit('finish'); });
 }
+
+/**
+ * An Express 4 app's router as Express 4.21 leaves it: each layer holds the regular expression path-to-regexp 0.1.12 built for it
+ * (`new RegExp('^' + source, flags)`), a route layer its Route, a mount layer its Router's stack.
+ */
+const layer = (source, flags, more) => ({ regexp: new RegExp(source, flags), ...more });
 
 run([
     ['labels carry the mount prefix and never a name', async () => {
@@ -83,6 +89,37 @@ run([
         assert.equal(tokens.length, 1);
         assert.equal(tokens[0][0], 'http://network.test/oauth/token');
         assert.match(tokens[0][1], /network\.analytics\.ingest/);
+    }],
+    ['aliases and mounts resolve by Express\'s own rules: optional dots, the router\'s case and strictness, nested mounts', async () => {
+        const { traffic, events } = setup({ mounts: ['/u/:name'] });
+        // Plain requests (no app to read): Express's defaults, any case, an optional trailing slash.
+        visit(traffic, '/notes/a', { route: ['/notes/:slug.:ext?', '/notes/*'] });
+        visit(traffic, '/notes/a.md', { route: ['/notes/:slug.:ext?', '/notes/*'] });
+        visit(traffic, '/DOCS', { route: ['/Docs', '/docs'] });
+        // express.Router({ caseSensitive: true, strict: true }) mounted with app.use('/api', …), routes ['/Docs', '/docs'] and ['/a/:x/', '/a/:y'].
+        const docs = { path: ['/Docs', '/docs'] };
+        const items = { path: ['/a/:x/', '/a/:y'] };
+        const strictRouter = { stack: [
+            layer('^/Docs$|^/docs$', '', { route: docs }),
+            layer('^/a(?:/([^/]+?))/$|^/a(?:/([^/]+?))$', '', { route: items }),
+        ] };
+        // app.use('/api', apiRouter); apiRouter.use('/u/:name', userRouter); userRouter.get(['/pics/:id', '/clips/:id?'], …)
+        const clips = { path: ['/pics/:id', '/clips/:id?'] };
+        const userRouter = { stack: [layer('^/pics(?:/([^/]+?))/?$|^/clips(?:/([^/]+?))?/?$', 'i', { route: clips })] };
+        const apiRouter = { stack: [layer('^/u(?:/([^/]+?))/?(?=/|$)', 'i', { handle: userRouter })] };
+        const app = { _router: { stack: [
+            layer('^/?(?=/|$)', 'i', { handle: { stack: [] } }),
+            layer('^/api/?(?=/|$)', 'i', { handle: strictRouter }),
+            layer('^/api/?(?=/|$)', 'i', { handle: apiRouter }),
+        ] } };
+        visit(traffic, '/api/docs', { base: '/api', route: docs, app });
+        visit(traffic, '/api/a/1', { base: '/api', route: items, app });
+        visit(traffic, '/api/u/alex/clips/9', { base: '/api/u/alex', route: clips, app });
+        await traffic.stop();
+        assert.deepEqual(events.map((e) => e.route), [
+            '/notes/:slug.:ext', '/notes/:slug.:ext', '/Docs', '/api/docs', '/api/a/:y', '/api/u/:name/clips/:id',
+        ]);
+        assert.doesNotMatch(JSON.stringify(events), /alex/);
     }],
     ['two people behind the proxy are two visitors; a direct request is nobody; DNT and GPC stay anonymous', async () => {
         const { traffic, events } = setup();
@@ -158,12 +195,59 @@ run([
         const sending = traffic.flush();
         await until(() => asked === 1);
         await traffic.stop();
+        // what waited for a token is not kept past the deadline: it is dropped then, not when (or if) the token comes
+        assert.deepEqual(traffic.stats(), { captured: 1, delivered: 0, dropped: 1, failedBatches: 1, buffered: 0 });
         give();
         await sending;
         assert.equal(posts, 0);
         const s = traffic.stats();
         assert.equal(s.captured, s.delivered + s.dropped + s.buffered);
         assert.equal(s.dropped, 1);
+    }],
+    ['the deadline is the time that passed, not its timer: a token answered past it starts no send', async () => {
+        let give, asked = 0, posts = 0;
+        const { traffic } = setup({
+            stopMs: 5000,
+            async fetch(url) {
+                if (!String(url).endsWith('/oauth/token')) { posts++; return new Response(null, { status: 202 }); }
+                asked++;
+                return new Promise((resolve) => {
+                    give = () => resolve(new Response(JSON.stringify({ access_token: 'late', expires_in: 300 }), { status: 200 }));
+                });
+            },
+        });
+        visit(traffic, '/', { route: '/' });
+        const sending = traffic.flush();
+        await until(() => asked === 1);
+        const stopping = traffic.stop();
+        // A busy event loop: the clock is past the deadline, the deadline's timer has not run yet.
+        const realNow = performance.now;
+        performance.now = () => realNow.call(performance) + 6000;
+        try {
+            give();
+            await sending;
+        } finally { delete performance.now; }
+        await stopping;
+        assert.equal(posts, 0);
+        assert.deepEqual(traffic.stats(), { captured: 1, delivered: 0, dropped: 1, failedBatches: 1, buffered: 0 });
+    }],
+    ['a token ingest refuses twice is not kept for the next batch', async () => {
+        const used = [];
+        let issued = 0;
+        const { traffic } = setup({
+            async fetch(url, init) {
+                if (String(url).endsWith('/oauth/token')) return new Response(JSON.stringify({ access_token: `svc-${++issued}`, expires_in: 3600 }), { status: 200 });
+                used.push(new Headers(init.headers).get('authorization'));
+                return new Response(null, { status: ['Bearer svc-1', 'Bearer svc-2'].includes(used.at(-1)) ? 401 : 202 });
+            },
+        });
+        visit(traffic, '/', { route: '/' });
+        await traffic.flush();
+        visit(traffic, '/', { route: '/' });
+        await traffic.flush();
+        await traffic.stop();
+        assert.deepEqual(used, ['Bearer svc-1', 'Bearer svc-2', 'Bearer svc-3']);
+        assert.deepEqual(traffic.stats(), { captured: 2, delivered: 1, dropped: 1, failedBatches: 1, buffered: 0 });
     }],
     ['a token ingest refuses is replaced, for this batch and the next', async () => {
         const used = [];
