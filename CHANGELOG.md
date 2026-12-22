@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.234.0 — 2026-12-21
+
+- SDK timeline: ranges() projection of the validated snapshot (plan-dvr) (#377)
+- SDK types: ranges-specific type assertion for the timeline projection (#394)
+- SDK connections client: linked accounts and per-site grants (restream B1) (#397)
+- SDK: the typed analytics query client (plan-analytics-1219 module 7) (#392)
+
 ## 0.233.0 — 2026-12-19
 
 - SDK: add live.broadcasts.signals timeline signal reads (R1219-0519-1) (#364)
