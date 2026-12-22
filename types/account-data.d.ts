@@ -9,7 +9,7 @@ export interface AccountDataTable {
     value?: (subject: string) => string | string[];
     /** The export file (default '<table>.json'); null leaves the table out of the export. */
     file?: string | null;
-    /** The exported columns (default: all). */
+    /** The exported columns (default: all). A hard ceiling: never empty, and never widened when none exists in the schema. */
     columns?: string[];
     /** The export order column (default created_at, else the first column). */
     order?: string;
@@ -20,12 +20,15 @@ export interface AccountDataTable {
 }
 export interface ExportFile { name: string; content: unknown }
 export interface ExportPart { subject: string; files: ExportFile[]; truncated: string[]; note?: string }
+export type ExportFileStatus = 'exported' | 'empty' | 'absent' | 'incompatible';
 export interface EraseCounts { erased: Record<string, number>; retained: Record<string, number> }
 export type AccountDataOutcome = 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | `ignored:${string}`;
 export type NetworkSend = (path: string, body: unknown) => Promise<Response>;
 export interface AccountData {
     apply(event: { event_type: string; source?: string; event_id?: string; payload?: unknown }, opts: { send: NetworkSend }): Promise<AccountDataOutcome>;
     exportPart(subject: string): Promise<ExportPart>;
+    /** The part and a status per export file; 'incompatible' files are left out, never widened. */
+    exportReport(subject: string): Promise<{ part: ExportPart; tables: Record<string, ExportFileStatus> }>;
     erase(subjects: string[]): Promise<EraseCounts>;
     ensureSchema(): Promise<void>;
     /** POST /internal/events handler (no body parser before it). */

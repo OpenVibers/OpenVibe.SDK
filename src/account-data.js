@@ -27,7 +27,10 @@
  *   value    usr_… → what that column stores (default: the id itself); may return an array of forms
  *   file     the export file name (default '<table>.json'); null leaves the table out of the export
  *   columns  the exported columns (default: all). List them when a table holds anything that is not the person's to
- *            read (a token, a secret, someone else's private note).
+ *            read (a token, a secret, someone else's private note). The list is a hard ceiling: a listed column the
+ *            installed schema lacks is left out, and when none of them exists (an older or newer schema, N−1) the
+ *            file is left out with the status 'incompatible', never widened to the whole row. An empty list is
+ *            refused when the map is made; leaving `columns` out is the only way to export every column.
  *   order    the export order column (default: created_at when the table has it, else the first column)
  *   erase    'delete' (default)
  *            | { anonymize: { <column>: <value>, … } }  the row stays, the subject column becomes NULL and the listed
@@ -41,6 +44,11 @@
  * apply() answers 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | 'ignored:<why>', and throws when
  * Network refuses for a reason worth retrying, so Events redelivers. It is idempotent per export and deletion id
  * (account_data_events): a redelivered deletion never erases twice, and a confirmation that failed is sent again.
+ *
+ * exportReport(subject) → { part, tables } is exportPart() with a status per export file: 'exported', 'empty' (no rows
+ * for the person), 'absent' (the table is not made yet, a legitimate not-yet-shipped table) or 'incompatible' (the
+ * subject column or every listed column is missing, so nothing is sent). apply() keeps those statuses with the export
+ * in account_data_events; the part itself stays network.account-export-part@1 as it was.
  *
  * Telemetry is handled once here, for every service: when the telemetry table (telemetry_samples) exists and the
  * service's table map does not list it, that person's samples are exported as telemetry.json (at, service, operation,
@@ -95,6 +103,9 @@ function normaliseTables(tables) {
             if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file}`);
             files.add(file);
         }
+        if (t.columns != null && !(Array.isArray(t.columns) && t.columns.length)) {
+            throw new TypeError(`openvibe-sdk/account-data: ${table}: columns lists at least one column (leave it out to export every column)`);
+        }
         const columns = t.columns ? t.columns.map((c) => ident(c, `${table}: column`)) : null;
         const order = t.order ? ident(t.order, `${table}: order column`) : null;
         let erase = t.erase || 'delete';
@@ -138,18 +149,26 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
 
     async function ensureSchema() { await db.exec(ACCOUNT_DATA_SCHEMA); }
 
-    /** The person's part: one file per table that has rows for them, newest first, cut at rowLimit. */
-    async function exportPart(subject) {
+    /** The person's part and a status per export file: one file per table that has rows for them, newest first, cut at rowLimit. */
+    async function exportReport(subject) {
         const files = [];
         const truncated = [];
+        const tables = {};
         for (const e of handled) {
             if (e.file === null) continue;
             const cols = await columnsOf(db, e.table);
-            if (!cols || !cols.includes(e.subject)) continue;
+            if (!cols) { tables[e.file] = 'absent'; continue; }
+            // The allowlist is a ceiling: what survives the installed schema is exported, and nothing more, ever.
+            const list = e.columns ? e.columns.filter((c) => cols.includes(c)) : cols;
+            if (!cols.includes(e.subject) || !list.length) {
+                tables[e.file] = 'incompatible';
+                log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} lacks ${list.length ? 'the subject column' : 'every listed column'}`);
+                continue;
+            }
             const order = e.order || (cols.includes('created_at') ? 'created_at' : cols[0]);
-            const list = e.columns ? e.columns.filter((c) => cols.includes(c)) : null;
-            const select = list && list.length ? list.map((c) => `"${c}"`).join(', ') : '*';
+            const select = e.columns ? list.map((c) => `"${c}"`).join(', ') : '*';   // no list: the whole row, as before
             const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) ORDER BY "${order}" DESC LIMIT ${Number(rowLimit) + 1}`, [formsOf(e, [subject])]);
+            tables[e.file] = rows.length ? 'exported' : 'empty';
             if (!rows.length) continue;
             if (rows.length > rowLimit) truncated.push(e.file);
             files.push({ name: e.file, content: rows.slice(0, rowLimit) });
@@ -158,8 +177,11 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         if (files.length > MAX_FILES) throw new Error(`openvibe-sdk/account-data: ${files.length} export files; at most ${MAX_FILES}`);
         const part = { subject, files, truncated };
         if (note) part.note = String(note).slice(0, 500);
-        return part;
+        return { part, tables };
     }
+
+    /** The person's part, network.account-export-part@1. */
+    async function exportPart(subject) { return (await exportReport(subject)).part; }
 
     /** Erase everything the subjects (the account and the accounts merged into it) left here, in one transaction. */
     async function erase(subjects) {
@@ -201,14 +223,14 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             if (!EXPORT_RE.test(String(p.export_id || '')) || !SUBJECT_RE.test(String(p.subject || ''))) return 'ignored:payload';
             const seen = await db.maybe('SELECT sent_at FROM account_data_events WHERE id = $1', [p.export_id]);
             if (seen && seen.sent_at) return 'unchanged';
-            const part = await exportPart(p.subject);
+            const { part, tables: statuses } = await exportReport(p.subject);
             const res = await send(`/internal/account-exports/${p.export_id}/parts`, part);
             // 404/409: the export was built at its deadline or no longer exists; a late part has nowhere to go.
             const outcome = res.ok ? 'exported' : (res.status === 409 || res.status === 404 ? 'closed' : null);
             if (!outcome) throw new Error(`openvibe-sdk/account-data: export part refused (${res.status})`);
             await db.exec(`INSERT INTO account_data_events (id, kind, subject, outcome, sent_at) VALUES ($1, 'export', $2, $3, now())
                 ON CONFLICT (id) DO UPDATE SET outcome = excluded.outcome, sent_at = excluded.sent_at`,
-            [p.export_id, p.subject, JSON.stringify({ result: outcome, files: part.files.length })]);
+            [p.export_id, p.subject, JSON.stringify({ result: outcome, files: part.files.length, tables: statuses })]);
             return outcome;
         }
         if (!DELETION_RE.test(String(p.deletion_id || '')) || !SUBJECT_RE.test(String(p.subject || ''))) return 'ignored:payload';
@@ -279,7 +301,7 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         };
     }
 
-    return { apply, exportPart, erase, ensureSchema, consumer, TOPICS, tables: entries.map((e) => ({ table: e.table, subject: e.subject, file: e.file, erase: e.erase })) };
+    return { apply, exportPart, exportReport, erase, ensureSchema, consumer, TOPICS, tables: entries.map((e) => ({ table: e.table, subject: e.subject, file: e.file, erase: e.erase })) };
 }
 
 /**

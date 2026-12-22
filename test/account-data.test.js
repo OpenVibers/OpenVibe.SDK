@@ -86,6 +86,52 @@ run([
         await db.close();
     }],
 
+    ['a columns list is a hard ceiling at latest and N−1: a partial schema exports only approved fields, an empty one never widens', async () => {
+        // A toy, wallet-free fixture: two approved fields and one internal-only field, under three installed schemas.
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE toys_latest (id TEXT, owner TEXT, label TEXT, colour TEXT, internal_note TEXT);
+            CREATE TABLE toys_prev (id TEXT, owner TEXT, label TEXT, internal_note TEXT);
+            CREATE TABLE toys_other (id TEXT, owner TEXT, internal_note TEXT);
+            CREATE TABLE toys_none (id TEXT, owner TEXT, label TEXT);
+            CREATE TABLE telemetry_samples (subject TEXT, internal_note TEXT)`);
+        for (const t of ['toys_latest', 'toys_prev', 'toys_other']) await db.exec(`INSERT INTO ${t} (id, owner, internal_note) VALUES ('t1', '${A}', 'staff only')`);
+        await db.exec(`UPDATE toys_latest SET label = 'red ball', colour = 'red'; UPDATE toys_prev SET label = 'red ball';
+            INSERT INTO telemetry_samples VALUES ('${A}', 'staff only')`);
+        const approved = ['label', 'colour'];
+        const warned = [];
+        const accountData = createAccountData({
+            db, service: 'toys', log: { log() {}, warn: (m) => warned.push(m) },
+            tables: ['toys_latest', 'toys_prev', 'toys_other', 'toys_none', 'toys_unshipped'].map((table) => ({ table, subject: 'owner', columns: approved })),
+        });
+        const { part, tables } = await accountData.exportReport(A);
+        const file = (name) => part.files.find((f) => f.name === name);
+        assert.deepEqual(file('toys_latest.json').content, [{ label: 'red ball', colour: 'red' }], 'latest: the approved fields');
+        assert.deepEqual(file('toys_prev.json').content, [{ label: 'red ball' }], 'N−1: only the approved fields that exist');
+        assert.equal(file('toys_other.json'), undefined, 'no approved field installed: left out, not the whole row');
+        assert.equal(file('telemetry.json'), undefined, 'the SDK\'s own telemetry list never widens either');
+        assert.ok(!JSON.stringify(part).includes('staff only'), 'no internal-only field anywhere');
+        assert.deepEqual(tables, {
+            'toys_latest.json': 'exported', 'toys_prev.json': 'exported', 'toys_other.json': 'incompatible',
+            'toys_none.json': 'empty', 'toys_unshipped.json': 'absent', 'telemetry.json': 'incompatible',
+        });
+        assert.deepEqual(await accountData.exportPart(A), part, 'exportPart sends the same part, contract-shaped');
+        assert.deepEqual(Object.keys(part).sort(), ['files', 'subject', 'truncated']);
+        assert.ok(warned.some((m) => /toys_other\.json left out/.test(m)));
+        assert.throws(() => createAccountData({ db, service: 'toys', tables: [{ table: 'toys_latest', subject: 'owner', columns: [] }] }), /at least one column/);
+
+        // apply() keeps the statuses with the export, and a duplicate request stays idempotent.
+        await accountData.ensureSchema();
+        const { stub, calls, send } = await network();
+        assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
+        assert.equal(await accountData.apply(exportEvent, { send }), 'unchanged');
+        assert.equal(calls.length, 1);
+        assert.ok(!JSON.stringify(calls[0].body).includes('staff only'));
+        const outcome = await db.value('SELECT outcome FROM account_data_events WHERE id = $1', [EXP]);
+        assert.equal(outcome.tables['toys_other.json'], 'incompatible');
+        await stub.close();
+        await db.close();
+    }],
+
     ['an export is pushed once with the service token; a redelivery is unchanged; a closed export is closed; a refusal is retried', async () => {
         const { db, accountData } = await setup();
         const { stub, calls, send } = await network();
