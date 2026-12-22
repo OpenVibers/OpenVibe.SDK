@@ -69,7 +69,8 @@
     },
     "analytics": {
       "object": [
-        "collect"
+        "collect",
+        "report"
       ]
     },
     "auth": {
@@ -903,7 +904,8 @@
     "tokensPerSecond": "function"
   },
   "openvibe-sdk/analytics": {
-    "collect": "function"
+    "collect": "function",
+    "report": "function"
   },
   "openvibe-sdk/analytics-query": {
     "createAnalyticsQueryClient": "function"
