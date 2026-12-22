@@ -25,7 +25,9 @@
  *   table    the table (a plain lower-case identifier)
  *   subject  the column naming the person
  *   value    usr_… → what that column stores (default: the id itself); may return an array of forms
- *   file     the export file name (default '<table>.json'); null leaves the table out of the export
+ *   file     the export file name (default '<table>.json', or '<table>.<subject>.json' for each of a table's entries
+ *            when it has more than one: a table with two person roles has an entry per role, each its own file); null
+ *            leaves the entry out of the export
  *   columns  the exported columns (default: all). List them when a table holds anything that is not the person's to
  *            read (a token, a secret, someone else's private note).
  *   order    the export order column (default: created_at when the table has it, else the first column)
@@ -60,8 +62,9 @@
  * ('table' or 'table.column' → why). A service's test asserts the list is empty, so a new table with a person column,
  * a second person role or a task link the schema does not prove fails CI until it is covered or exempted with a reason.
  * A bare name in taskKeyed is refused (up to 0.236.0 it covered any table by its name alone): a caller taking a newer
- * pin moves each one to { table, key, parent }, to `tables`, or to `exempt` with the reason. Export and erase are
- * unchanged; only this test-time guard is stricter.
+ * pin moves each one to { table, key, parent }, to `tables` (the service's own export and erase handle it), or to
+ * `exempt` with the reason. Export and erase are unchanged for every table map createAccountData accepted before; a
+ * table with an entry per person role, which it refused (both took '<table>.json'), now exports one file per role.
  */
 const { parseDelivery } = require('./events');
 const { createServiceTokenClient } = require('./auth/tokens');
@@ -102,15 +105,22 @@ function ident(name, what) {
 
 function normaliseTables(tables) {
     if (!Array.isArray(tables)) throw new TypeError('openvibe-sdk/account-data: tables must be an array');
-    const files = new Set();
+    // A table with two person roles (buyer_id and seller_id) has an entry per role, as uncovered() asks; each role's
+    // default file is then '<table>.<subject>.json', so the two never take the same name.
+    const perTable = new Map();
+    for (const t of tables) if (t && typeof t.table === 'string') perTable.set(t.table, (perTable.get(t.table) || 0) + 1);
+    const files = new Map(); // file → the entry that exports to it
     return tables.map((t) => {
-        const table = ident(t.table, 'table');
+        const table = ident(t && t.table, 'table');
         const subject = ident(t.subject, `${table}: subject column`);
-        const file = t.file === null ? null : (t.file || `${table}.json`);
+        const implicit = t.file === undefined || t.file === '';
+        const file = t.file === null ? null : (t.file || (perTable.get(table) > 1 ? `${table}.${subject}.json` : `${table}.json`));
         if (file !== null) {
-            if (!FILE_RE.test(file)) throw new TypeError(`openvibe-sdk/account-data: ${table}: file "${file}" must be a flat name ending in .json`);
-            if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file}`);
-            files.add(file);
+            if (!FILE_RE.test(file)) {
+                throw new TypeError(`openvibe-sdk/account-data: ${table}: file "${file}" must be a flat name ending in .json${implicit ? ' (the default; give the entry a file)' : ''}`);
+            }
+            if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file} (${files.get(file)} and ${table}.${subject}); give each its own file`);
+            files.set(file, `${table}.${subject}`);
         }
         const columns = t.columns ? t.columns.map((c) => ident(c, `${table}: column`)) : null;
         const order = t.order ? ident(t.order, `${table}: order column`) : null;
@@ -383,7 +393,7 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
     }
     const links = taskKeyed.map((entry) => {
         if (!entry || typeof entry !== 'object') {
-            throw new TypeError(`openvibe-sdk/account-data: uncovered: taskKeyed "${entry}" needs { table, key, parent }: the task-key column and the owned table it references (or exempt it with a reason)`);
+            throw new TypeError(`openvibe-sdk/account-data: uncovered: taskKeyed "${entry}" needs { table, key, parent }: the task-key column and the owned table it references. A table the service's own export and erase handle moves to tables: ['${entry}']; one left out on purpose moves to exempt with the reason`);
         }
         const table = ident(entry.table, 'taskKeyed table');
         return { table, key: ident(entry.key, `taskKeyed ${table}: key column`), parent: ident(entry.parent, `taskKeyed ${table}: parent table`) };

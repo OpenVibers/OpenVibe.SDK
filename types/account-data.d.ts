@@ -7,7 +7,8 @@ export interface AccountDataTable {
     subject: string;
     /** usr_… → what the subject column stores (default: the id itself); may return several forms. */
     value?: (subject: string) => string | string[];
-    /** The export file (default '<table>.json'); null leaves the table out of the export. */
+    /** The export file (default '<table>.json', or '<table>.<subject>.json' for each entry of a table listed more than
+     * once, one entry per person role); null leaves the entry out of the export. */
     file?: string | null;
     /** The exported columns (default: all). */
     columns?: string[];

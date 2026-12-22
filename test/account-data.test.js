@@ -412,6 +412,61 @@ run([
         await db.close();
     }],
 
+    ['two-role descriptors and migration: an entry per person role is accepted, exported and erased per role; a bare taskKeyed name says where it moves', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE trades (id TEXT PRIMARY KEY, buyer_id TEXT, seller_id TEXT, price INT, created_at TIMESTAMPTZ DEFAULT now());
+            CREATE TABLE links (id TEXT PRIMARY KEY, created_by TEXT, updated_by TEXT, created_at TIMESTAMPTZ DEFAULT now());
+            CREATE TABLE plans (id TEXT PRIMARY KEY, owner TEXT);
+            CREATE TABLE handled_here (id TEXT, user_id TEXT, owner TEXT)`);
+        await db.exec(`INSERT INTO trades (id, buyer_id, seller_id, price) VALUES ('t1', '${A}', '${B}', 5), ('t2', '${B}', '${A}', 7), ('t3', '${B}', '${B}', 9);
+            INSERT INTO links (id, created_by, updated_by) VALUES ('k1', '${A}', '${B}'), ('k2', '${B}', '${A}')`);
+        // The normal descriptor uncovered() asks for: one entry per role, no file named. Up to this version the
+        // constructor refused it (both took trades.json).
+        const accountData = createAccountData({
+            db, service: 'trade', log: quiet,
+            tables: [
+                { table: 'trades', subject: 'buyer_id' },
+                { table: 'trades', subject: 'seller_id' },
+                { table: 'links', subject: 'created_by' },
+                { table: 'links', subject: 'updated_by', erase: { anonymize: {} } },
+                { table: 'plans', subject: 'owner' },
+            ],
+        });
+        assert.deepEqual(accountData.tables.map((t) => t.file), ['trades.buyer_id.json', 'trades.seller_id.json', 'links.created_by.json', 'links.updated_by.json', 'plans.json'],
+            'unique, compatible names: a table listed once keeps <table>.json');
+        assert.deepEqual(await uncovered(db, { tables: accountData.tables, exempt: { handled_here: 'not this case' } }), [], 'both roles of both tables covered');
+        assert.deepEqual(await uncovered(db, { tables: accountData.tables.filter((t) => t.subject !== 'updated_by'), exempt: { handled_here: 'not this case' } }), ['links'],
+            'dropping one role reports the table');
+
+        const part = await accountData.exportPart(A);
+        const byName = Object.fromEntries(part.files.map((f) => [f.name, f.content.map((r) => r.id).sort()]));
+        assert.deepEqual(byName, { 'trades.buyer_id.json': ['t1'], 'trades.seller_id.json': ['t2'], 'links.created_by.json': ['k1'], 'links.updated_by.json': ['k2'] });
+        assert.deepEqual(part.truncated, []);
+
+        const counts = await accountData.erase([A]);
+        assert.deepEqual(counts, { erased: { trades: 2, links: 1 }, retained: { tombstones: 1 } });
+        assert.deepEqual((await db.many('SELECT id FROM trades ORDER BY id')).map((r) => r.id), ['t3'], 'rows in either role go; others stay');
+        assert.deepEqual(await db.many('SELECT id, created_by, updated_by FROM links ORDER BY id'), [{ id: 'k2', created_by: B, updated_by: null }]);
+
+        // Explicit names still win, and a real clash names both entries.
+        assert.deepEqual(createAccountData({ db, service: 'trade', log: quiet, tables: [
+            { table: 'trades', subject: 'buyer_id', file: 'bought.json' }, { table: 'trades', subject: 'seller_id', file: 'sold.json' },
+        ] }).tables.map((t) => t.file), ['bought.json', 'sold.json']);
+        assert.throws(() => createAccountData({ db, service: 'trade', log: quiet, tables: [
+            { table: 'trades', subject: 'buyer_id', file: 'trades.json' }, { table: 'trades', subject: 'seller_id', file: 'trades.json' },
+        ] }), /two tables export to trades\.json \(trades\.buyer_id and trades\.seller_id\); give each its own file/);
+        assert.throws(() => createAccountData({ db, service: 'trade', log: quiet, tables: [
+            { table: 'plans', subject: 'owner' }, { table: 'notes', subject: 'owner', file: 'plans.json' },
+        ] }), /two tables export to plans\.json \(plans\.owner and notes\.owner\)/);
+
+        // The caller migration: the old shape (bare names in taskKeyed for tables the service's own code handles) is
+        // refused with where each name moves; the migrated shape passes.
+        await assert.rejects(uncovered(db, { tables: accountData.tables, taskKeyed: ['handled_here'] }),
+            /taskKeyed "handled_here" needs \{ table, key, parent \}.*moves to tables: \['handled_here'\].*exempt with the reason/);
+        assert.deepEqual(await uncovered(db, { tables: [...accountData.tables, 'handled_here'] }), [], 'the migrated caller');
+        await db.close();
+    }],
+
     ['the consumer: v2 signature only, loopback only, 503 without a secret, other topics to onEvent, a failure asks for a retry', async () => {
         const { db, accountData } = await setup();
         const { stub, send } = await network();
