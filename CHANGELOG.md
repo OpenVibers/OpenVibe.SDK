@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.235.0 — 2026-12-21
+
+- SDK timeline: at() wall-clock locator reads (plan-dvr) (#375)
+- SDK timeline: search() consent-aware object search client (media-brain) (#379)
+
 ## 0.234.0 — 2026-12-21
 
 - SDK timeline: ranges() projection of the validated snapshot (plan-dvr) (#377)
