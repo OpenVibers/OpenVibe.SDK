@@ -94,6 +94,40 @@ export interface AnalyticsMiddleware<Req extends AnalyticsRequest, Res extends A
     stop(): Promise<void>;
 }
 
+
+export interface AnalyticsReportOptions {
+    /** One of the reporting service's own sites: the ingest counts a site against the principal that sends it. */
+    site: string;
+    /**
+     * The service's own bearer for the ingest (a service principal with the network.analytics.ingest
+     * grant). An app or an agent holds no grant of its own: the service that runs it reports the event.
+     */
+    serviceToken: string;
+    ingestUrl?: string;
+    kind?: AnalyticsKind;
+    clientClass?: AnalyticsClientClass;
+    deviceClass?: AnalyticsDeviceClass;
+    route?: string | null;
+    method?: string | null;
+    status?: number;
+    durationMs?: number;
+    bytes?: number | null;
+    country?: string | null;
+    referrerHost?: string | null;
+    utm?: Partial<Record<AnalyticsUtmKey, string>>;
+    visitor?: string | null;
+    session?: string | null;
+    account?: string | null;
+    anonymous?: boolean;
+    id?: string;
+    now?: number;
+    timeoutMs?: number;
+    fetch?: typeof fetch;
+}
+
+/** One analytics event, in the same shape the server collector sends, posted with the service's own bearer. */
+export function report(options: AnalyticsReportOptions): Promise<{ delivered: boolean; status: number }>;
+
 /** Server-only, best-effort analytics for Express responses. */
 export function collect<Req extends AnalyticsRequest = AnalyticsRequest, Res extends AnalyticsResponse = AnalyticsResponse>(
     options?: AnalyticsOptions<Req, Res>,
