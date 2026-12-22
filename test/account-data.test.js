@@ -521,7 +521,7 @@ run([
             said.length = 0;
             assert.equal(await startSubscriptions(opts).done, false, 'a row without enabled: true does not count');
             assert.equal(posts(), before, 'nothing created next to it');
-            assert.ok(said.some((m) => /sub_e without saying whether it is enabled/.test(m)));
+            assert.ok(said.some((m) => /network\.account\.export_requested: Events listed a subscription without saying whether it is enabled/.test(m)));
 
             // A topic named twice is subscribed once.
             rows = [];
@@ -547,6 +547,122 @@ run([
             assert.equal(posts(), before, 'no POST for a row already there under its stored form');
         } finally {
             await stub.close();
+        }
+    }],
+    ['startSubscriptions: uncertain-success-and-independent-topics: an accepted create without a receipt is reconciled, never sent twice, and the other topic is worked', async () => {
+        // A stand-in Events as in the test above, except that a create for TOPICS[0] is answered 200 with no body.
+        // `made` says whether that create still made the row, and `visibleAfter` how many more listings pass before
+        // the row shows (Events' own listing shows it at once; a slower store may not).
+        const ENDPOINT = 'http://127.0.0.1:4970/internal/events';
+        let rows = [];
+        let made = false;
+        let visibleAfter = 0;
+        let pending = null;
+        const stub = await stubServer(async (req, res, body) => {
+            res.setHeader('Content-Type', 'application/json');
+            if (req.url === '/oauth/token') return res.end(JSON.stringify({ access_token: 'evtok', expires_in: 300 }));
+            const send = (status, obj) => { res.statusCode = status; res.end(obj === undefined ? '' : JSON.stringify(obj)); };
+            if (req.method === 'GET' && req.url === '/api/v1/subscriptions') {
+                if (pending && visibleAfter-- <= 0) { rows.push(pending); pending = null; }
+                return send(200, { subscriptions: rows });
+            }
+            const m = req.url.match(/^\/api\/v1\/subscriptions\/([^/]+)\/(enable|disable)$/);
+            if (m) {
+                const sub = rows.find((r) => r.id === m[1]);
+                if (!sub) return send(404, { code: 'events.not_found' });
+                sub.enabled = m[2] === 'enable';
+                return send(200, sub);
+            }
+            const b = JSON.parse(body.toString());
+            const endpoint = new URL(b.endpoint).toString();
+            const dup = [...rows, ...(pending ? [pending] : [])].find((r) => r.topic_pattern === b.topic_pattern && r.endpoint === endpoint);
+            if (dup) return send(409, { code: 'events.subscription_exists', subscription_id: dup.id });
+            const sub = { id: `sub_${b.topic_pattern === TOPICS[0] ? 'x' : 'y'}${rows.length + 1}`, topic_pattern: b.topic_pattern, endpoint, enabled: true };
+            if (b.topic_pattern !== TOPICS[0]) { rows.push(sub); return send(201, sub); }
+            if (made) pending = sub;
+            return send(200);
+        });
+        const said = [];
+        const log = { log: (m) => said.push(m), warn: (m) => said.push(m) };
+        const opts = { eventsUrl: stub.url, networkInternalUrl: stub.url, endpoint: ENDPOINT, secret: SECRET, clientId: 'bench', clientSecret: 'secret', log, delays: [0, 0, 0, 0] };
+        const creates = (topic) => stub.requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/subscriptions' && JSON.parse(r.body.toString()).topic_pattern === topic).length;
+        const listings = () => stub.requests.filter((r) => r.method === 'GET' && r.url === '/api/v1/subscriptions').length;
+        const stale = () => [
+            { id: 'sub_old1', topic_pattern: TOPICS[0], endpoint: 'https://bench.openvibe.services/internal/events', enabled: true },
+            { id: 'sub_old2', topic_pattern: TOPICS[1], endpoint: 'https://bench.openvibe.services/internal/events', enabled: true },
+        ];
+        try {
+            // Accepted, nothing ever shows: one create in all four attempts, the prior row kept, the sibling done.
+            rows = stale();
+            assert.equal(await startSubscriptions(opts).done, false, 'the uncertain topic is not counted');
+            assert.equal(creates(TOPICS[0]), 1, 'the accepted create is never sent again');
+            assert.equal(listings(), 1 + 1 + 3, 'listed again after the empty success and on each retry');
+            assert.equal(creates(TOPICS[1]), 1, 'the other topic is worked although the first failed');
+            const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+            assert.equal(by.sub_old1.enabled, true, 'the prior subscription of the uncertain topic is kept');
+            assert.equal(by.sub_old2.enabled, false, 'the confirmed topic\'s stale row is retired');
+            assert.deepEqual(rows.filter((r) => r.endpoint === ENDPOINT).map((r) => r.topic_pattern), [TOPICS[1]], 'no duplicate row');
+            assert.equal(stub.requests.filter((r) => r.url.endsWith('/sub_old2/disable')).length, 1, 'a settled topic is not worked again');
+            assert.match(said.at(-1), /subscriptions not created: .*subscribing to network\.account\.export_requested: Events accepted the create but shows no enabled subscription for it; not sent again/);
+
+            // Accepted and made, shown only from the third listing on: reconciled on a retry, still one create.
+            stub.requests.length = 0;
+            said.length = 0;
+            rows = stale();
+            made = true;
+            visibleAfter = 1;
+            assert.equal(await startSubscriptions(opts).done, true, 'the row shown on a retry counts');
+            assert.equal(creates(TOPICS[0]), 1, 'one create for the uncertain topic');
+            assert.equal(creates(TOPICS[1]), 1);
+            assert.equal(rows.filter((r) => r.endpoint === ENDPOINT).length, TOPICS.length, 'one row per topic');
+            assert.deepEqual(rows.filter((r) => r.id.startsWith('sub_old')).map((r) => r.enabled), [false, false], 'both stale rows retired once confirmed');
+            assert.ok(said.some((m) => /subscription created: sub_x\d+ \(network\.account\.export_requested → http:\/\/127\.0\.0\.1:4970\)$/.test(m)));
+        } finally {
+            await stub.close();
+        }
+    }],
+    ['startSubscriptions: a failure is logged as its step, status and a known code only', async () => {
+        const TOKEN = 'tok-must-not-be-logged';
+        let mode = 'code';
+        const said = [];
+        const log = { log: (m) => said.push(m), warn: (m) => said.push(m) };
+        const answer = (status, obj) => ({ status, ok: status >= 200 && status < 300, json: async () => obj });
+        const fetch = async (url, init = {}) => {
+            const method = init.method || 'GET';
+            if (url.endsWith('/oauth/token')) {
+                if (mode === 'token') return answer(400, { error: 'invalid_client', error_description: `client ${TOKEN} unknown` });
+                return answer(200, { access_token: 'evtok', expires_in: 300 });
+            }
+            if (mode === 'network') throw new Error(`connect ECONNREFUSED ${TOKEN}`);
+            if (method === 'GET' && url.endsWith('/api/v1/subscriptions')) {
+                return answer(200, { subscriptions: [
+                    { id: `sub_${TOKEN}\nforged line`, topic_pattern: TOPICS[1], endpoint: 'http://127.0.0.1:4970/internal/events' },
+                    { id: 'sub_old', topic_pattern: TOPICS[0], endpoint: 'https://bench.openvibe.services/internal/events', enabled: true },
+                ] });
+            }
+            if (url.endsWith('/disable')) return answer(500, { code: `boom ${TOKEN}`, detail: TOKEN });
+            if (mode === 'quota') return answer(409, { code: 'events.subscription_limit', detail: TOKEN });
+            if (mode === 'named') return answer(409, { code: 'events.subscription_exists', subscription_id: `sub_${TOKEN}` });
+            if (mode === 'disable') return answer(201, { id: 'sub_new', topic_pattern: TOPICS[0], endpoint: 'http://127.0.0.1:4970/internal/events', enabled: true });
+            return answer(422, { code: `events.${TOKEN}`, detail: TOKEN });
+        };
+        const keepOpen = setInterval(() => {}, 60_000);
+        const opts = { eventsUrl: 'http://events.test', networkInternalUrl: 'http://network.test', endpoint: 'http://127.0.0.1:4970/internal/events', secret: SECRET, clientId: 'bench', clientSecret: 'secret', fetch, log, delays: [0] };
+        try {
+            for (mode of ['code', 'quota', 'named', 'token', 'network', 'disable']) {
+                assert.equal(await startSubscriptions(opts).done, false, mode);
+            }
+            const last = said.filter((m) => /subscriptions not created/.test(m));
+            assert.match(last[0], /subscribing to network\.account\.export_requested: 422[;)]/, 'an unknown code is dropped, the status kept');
+            assert.match(last[0], /network\.account\.deleted: Events listed a subscription without saying whether it is enabled/, 'no id from the answer');
+            assert.match(last[1], /subscribing to network\.account\.export_requested: 409 events\.subscription_limit/, 'a known code is kept');
+            assert.match(last[2], /reading the subscription Events named for network\.account\.export_requested: 409 not confirmed enabled/);
+            assert.match(last[3], /listing subscriptions: getting the events token: 400/);
+            assert.match(last[4], /listing subscriptions: no answer$/);
+            assert.ok(said.includes('[Events] could not disable: disabling a stale network.account.export_requested subscription at https://bench.openvibe.services: 500'), 'a failed disable: its step and status');
+            for (const m of said) assert.ok(!m.includes(TOKEN) && !m.includes('forged'), `nothing from an answer or an error in: ${m}`);
+        } finally {
+            clearInterval(keepOpen);
         }
     }],
     ['startSubscriptions: stop() during an attempt makes no further request', async () => {

@@ -428,6 +428,36 @@ function sameEndpoint(a, b) {
 /** Thrown inside an attempt once stop() was called, so no further request is made. */
 class SubscriptionsStopped extends Error {}
 
+/** The problem codes Events answers a subscription call with: only these are ever written to a log. */
+const EVENTS_CODES = new Set([
+    'events.subscription_exists', 'events.subscription_limit', 'events.quota_exceeded', 'events.endpoint_not_allowed',
+    'events.bad_topic', 'events.topic_not_allowed', 'events.bad_request', 'events.not_found', 'capability.denied',
+    'rate_limited',
+]);
+
+/** A subscription id as a success or pause line names it: Events' own id shape (sub_ and letters/digits), or withheld. */
+function idForLog(id) {
+    return typeof id === 'string' && /^sub_[A-Za-z0-9]{1,40}$/.test(id) ? id : '[id withheld]';
+}
+
+/**
+ * A failed step, described by trusted parts only: the step (fixed text and the configured topic), the HTTP status when
+ * there was one, and Events' problem code when it is one of its known codes. Nothing else from an answer (no id, no
+ * detail), a thrown error, a URL or a token endpoint is kept.
+ */
+class SubscriptionProblem extends Error {
+    constructor(scope, { status, code, why } = {}) {
+        const st = Number.isInteger(status) && status >= 100 && status <= 599 ? ` ${status}` : '';
+        const cd = typeof code === 'string' && EVENTS_CODES.has(code) ? ` ${code}` : '';
+        super(`${scope}:${st || (why ? '' : ' no answer')}${cd}${why ? ` ${why}` : ''}`);
+    }
+}
+
+/** The text a failure is logged with: a SubscriptionProblem's own, never another error's message. */
+function problemText(err) {
+    return err instanceof SubscriptionProblem ? err.message : 'unexpected error';
+}
+
 /**
  * The boot-time half: make sure every topic in `topics` (default the two account topics) has an enabled Events
  * subscription at this service's loopback `endpoint`, retried with backoff in the background. Off (null) when the
@@ -436,15 +466,19 @@ class SubscriptionsStopped extends Error {}
  * events.subscription.manage; Events lists and changes only the calling service's own rows.
  *
  * A topic counts only on a receipt from Events: a row with an id, that topic, this endpoint (as Events stores it) and
- * `enabled: true`, from the listing, the create's answer, or the row a 409 names. An empty or other success is not a
- * receipt: the rows are listed again rather than another one created. Per topic:
+ * `enabled: true`, from the listing, the create's answer, or the row a 409 names. Per topic:
  * - an enabled row at the endpoint is left alone (a restart creates nothing);
  * - a disabled row at the endpoint was disabled on purpose (Events disables a service's subscription only when asked):
  *   it stays paused, nothing is created next to it, and the topic is reported and not retried;
- * - otherwise one is created.
- * Only once a topic is confirmed are this service's other enabled rows for it at an address that can never be
- * delivered to (a public /internal/ path) disabled. Every change is logged with the subscription id; an endpoint is
- * logged as its origin only. stop() ends the work before its next request.
+ * - otherwise one is created. A create Events accepted without a receipt (an empty or other success) is never sent
+ *   again in this run: the rows are listed again, now and on every retry, until it shows; until then the topic is not
+ *   done and its prior rows are kept. A create that was refused or got no answer is sent again on a retry (Events
+ *   answers a second one for the same topic and endpoint with a 409 naming the first, which is then read).
+ * Each topic is worked on its own: one that fails does not stop the others, and a topic once settled (enabled or
+ * paused) is not worked again on a retry. Only once a topic is confirmed are this service's other enabled rows for it
+ * at an address that can never be delivered to (a public /internal/ path) disabled. Every change is logged with the
+ * subscription id; an endpoint is logged as its origin only; a failure is logged as its step, the HTTP status and a
+ * known Events problem code, nothing else. stop() ends the work before its next request.
  *
  *   const subs = startSubscriptions({ eventsUrl, endpoint: `http://127.0.0.1:${port}/internal/events`, secret,
  *       networkInternalUrl, clientId, clientSecret });
@@ -469,22 +503,35 @@ function startSubscriptions({
     let stopped = false;
     const base = String(eventsUrl).replace(/\/+$/, '');
     const tokens = createServiceTokenClient({ tokenUrl: `${String(networkInternalUrl).replace(/\/+$/, '')}/oauth/token`, clientId, clientSecret, audience: 'openvibe.events', scope: 'events.subscription.manage', fetch: fetchImpl });
-    const call = async (method, path, body) => {
-        if (stopped) throw new SubscriptionsStopped('stopped');
-        const headers = { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(await tokens.authHeaders()) };
-        if (stopped) throw new SubscriptionsStopped('stopped');
-        const res = await fetchImpl(`${base}${path}`, {
-            method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000),
-        });
+    const halt = () => { if (stopped) throw new SubscriptionsStopped('stopped'); };
+    /** One request; `scope` names the step in a failure. A token or transport failure becomes a SubscriptionProblem. */
+    const call = async (scope, method, path, body) => {
+        halt();
+        let auth;
+        try { auth = await tokens.authHeaders(); } catch (err) {
+            halt();
+            throw new SubscriptionProblem(`${scope}: getting the events token`, { status: err && err.status });
+        }
+        halt();
+        let res;
+        try {
+            res = await fetchImpl(`${base}${path}`, {
+                method, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000),
+                headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...auth },
+            });
+        } catch {
+            halt();
+            throw new SubscriptionProblem(scope);
+        }
         if (res.status === 401) tokens.invalidate();
         const parsed = await res.json().catch(() => null);
-        if (stopped) throw new SubscriptionsStopped('stopped');
+        halt();
         return { status: res.status, ok: res.ok, body: parsed && typeof parsed === 'object' ? parsed : {} };
     };
     const subPath = (id) => `/api/v1/subscriptions/${encodeURIComponent(id)}`;
     const list = async () => {
-        const listed = await call('GET', '/api/v1/subscriptions');
-        if (!listed.ok || !Array.isArray(listed.body.subscriptions)) throw new Error(`listing subscriptions: ${listed.status}`);
+        const listed = await call('listing subscriptions', 'GET', '/api/v1/subscriptions');
+        if (!listed.ok || !Array.isArray(listed.body.subscriptions)) throw new SubscriptionProblem('listing subscriptions', { status: listed.status, why: listed.ok ? 'no list in the answer' : '' });
         return listed.body.subscriptions.filter((s) => s && typeof s === 'object');
     };
     const isRow = (s, topic) => typeof s.id === 'string' && s.id !== '' && s.topic_pattern === topic && sameEndpoint(s.endpoint, endpoint);
@@ -496,57 +543,89 @@ function startSubscriptions({
         return { is: here.length ? 'unknown' : 'missing', row: here[0] };
     };
     const paused = (topic, row) => {
-        log.warn(`[Events] subscription ${row.id} (${topic} → ${at}) is disabled; left paused, nothing created next to it. Enable it in Events to resume deliveries.`);
+        log.warn(`[Events] subscription ${idForLog(row.id)} (${topic} → ${at}) is disabled; left paused, nothing created next to it. Enable it in Events to resume deliveries.`);
         return 'paused';
     };
-    const ensure = async (topic, rows) => {
-        const now = state(topic, rows);
-        if (now.is === 'live') return 'live';
+    /** The topics whose create Events accepted without a receipt: listed again on a retry, never created again. */
+    const accepted = new Set();
+    /** 'live' or 'paused' when settled from what Events showed; throws when it is still open. */
+    const settled = (topic, now) => {
+        if (now.is === 'live') {
+            if (accepted.has(topic)) log.log(`[Events] subscription created: ${idForLog(now.row.id)} (${topic} → ${at})`);
+            return 'live';
+        }
         if (now.is === 'paused') return paused(topic, now.row);
-        if (now.is === 'unknown') throw new Error(`${topic}: Events listed ${now.row.id} without saying whether it is enabled`);
-        const r = await call('POST', '/api/v1/subscriptions', { topic_pattern: topic, endpoint, secret });
+        if (now.is === 'unknown') throw new SubscriptionProblem(topic, { why: 'Events listed a subscription without saying whether it is enabled' });
+        return null;
+    };
+    const ensure = async (topic, rows) => {
+        const known = settled(topic, state(topic, rows));
+        if (known) return known;
+        if (accepted.has(topic)) {
+            throw new SubscriptionProblem(`subscribing to ${topic}`, { why: 'Events accepted the create but shows no enabled subscription for it; not sent again' });
+        }
+        const r = await call(`subscribing to ${topic}`, 'POST', '/api/v1/subscriptions', { topic_pattern: topic, endpoint, secret });
         if (r.ok && isRow(r.body, topic) && r.body.enabled === true) {
-            log.log(`[Events] subscription created: ${r.body.id} (${topic} → ${at})`);
+            log.log(`[Events] subscription created: ${idForLog(r.body.id)} (${topic} → ${at})`);
             return 'live';
         }
         if (r.ok) {
             // A success without a receipt: whatever it made is found by listing, never by creating a second row.
-            const again = state(topic, await list());
-            if (again.is === 'live') { log.log(`[Events] subscription created: ${again.row.id} (${topic} → ${at})`); return 'live'; }
-            if (again.is === 'paused') return paused(topic, again.row);
-            throw new Error(`subscribing to ${topic}: Events answered ${r.status} with no enabled subscription to show for it`);
+            accepted.add(topic);
+            const again = settled(topic, state(topic, await list()));
+            if (again) return again;
+            throw new SubscriptionProblem(`subscribing to ${topic}`, { status: r.status, why: 'accepted with no enabled subscription to show for it; not sent again' });
         }
         // A racing duplicate is done only when the row it names is ours and enabled; a full quota is not done.
         const named = r.body.subscription_id;
         if (r.status !== 409 || r.body.code !== 'events.subscription_exists' || typeof named !== 'string' || !named) {
-            throw new Error(`subscribing to ${topic}: ${r.status} ${typeof r.body.code === 'string' ? r.body.code : ''}`.trim());
+            throw new SubscriptionProblem(`subscribing to ${topic}`, { status: r.status, code: r.body.code });
         }
-        const got = await call('GET', subPath(named));
+        const got = await call(`reading the subscription Events named for ${topic}`, 'GET', subPath(named));
         if (got.ok && got.body.id === named && isRow(got.body, topic)) {
             if (got.body.enabled === true) return 'live';
             if (got.body.enabled === false) return paused(topic, got.body);
         }
-        throw new Error(`reading ${named} (${topic}): ${got.status}, not confirmed enabled`);
+        throw new SubscriptionProblem(`reading the subscription Events named for ${topic}`, { status: got.status, why: 'not confirmed enabled' });
     };
     const retireStale = async (topic, rows) => {
         for (const s of rows) {
             if (s.topic_pattern !== topic || sameEndpoint(s.endpoint, endpoint) || s.enabled !== true || typeof s.id !== 'string') continue;
             const why = endpointProblem(s.endpoint);
             if (!why) continue; // another address of this service's that can deliver is its owner's choice
-            const r = await call('POST', `${subPath(s.id)}/disable`);
-            if (r.ok && r.body.id === s.id && r.body.enabled === false) log.warn(`[Events] subscription ${s.id} disabled: its endpoint at ${endpointForLog(s.endpoint)} ${why} (${topic} now → ${at})`);
-            else log.warn(`[Events] could not disable ${s.id} at ${endpointForLog(s.endpoint)}: ${r.status} ${typeof r.body.code === 'string' ? r.body.code : ''}`.trim());
+            const scope = `disabling a stale ${topic} subscription at ${endpointForLog(s.endpoint)}`;
+            let r;
+            try { r = await call(scope, 'POST', `${subPath(s.id)}/disable`); } catch (err) {
+                if (err instanceof SubscriptionsStopped) throw err;
+                log.warn(`[Events] could not disable: ${problemText(err)}`);
+                continue;
+            }
+            if (r.ok && r.body.id === s.id && r.body.enabled === false) log.warn(`[Events] subscription ${idForLog(s.id)} disabled: its endpoint at ${endpointForLog(s.endpoint)} ${why} (${topic} now → ${at})`);
+            else log.warn(`[Events] could not disable: ${new SubscriptionProblem(scope, { status: r.status, code: r.body.code }).message}`);
         }
     };
-    /** Resolves true when every topic is live, false when one is paused (not retried); throws to be retried. */
+    /** Each topic once settled: 'live' or 'paused' (neither is worked again). */
+    const outcome = new Map();
+    /**
+     * Works every topic not yet settled, each on its own. Resolves true when every topic is live, false when all are
+     * settled and one is paused; throws (to be retried) when any is still open, after the others were worked.
+     */
     const attempt = async () => {
         const rows = await list();
-        let all = true;
+        const open = [];
         for (const topic of wanted) {
-            if (await ensure(topic, rows) !== 'live') { all = false; continue; }
-            await retireStale(topic, rows);
+            if (outcome.has(topic)) continue;
+            try {
+                const got = await ensure(topic, rows);
+                outcome.set(topic, got);
+                if (got === 'live') await retireStale(topic, rows);
+            } catch (err) {
+                if (err instanceof SubscriptionsStopped) throw err;
+                open.push(problemText(err));
+            }
         }
-        return all;
+        if (open.length) throw new SubscriptionProblem('not every topic is subscribed', { why: `(${open.join('; ')})` });
+        return wanted.every((t) => outcome.get(t) === 'live');
     };
     let i = 0;
     let timer = null;
@@ -559,7 +638,7 @@ function startSubscriptions({
         attempt().then((all) => settle(all), (err) => {
             if (stopped) return;
             if (++i < delays.length) schedule(delays[i]);
-            else { log.warn(`[Events] subscriptions not created: ${err.message}`); settle(false); }
+            else { log.warn(`[Events] subscriptions not created: ${problemText(err)}`); settle(false); }
         });
     }
     schedule(delays[0] || 0);
