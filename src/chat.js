@@ -65,6 +65,16 @@ function readEmbeds(message) {
     return message.embeds.map(embedOf).filter(Boolean);
 }
 
+/** One archive message as the typed shape, or false when the frame carries a malformed element. */
+function isArchiveMessage(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    if (typeof value.ref !== 'string' || !/^[crl][0-9]+$/.test(value.ref)) return false;
+    if (typeof value.source !== 'string' || typeof value.scope !== 'string') return false;
+    if (!value.author || typeof value.author !== 'object' || Array.isArray(value.author)) return false;
+    if (typeof value.author.kind !== 'string' || typeof value.author.name !== 'string') return false;
+    return typeof value.text === 'string' && typeof value.timestamp === 'string';
+}
+
 /** MCP tool descriptors for the public chat archive (mounted by an MCP server fronting this client). */
 const MCP_TOOLS = [
     {
@@ -179,7 +189,7 @@ function createChatClient(client, defaults = {}) {
                 let frame = null;
                 try { frame = JSON.parse(msg.data); } catch { continue; }
                 if (!frame || !Array.isArray(frame.messages)) continue;
-                for (const m of frame.messages) yield m;
+                for (const m of frame.messages) if (isArchiveMessage(m)) yield m;
             }
         },
         /** One person's public archive identity, counts and newest page (username, display name, relay name or subject id). Anonymous by default. */

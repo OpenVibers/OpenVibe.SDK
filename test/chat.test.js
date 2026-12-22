@@ -17,11 +17,12 @@ async function chatStub() {
         if (req.url === '/api/v1/archive/messages/c404') return send(res, 404, { ok: false, error: 'Message not found in the public archive' });
         if (req.url.startsWith('/api/v1/archive/messages/stream')) {
             if (req.url.includes('bogus=1')) return send(res, 400, { ok: false, error: 'unknown field: bogus' });
+            const msg = (ref, text) => ({ ref, source: 'chat', scope: 'global', author: { kind: 'account', name: 'alice' }, text, timestamp: '2026-12-19T00:00:00.000Z' });
             res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
             res.write(': ping\n\n');
-            res.write(`event: messages\ndata: ${JSON.stringify({ ok: true, messages: [{ ref: 'c1', text: 'first' }, { ref: 'c2', text: 'second' }] })}\n\n`);
+            res.write(`event: messages\ndata: ${JSON.stringify({ ok: true, messages: [msg('c1', 'first'), msg('c2', 'second')] })}\n\n`);
             res.write(`event: presence\ndata: ${JSON.stringify({ ok: true, messages: [{ ref: 'cx', text: 'not a message batch' }] })}\n\n`);
-            res.write(`event: messages\ndata: ${JSON.stringify({ ok: true, messages: [{ ref: 'c3', text: 'third' }] })}\n\n`);
+            res.write(`event: messages\ndata: ${JSON.stringify({ ok: true, messages: [null, { ref: 'bad' }, 'nope', { ...msg('r999', 'bad source'), source: 7 }, msg('c3', 'third')] })}\n\n`);
             return res.end();
         }
         if (req.url === '/api/chat/send' && busy++ === 0) return send(res, 503, { error: 'busy' });
@@ -224,7 +225,7 @@ run([
         const chat = createChatClient(createClient({ baseUrls: { chat: srv.url }, token: 'person-token', headers: { Authorization: 'Bearer [REDACTED]', Cookie: 'sid=inherited' } }));
         const seen = [];
         for await (const m of chat.archive.stream({ scope: 'global' })) seen.push(m);
-        assert.deepEqual(seen.map((m) => m.ref), ['c1', 'c2', 'c3']);
+        assert.deepEqual(seen.map((m) => m.ref), ['c1', 'c2', 'c3'], 'null and malformed batch elements are skipped');
         assert.equal(srv.requests[0].url, '/api/v1/archive/messages/stream?scope=global');
         assert.equal(srv.requests[0].headers.accept, 'text/event-stream');
         assert.equal(srv.requests[0].headers.authorization, undefined, 'stream reads are anonymous like the other archive reads');
