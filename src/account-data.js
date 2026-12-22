@@ -26,8 +26,10 @@
  *   subject  the column naming the person
  *   value    usr_… → what that column stores (default: the id itself); may return an array of forms
  *   file     the export file name (default '<table>.json'); null leaves the table out of the export
- *   columns  the exported columns (default: all). List them when a table holds anything that is not the person's to
- *            read (a token, a secret, someone else's private note).
+ *   columns  the exported columns. List them when a table holds anything that is not the person's to read (a token,
+ *            a secret, someone else's private note). columns: 'all' exports the whole row on purpose. Left out, the
+ *            whole row is exported too (the old default), unless the service passes requireColumns: true, which
+ *            refuses an exported table that does not say which columns it sends.
  *   order    the export order column (default: created_at when the table has it, else the first column)
  *   erase    'delete' (default)
  *            | { anonymize: { <column>: <value>, … } }  the row stays, the subject column becomes NULL and the listed
@@ -43,6 +45,9 @@
  * not one of the part's files is a bug and throws. Any other result shape (an object without a files array, an unknown
  * key, a file without a flat .json name or a content, a marker that is not a boolean or a list of names) throws before
  * anything is sent, so the event is retried instead of a part without the reader's files being marked delivered.
+ *
+ * Export and erase find a person's rows the same way: one owner rule per table (the subject column, matched against
+ * every form value() returns), so a row the export shows is a row the erase removes, anonymizes or counts as kept.
  *
  * apply() answers 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | 'ignored:<why>', and throws when
  * Network refuses for a reason worth retrying, so Events redelivers. It is idempotent per export and deletion id
@@ -89,7 +94,7 @@ function ident(name, what) {
     return name;
 }
 
-function normaliseTables(tables) {
+function normaliseTables(tables, requireColumns) {
     if (!Array.isArray(tables)) throw new TypeError('openvibe-sdk/account-data: tables must be an array');
     const files = new Set();
     return tables.map((t) => {
@@ -101,7 +106,13 @@ function normaliseTables(tables) {
             if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file}`);
             files.add(file);
         }
-        const columns = t.columns ? t.columns.map((c) => ident(c, `${table}: column`)) : null;
+        let columns = null;
+        if (t.columns === 'all') columns = 'all';
+        else if (Array.isArray(t.columns)) columns = t.columns.map((c) => ident(c, `${table}: column`));
+        else if (t.columns !== undefined && t.columns !== null) throw new TypeError(`openvibe-sdk/account-data: ${table}: columns is a list of column names or 'all'`);
+        if (requireColumns && file !== null && columns === null) {
+            throw new TypeError(`openvibe-sdk/account-data: ${table}: list the columns a person may read, or say columns: 'all' to export the whole row`);
+        }
         const order = t.order ? ident(t.order, `${table}: order column`) : null;
         let erase = t.erase || 'delete';
         if (erase !== 'delete') {
@@ -149,10 +160,10 @@ function readExtra(extra) {
     return { list, cut };
 }
 
-function createAccountData({ db, service, tables, extraExport = null, extraErase = null, note = null, rowLimit = 5000, log = console } = {}) {
+function createAccountData({ db, service, tables, extraExport = null, extraErase = null, note = null, rowLimit = 5000, requireColumns = false, log = console } = {}) {
     if (!db || typeof db.many !== 'function' || typeof db.tx !== 'function') throw new TypeError('openvibe-sdk/account-data: db must be an openvibe-sdk/db handle');
     if (typeof service !== 'string' || !service) throw new TypeError('openvibe-sdk/account-data: service is required');
-    const entries = normaliseTables(tables || []);
+    const entries = normaliseTables(tables || [], requireColumns === true);
     // Telemetry is every service's, so the SDK covers it once; a service that names the table keeps its own entry.
     const handled = entries.slice();
     if (!entries.some((e) => e.table === TELEMETRY_TABLE)) {
@@ -175,6 +186,16 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
 
     const formsOf = (entry, subjects) => [...new Set(subjects.flatMap((s) => [].concat(entry.value(s))).filter((v) => v != null).map(String))];
 
+    /**
+     * The one owner rule export and erase share: the table's columns, the WHERE clause on its subject column and the
+     * forms it matches; null when the table or its subject column is not there (yet), so both skip it alike.
+     */
+    async function ownerOf(q, e, subjects) {
+        const cols = await columnsOf(q, e.table);
+        if (!cols || !cols.includes(e.subject)) return null;
+        return { cols, where: `"${e.subject}" = ANY($1::text[])`, forms: formsOf(e, subjects) };
+    }
+
     async function ensureSchema() { await db.exec(ACCOUNT_DATA_SCHEMA); }
 
     /** The person's part: one file per table that has rows for them, newest first, cut at rowLimit. */
@@ -183,12 +204,13 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         const truncated = [];
         for (const e of handled) {
             if (e.file === null) continue;
-            const cols = await columnsOf(db, e.table);
-            if (!cols || !cols.includes(e.subject)) continue;
+            const own = await ownerOf(db, e, [subject]);
+            if (!own) continue;
+            const { cols } = own;
             const order = e.order || (cols.includes('created_at') ? 'created_at' : cols[0]);
-            const list = e.columns ? e.columns.filter((c) => cols.includes(c)) : null;
+            const list = Array.isArray(e.columns) ? e.columns.filter((c) => cols.includes(c)) : null;
             const select = list && list.length ? list.map((c) => `"${c}"`).join(', ') : '*';
-            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) ORDER BY "${order}" DESC LIMIT ${Number(rowLimit) + 1}`, [formsOf(e, [subject])]);
+            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE ${own.where} ORDER BY "${order}" DESC LIMIT ${Number(rowLimit) + 1}`, [own.forms]);
             if (!rows.length) continue;
             if (rows.length > rowLimit) truncated.push(e.file);
             files.push({ name: e.file, content: rows.slice(0, rowLimit) });
@@ -217,11 +239,11 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         const add = (o, k, n) => { if (n) o[k] = (o[k] || 0) + n; };
         await db.tx(async (t) => {
             for (const e of handled) {
-                const cols = await columnsOf(t, e.table);
-                if (!cols || !cols.includes(e.subject)) continue;
-                const forms = formsOf(e, subjects);
+                const own = await ownerOf(t, e, subjects);
+                if (!own) continue;
+                const { cols, where, forms } = own;
                 if (e.erase === 'delete') {
-                    add(erased, e.kind, await t.exec(`DELETE FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[])`, [forms]));
+                    add(erased, e.kind, await t.exec(`DELETE FROM "${e.table}" WHERE ${where}`, [forms]));
                 } else if (e.erase.anonymize) {
                     const sets = [`"${e.subject}" = NULL`];
                     const values = [forms];
@@ -230,9 +252,9 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
                         values.push(v);
                         sets.push(`"${c}" = $${values.length}`);
                     }
-                    add(retained, 'tombstones', await t.exec(`UPDATE "${e.table}" SET ${sets.join(', ')} WHERE "${e.subject}" = ANY($1::text[])`, values));
+                    add(retained, 'tombstones', await t.exec(`UPDATE "${e.table}" SET ${sets.join(', ')} WHERE ${where}`, values));
                 } else {
-                    add(retained, e.kind, Number(await t.value(`SELECT COUNT(*)::int FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[])`, [forms])) || 0);
+                    add(retained, e.kind, Number(await t.value(`SELECT COUNT(*)::int FROM "${e.table}" WHERE ${where}`, [forms])) || 0);
                 }
             }
             if (extraErase) await extraErase(t, subjects, { erased, retained, add });
@@ -328,7 +350,7 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         };
     }
 
-    return { apply, exportPart, erase, ensureSchema, consumer, TOPICS, tables: entries.map((e) => ({ table: e.table, subject: e.subject, file: e.file, erase: e.erase })) };
+    return { apply, exportPart, erase, ensureSchema, consumer, TOPICS, tables: entries.map((e) => ({ table: e.table, subject: e.subject, file: e.file, columns: e.columns, erase: e.erase })) };
 }
 
 /**

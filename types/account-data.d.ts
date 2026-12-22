@@ -9,8 +9,8 @@ export interface AccountDataTable {
     value?: (subject: string) => string | string[];
     /** The export file (default '<table>.json'); null leaves the table out of the export. */
     file?: string | null;
-    /** The exported columns (default: all). */
-    columns?: string[];
+    /** The exported columns, or 'all' for the whole row on purpose. Left out: the whole row, unless requireColumns is set. */
+    columns?: string[] | 'all';
     /** The export order column (default created_at, else the first column). */
     order?: string;
     /** 'delete' (default), { anonymize: { column: value } } (subject column NULL, row kept) or { keep: why }. */
@@ -35,7 +35,8 @@ export interface AccountData {
     /** POST /internal/events handler (no body parser before it). */
     consumer(opts: { secrets: string[]; send: NetworkSend; onEvent?: (event: any) => Promise<string | void> | string | void; now?: () => number; limit?: number }): (req: IncomingMessage & Record<string, any>, res: ServerResponse) => Promise<void>;
     TOPICS: readonly string[];
-    tables: { table: string; subject: string; file: string | null; erase: AccountDataTable['erase'] }[];
+    /** columns is null when the entry did not say (the old whole-row default). */
+    tables: { table: string; subject: string; file: string | null; columns: string[] | 'all' | null; erase: AccountDataTable['erase'] }[];
 }
 export function createAccountData(opts: {
     db: any;
@@ -46,6 +47,8 @@ export function createAccountData(opts: {
     extraErase?: (tx: any, subjects: string[], counts: EraseCounts & { add(o: Record<string, number>, kind: string, n: number): void }) => Promise<void>;
     note?: string | null;
     rowLimit?: number;
+    /** Refuse an exported table that neither lists its columns nor says columns: 'all' (default false). */
+    requireColumns?: boolean;
     log?: { log(msg: string): void; warn(msg: string): void };
 }): AccountData;
 export function createNetworkSender(opts: { networkInternalUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch; timeoutMs?: number }): NetworkSend;
