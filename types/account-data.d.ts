@@ -19,6 +19,10 @@ export interface AccountDataTable {
     kind?: string;
 }
 export interface ExportFile { name: string; content: unknown }
+/** A custom reader's file; `truncated: true` when it was cut at rowLimit (it read rowLimit + 1 rows). */
+export interface ExtraExportFile extends ExportFile { truncated?: boolean }
+/** What extraExport returns: the files, or the files and the names of those cut at rowLimit. */
+export type ExtraExportResult = ExtraExportFile[] | { files: ExtraExportFile[]; truncated?: string[] } | void;
 export interface ExportPart { subject: string; files: ExportFile[]; truncated: string[]; note?: string }
 export interface EraseCounts { erased: Record<string, number>; retained: Record<string, number> }
 export type AccountDataOutcome = 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | `ignored:${string}`;
@@ -38,7 +42,7 @@ export function createAccountData(opts: {
     service: string;
     /** The service's tables; telemetry_samples is covered by the SDK unless it is listed here. */
     tables: AccountDataTable[];
-    extraExport?: (db: any, subject: string) => Promise<ExportFile[] | void>;
+    extraExport?: (db: any, subject: string, opts: { rowLimit: number }) => Promise<ExtraExportResult>;
     extraErase?: (tx: any, subjects: string[], counts: EraseCounts & { add(o: Record<string, number>, kind: string, n: number): void }) => Promise<void>;
     note?: string | null;
     rowLimit?: number;
