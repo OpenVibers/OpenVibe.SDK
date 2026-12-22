@@ -1976,6 +1976,7 @@
       ]
     },
     "DEFAULT_TOOLS_SATELLITES": "array",
+    "crawlRoutes": "function",
     "createMockPlatform": "function",
     "createTestDb": "function",
     "createTestValkey": "function",
