@@ -53,10 +53,15 @@
  * resource, status, latency_ms) and erased by anonymizing (subject NULL, the sample kept, counted as a tombstone). A
  * service that lists telemetry_samples itself keeps its own entry.
  *
- * uncovered(db, { tables, taskKeyed, exempt }) lists the tables in the current schema with a person-shaped column
- * (subject, owner, created_by, user_id, person) that none of `tables`, the telemetry handling above, `taskKeyed` or
- * `exempt` (table → why) covers. A service's test asserts the list is empty, so a new table with a person column
- * fails CI until it is covered or exempted with a reason.
+ * uncovered(db, { tables, taskKeyed, exempt }) lists the tables in the current schema with a person column (subject,
+ * subject_id, owner, owner_id, created_by, updated_by, user_id, person, person_id, author, author_id, account_id) that
+ * is not covered by how the table is owned: a table map entry for that column, a bare table name the service's own
+ * code handles, a task child whose foreign key leads to an owned table, the telemetry handling above, or an exemption
+ * ('table' or 'table.column' → why). A service's test asserts the list is empty, so a new table with a person column,
+ * a second person role or a task link the schema does not prove fails CI until it is covered or exempted with a reason.
+ * A bare name in taskKeyed is refused (up to 0.236.0 it covered any table by its name alone): a caller taking a newer
+ * pin moves each one to { table, key, parent }, to `tables`, or to `exempt` with the reason. Export and erase are
+ * unchanged; only this test-time guard is stricter.
  */
 const { parseDelivery } = require('./events');
 const { createServiceTokenClient } = require('./auth/tokens');
@@ -72,8 +77,14 @@ const MAX_FILES = 64;
 /** The telemetry table openvibe-sdk/telemetry writes, and the sample fields a person may read (not `subject`). */
 const TELEMETRY_TABLE = 'telemetry_samples';
 const TELEMETRY_COLUMNS = Object.freeze(['at', 'service', 'operation', 'resource', 'status', 'latency_ms']);
-/** The columns that name a person; uncovered() looks for a table carrying any of them. */
-const PERSON_COLUMNS = Object.freeze(['subject', 'owner', 'created_by', 'user_id', 'person']);
+/**
+ * The columns that name a person; uncovered() wants every one a table carries covered. The common forms only: a
+ * column the list does not name (buyer_id, seller_id) is still covered by a table map entry that names it.
+ */
+const PERSON_COLUMNS = Object.freeze([
+    'subject', 'subject_id', 'owner', 'owner_id', 'created_by', 'updated_by', 'user_id', 'person', 'person_id',
+    'author', 'author_id', 'account_id',
+]);
 
 const ACCOUNT_DATA_SCHEMA = `CREATE TABLE IF NOT EXISTS account_data_events (
     id TEXT PRIMARY KEY,
@@ -335,35 +346,111 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
  * The tables in the current schema that name a person but that no account-data table map covers: the guard that
  * makes a forgotten table fail a service's test instead of being found five deletion stages later.
  *
- *   assert.deepEqual(await uncovered(db, { tables: accountData.tables, taskKeyed: ['scan_tasks'],
- *       exempt: { account_data_events: 'the ledger of requests itself' } }), []);
+ *   assert.deepEqual(await uncovered(db, {
+ *       tables: accountData.tables,
+ *       taskKeyed: [{ table: 'scan_results', key: 'task_id', parent: 'scan_tasks' }],
+ *       exempt: { account_data_events: 'the ledger of requests itself', 'trades.broker': 'a service id, never a person' },
+ *   }), []);
  *
- * `tables` is the service's table map (entries or table names). `taskKeyed` names tables whose person column is a
- * task's key and whose rows go with the task, not the account. `exempt` is table → why; every exemption needs a
- * reason. `telemetry_samples` is covered by createAccountData itself, so it need not be listed. A table with any of
- * the person columns (subject, owner, created_by, user_id, person) and no cover is returned, sorted by name.
+ * It checks how a table is owned, not only its name. Every person column (PERSON_COLUMNS) of a table must be covered:
+ *   - a table map entry { table, subject } covers its subject column, and only when the table has that column; a
+ *     table with two person roles (buyer_id and seller_id) needs an entry for each, and an entry whose subject column
+ *     is not in the table (registered under the wrong owner) reports the table;
+ *   - a bare name in `tables` ('t' or { table: 't' } without subject) covers the whole table: the service's own
+ *     extraExport/extraErase handles it;
+ *   - a task child { table, key, parent } covers its `key` column (a task's key, not a person) only when the schema has
+ *     a foreign key from table(key) to `parent`, and `parent` is owned: a table map entry with its subject column, a
+ *     bare name, or a task child that is verified the same way. A declared link that does not hold reports the table.
+ *     A bare name in `taskKeyed` is refused: it proved nothing (before this version it covered any table by name);
+ *   - `exempt` maps 'table' (the whole table) or 'table.column' (one column, e.g. an opaque service role) to the
+ *     reason, and every exemption needs one.
+ * `telemetry_samples` is covered by createAccountData itself. A table not made yet is never reported. The result is
+ * the reported tables, sorted by name.
  */
 async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) {
     if (!db || typeof db.many !== 'function') throw new TypeError('openvibe-sdk/account-data: uncovered needs an openvibe-sdk/db handle');
-    const rows = await db.many(`SELECT DISTINCT c.table_name AS table
+    const must = (list, what) => { if (!Array.isArray(list)) throw new TypeError(`openvibe-sdk/account-data: uncovered: ${what} must be an array`); };
+    must(tables, 'tables');
+    must(taskKeyed, 'taskKeyed');
+    if (!exempt || typeof exempt !== 'object' || Array.isArray(exempt)) throw new TypeError('openvibe-sdk/account-data: uncovered: exempt must be a table → reason object');
+
+    const whole = new Set([TELEMETRY_TABLE]); // covered as a whole: telemetry, bare names, exempt tables
+    const owners = []; // { table, subject }: a table map entry
+    for (const entry of tables) {
+        const table = ident(typeof entry === 'string' ? entry : entry && entry.table, 'tables entry');
+        if (entry && typeof entry === 'object' && entry.subject != null) owners.push({ table, subject: ident(entry.subject, `${table}: subject column`) });
+        else whole.add(table);
+    }
+    const links = taskKeyed.map((entry) => {
+        if (!entry || typeof entry !== 'object') {
+            throw new TypeError(`openvibe-sdk/account-data: uncovered: taskKeyed "${entry}" needs { table, key, parent }: the task-key column and the owned table it references (or exempt it with a reason)`);
+        }
+        const table = ident(entry.table, 'taskKeyed table');
+        return { table, key: ident(entry.key, `taskKeyed ${table}: key column`), parent: ident(entry.parent, `taskKeyed ${table}: parent table`) };
+    });
+    const exemptTables = new Set();
+    const exemptColumns = new Map(); // table → Set of columns
+    for (const [name, reason] of Object.entries(exempt)) {
+        const [table, column, extra] = name.split('.');
+        ident(table, 'exempt table');
+        if (column !== undefined) ident(column, `exempt ${table}: column`);
+        if (extra !== undefined) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${name}" is 'table' or 'table.column'`);
+        if (typeof reason !== 'string' || !reason.trim()) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${name}" needs a reason`);
+        if (column === undefined) { whole.add(table); exemptTables.add(table); } else exemptColumns.set(table, (exemptColumns.get(table) || new Set()).add(column));
+    }
+
+    const schema = new Map(); // table → Set of columns, base tables of the current schema
+    for (const r of await db.many(`SELECT c.table_name AS table, c.column_name AS column
         FROM information_schema.columns c
         JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-        WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE' AND c.column_name = ANY($1::text[])
-        ORDER BY c.table_name`, [[...PERSON_COLUMNS]]);
-    const covered = new Set([TELEMETRY_TABLE]);
-    const add = (list, what) => {
-        if (!Array.isArray(list)) throw new TypeError(`openvibe-sdk/account-data: uncovered: ${what} must be an array`);
-        for (const entry of list) covered.add(ident(typeof entry === 'string' ? entry : entry && entry.table, `${what} entry`));
-    };
-    add(tables, 'tables');
-    add(taskKeyed, 'taskKeyed');
-    if (!exempt || typeof exempt !== 'object' || Array.isArray(exempt)) throw new TypeError('openvibe-sdk/account-data: uncovered: exempt must be a table → reason object');
-    for (const [table, reason] of Object.entries(exempt)) {
-        ident(table, 'exempt table');
-        if (typeof reason !== 'string' || !reason.trim()) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${table}" needs a reason`);
-        covered.add(table);
+        WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'`)) {
+        if (!schema.has(r.table)) schema.set(r.table, new Set());
+        schema.get(r.table).add(r.column);
     }
-    return rows.map((r) => r.table).filter((table) => !covered.has(table));
+    const foreign = new Set((await db.many(`SELECT cl.relname AS table, a.attname AS column, p.relname AS parent
+        FROM pg_constraint con
+        JOIN pg_class cl ON cl.oid = con.conrelid
+        JOIN pg_class p ON p.oid = con.confrelid
+        JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+        WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
+          AND cl.relnamespace = current_schema()::regnamespace AND p.relnamespace = cl.relnamespace`))
+        .map((r) => `${r.table}.${r.column}>${r.parent}`));
+
+    const has = (table, column) => schema.has(table) && schema.get(table).has(column);
+    const reported = new Set();
+    const covering = new Map(); // table → Set of covered columns
+    const cover = (table, column) => covering.set(table, (covering.get(table) || new Set()).add(column));
+    for (const o of owners) {
+        if (!schema.has(o.table)) continue; // not made yet
+        if (has(o.table, o.subject)) cover(o.table, o.subject);
+        else reported.add(o.table); // registered under an owner column the table does not have
+    }
+    // A task child holds when its foreign key is real and its parent is owned; a chain resolves the parent first. An
+    // exempt table owns nothing, so a child of one never holds.
+    const owned = (table) => owners.some((o) => o.table === table && has(table, o.subject))
+        || (whole.has(table) && schema.has(table) && !exemptTables.has(table));
+    const held = new Set(); // the links that hold
+    const childOf = new Set(); // the tables with a link that holds
+    for (let changed = true; changed;) {
+        changed = false;
+        for (const l of links) {
+            if (held.has(l) || !foreign.has(`${l.table}.${l.key}>${l.parent}`)) continue;
+            if (owned(l.parent) || (l.parent !== l.table && childOf.has(l.parent))) { held.add(l); childOf.add(l.table); changed = true; }
+        }
+    }
+    for (const l of links) {
+        if (!schema.has(l.table)) continue; // not made yet
+        if (held.has(l)) cover(l.table, l.key);
+        else reported.add(l.table); // a declared link the schema does not prove
+    }
+
+    for (const [table, columns] of schema) {
+        if (whole.has(table) || reported.has(table)) continue;
+        const done = covering.get(table) || new Set();
+        const skip = exemptColumns.get(table) || new Set();
+        if ([...columns].some((c) => PERSON_COLUMNS.includes(c) && !done.has(c) && !skip.has(c))) reported.add(table);
+    }
+    return [...reported].sort();
 }
 
 /**

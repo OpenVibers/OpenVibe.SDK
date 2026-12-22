@@ -49,15 +49,20 @@ export function createAccountData(opts: {
     log?: { log(msg: string): void; warn(msg: string): void };
 }): AccountData;
 export function createNetworkSender(opts: { networkInternalUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch; timeoutMs?: number }): NetworkSend;
+/** A task child: its rows go with a task, and `key` holds the task's key. It counts only when the schema has a foreign
+ * key from table(key) to `parent` and `parent` is owned (a table map entry, a bare name, or a task child that holds). */
+export interface TaskKeyedTable { table: string; key: string; parent: string }
 export interface UncoveredOptions {
-    /** The service's table map, as entries or bare table names. */
-    tables?: (string | Pick<AccountDataTable, 'table'>)[];
-    /** Tables whose person column is a task's key; their rows go with the task, not the account. */
-    taskKeyed?: string[];
-    /** Tables left out on purpose, each with the reason. */
+    /** The service's table map: an entry with `subject` covers that column only; a bare name covers the whole table. */
+    tables?: (string | Pick<AccountDataTable, 'table'> | Pick<AccountDataTable, 'table' | 'subject'>)[];
+    /** Task children with the link that proves who owns them; a bare name is refused. */
+    taskKeyed?: TaskKeyedTable[];
+    /** 'table' or 'table.column' → why it is left out; every exemption needs a reason. */
     exempt?: Record<string, string>;
 }
-/** The tables with a person column (subject, owner, created_by, user_id, person) that nothing covers, sorted. */
+/** The tables with a person column (subject, subject_id, owner, owner_id, created_by, updated_by, user_id, person,
+ * person_id, author, author_id, account_id) not covered by how the table is owned, or with an ownership declaration
+ * the schema does not prove; sorted. */
 export function uncovered(db: any, opts?: UncoveredOptions): Promise<string[]>;
 export interface Subscriptions { topics: string[]; endpoint: string; done: Promise<boolean>; stop(): void }
 /** Create any missing Events subscription for `topics` (default TOPICS) at boot; null when a setting is missing. */

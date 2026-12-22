@@ -324,28 +324,91 @@ run([
 
     ['uncovered() names every table with a person column that nothing covers; telemetry is covered by itself', async () => {
         const db = createDb({ pglite: true });
-        await db.exec(`CREATE TABLE plans (id TEXT, owner TEXT);
+        await db.exec(`CREATE TABLE plans (id TEXT PRIMARY KEY, owner TEXT);
             CREATE TABLE notes (id TEXT, created_by TEXT);
             CREATE TABLE orders (id TEXT, user_id TEXT);
             CREATE TABLE members (id TEXT, person TEXT);
             CREATE TABLE mixed (id TEXT, owner TEXT, subject TEXT);
-            CREATE TABLE scan_tasks (id TEXT, subject TEXT);
+            CREATE TABLE scan_tasks (id TEXT, subject TEXT REFERENCES plans(id));
             CREATE TABLE account_data_events (id TEXT, subject TEXT);
             CREATE TABLE posts (id TEXT, author TEXT);
             CREATE TABLE plain (id TEXT)`);
         await db.exec(telemetrySchema());
+        const scan = { table: 'scan_tasks', key: 'subject', parent: 'plans' };
         assert.deepEqual(await uncovered(db, {
             tables: ['plans'],
-            taskKeyed: ['scan_tasks'],
+            taskKeyed: [scan],
             exempt: { account_data_events: 'the ledger of requests itself' },
-        }), ['members', 'mixed', 'notes', 'orders'], 'telemetry_samples covered, author not person-shaped, one entry per table');
+        }), ['members', 'mixed', 'notes', 'orders', 'posts'], 'telemetry_samples covered, author is a person column, one entry per table');
         assert.deepEqual(await uncovered(db, {
-            tables: ['plans', { table: 'notes' }, 'orders', 'members', 'mixed'],
-            taskKeyed: ['scan_tasks'],
+            tables: ['plans', { table: 'notes' }, 'orders', 'members', 'mixed', 'posts'],
+            taskKeyed: [scan],
             exempt: { account_data_events: 'the ledger of requests itself' },
         }), [], 'every person table covered');
         await assert.rejects(uncovered(db, { tables: ['plans'], exempt: { notes: '' } }), /needs a reason/);
+        await assert.rejects(uncovered(db, { tables: ['plans'], exempt: { 'notes.created_by': ' ' } }), /needs a reason/);
+        await assert.rejects(uncovered(db, { tables: ['plans'], exempt: { 'a.b.c': 'why' } }), /'table' or 'table.column'/);
         await assert.rejects(uncovered(db, { tables: 'plans' }), /must be an array/);
+        await db.close();
+    }],
+
+    ['uncovered() checks how a table is owned: owner column, two roles, subject_id, a proven task child, no person', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE plans (id TEXT PRIMARY KEY, owner TEXT, title TEXT);
+            CREATE TABLE links (id TEXT, created_by TEXT, updated_by TEXT, note TEXT);
+            CREATE TABLE consents (id TEXT, subject_id TEXT, scope TEXT);
+            CREATE TABLE scan_tasks (id TEXT PRIMARY KEY, owner TEXT);
+            CREATE TABLE scan_results (id TEXT PRIMARY KEY, subject TEXT REFERENCES scan_tasks(id), score INT);
+            CREATE TABLE scan_notes (id TEXT, subject TEXT REFERENCES scan_results(id));
+            CREATE TABLE orphans (id TEXT, subject TEXT);
+            CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT);
+            CREATE TABLE job_runs (id TEXT, subject TEXT REFERENCES jobs(id));
+            CREATE TABLE settings (id TEXT, title TEXT, colour TEXT)`);
+        const owned = [
+            { table: 'plans', subject: 'owner' },
+            { table: 'links', subject: 'created_by' },
+            { table: 'links', subject: 'updated_by' },
+            { table: 'consents', subject: 'subject_id' },
+            { table: 'scan_tasks', subject: 'owner' },
+            { table: 'not_made_yet', subject: 'owner' },
+        ];
+        const children = [
+            { table: 'scan_results', key: 'subject', parent: 'scan_tasks' },
+            { table: 'scan_notes', key: 'subject', parent: 'scan_results' },
+            { table: 'not_made_yet_either', key: 'task_id', parent: 'scan_tasks' },
+        ];
+        const reason = { jobs: 'a queue of service jobs; no person in it' };
+        // orphans and job_runs are the negative task children below; here their subject column is set aside by column.
+        const asideBy = { 'orphans.subject': 'not claimed in this case', 'job_runs.subject': 'not claimed in this case' };
+        assert.deepEqual(await uncovered(db, { tables: owned, taskKeyed: children, exempt: { ...reason, ...asideBy } }), [],
+            'a direct owner, both roles, subject_id, a task child and its child, a table with no person, tables not made yet');
+
+        // A table registered under an owner column it does not have is not covered (its export would find nothing).
+        assert.deepEqual(await uncovered(db, { tables: [...owned.slice(1), { table: 'plans', subject: 'owner_id' }], taskKeyed: children, exempt: { ...reason, ...asideBy } }),
+            ['plans']);
+        // Two person roles: one entry covers one; the other is a person's too unless it is exempted by column.
+        const oneRole = owned.filter((o) => !(o.table === 'links' && o.subject === 'updated_by'));
+        assert.deepEqual(await uncovered(db, { tables: oneRole, taskKeyed: children, exempt: { ...reason, ...asideBy } }), ['links']);
+        assert.deepEqual(await uncovered(db, { tables: oneRole, taskKeyed: children, exempt: { ...reason, ...asideBy, 'links.updated_by': 'the editor on duty, kept for the audit' } }), []);
+        // subject_id names a person: a table holding it and nothing else is found.
+        assert.deepEqual(await uncovered(db, { tables: owned.filter((o) => o.table !== 'consents'), taskKeyed: children, exempt: { ...reason, ...asideBy } }), ['consents']);
+
+        // A task child counts only when the schema's foreign key leads to an owned table; setting its column aside by
+        // column does not make a false link claim pass.
+        assert.deepEqual(await uncovered(db, { tables: owned, taskKeyed: [...children, { table: 'orphans', key: 'subject', parent: 'scan_tasks' }], exempt: { ...reason, ...asideBy } }),
+            ['orphans'], 'declared without a foreign key');
+        assert.deepEqual(await uncovered(db, { tables: owned, taskKeyed: [...children, { table: 'job_runs', key: 'subject', parent: 'jobs' }], exempt: { ...reason, ...asideBy } }),
+            ['job_runs'], 'a real foreign key, but to a table nobody owns');
+        assert.deepEqual(await uncovered(db, { tables: owned, taskKeyed: [{ table: 'scan_notes', key: 'subject', parent: 'scan_results' }], exempt: { ...reason, ...asideBy } }),
+            ['scan_notes', 'scan_results'], 'the chain breaks when its middle link is missing');
+        assert.deepEqual(await uncovered(db, { tables: owned, taskKeyed: [...children.slice(1), { table: 'scan_results', key: 'subject', parent: 'plans' }], exempt: { ...reason, ...asideBy } }),
+            ['scan_notes', 'scan_results'], 'a link declared to the wrong parent');
+        await assert.rejects(uncovered(db, { tables: owned, taskKeyed: ['scan_results'], exempt: { ...reason, ...asideBy } }), /needs \{ table, key, parent \}/,
+            'a bare task-keyed name proves nothing');
+
+        // The non-person control: a table with no person column is never reported, even with nothing declared.
+        assert.ok(!(await uncovered(db)).includes('settings'));
+        assert.ok(!(await uncovered(db)).includes('jobs'));
         await db.close();
     }],
 
