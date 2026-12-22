@@ -121,6 +121,32 @@ run([
         ]);
         assert.doesNotMatch(JSON.stringify(events), /alex/);
     }],
+    ['an array mount keeps each declared prefix apart: /shops and /stores are two labels, with or without the app to read', async () => {
+        // app.use(['/shops', '/stores'], shopRouter): Express 4.21 makes ONE layer, "(?:^\\/shops\\/?(?=\\/|$)|^\\/stores\\/?(?=\\/|$))".
+        const both = '(?:^\\/shops\\/?(?=\\/|$)|^\\/stores\\/?(?=\\/|$))';
+        const item = { path: '/items/:id' };
+        const router = { stack: [layer('^\\/items(?:/([^/]+?))/?$', 'i', { route: item })] };
+        const app = { _router: { stack: [layer(both, 'i', { handle: router })] } };
+        for (const mounts of [[['/shops', '/stores']], ['/shops', '/stores'], [['/stores'], '/shops']]) {
+            const { traffic, events } = setup({ mounts });
+            visit(traffic, '/shops/items/1', { base: '/shops', route: item, app });
+            visit(traffic, '/stores/items/2', { base: '/stores', route: item, app });
+            visit(traffic, '/STORES/items/3', { base: '/STORES', route: item, app });
+            await traffic.stop();
+            assert.deepEqual(events.map((e) => e.route), ['/shops/items/:id', '/stores/items/:id', '/stores/items/:id']);
+        }
+        // Undeclared, the words are not fixed and stay one generic label (nothing is guessed from the address); a declared one beside it is kept.
+        const { traffic, events } = setup({ mounts: [['/shops', '/stores']] });
+        const other = { stack: [layer('^\\/items(?:/([^/]+?))/?$', 'i', { route: item })] };
+        const second = { _router: { stack: [layer('^\\/alex\\/?(?=\\/|$)', 'i', { handle: other })] } };
+        visit(traffic, '/alex/items/1', { base: '/alex', route: item, app: second });
+        // No app to read: the declared array still resolves each prefix.
+        visit(traffic, '/stores/items/2', { base: '/stores', route: item });
+        visit(traffic, '/shops/items/2', { base: '/shops', route: item });
+        await traffic.stop();
+        assert.deepEqual(events.map((e) => e.route), ['/:mount/items/:id', '/stores/items/:id', '/shops/items/:id']);
+        assert.doesNotMatch(JSON.stringify(events), /alex/);
+    }],
     ['two people behind the proxy are two visitors; a direct request is nobody; DNT and GPC stay anonymous', async () => {
         const { traffic, events } = setup();
         visit(traffic, '/', { route: '/' });

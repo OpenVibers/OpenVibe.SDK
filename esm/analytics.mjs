@@ -2,6 +2,6 @@
 import cjs from '../src/analytics.js';
 
 export const {
-    collect, forService,
+    collect, forService, report,
 } = cjs;
 export default cjs;

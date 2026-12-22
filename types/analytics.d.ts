@@ -98,6 +98,40 @@ export interface AnalyticsMiddleware<Req extends AnalyticsRequest, Res extends A
     stop(): Promise<void>;
 }
 
+
+export interface AnalyticsReportOptions {
+    /** One of the reporting service's own sites: the ingest counts a site against the principal that sends it. */
+    site: string;
+    /**
+     * The service's own bearer for the ingest (a service principal with the network.analytics.ingest
+     * grant). An app or an agent holds no grant of its own: the service that runs it reports the event.
+     */
+    serviceToken: string;
+    ingestUrl?: string;
+    kind?: AnalyticsKind;
+    clientClass?: AnalyticsClientClass;
+    deviceClass?: AnalyticsDeviceClass;
+    route?: string | null;
+    method?: string | null;
+    status?: number;
+    durationMs?: number;
+    bytes?: number | null;
+    country?: string | null;
+    referrerHost?: string | null;
+    utm?: Partial<Record<AnalyticsUtmKey, string>>;
+    visitor?: string | null;
+    session?: string | null;
+    account?: string | null;
+    anonymous?: boolean;
+    id?: string;
+    now?: number;
+    timeoutMs?: number;
+    fetch?: typeof fetch;
+}
+
+/** One analytics event, in the same shape the server collector sends, posted with the service's own bearer. */
+export function report(options: AnalyticsReportOptions): Promise<{ delivered: boolean; status: number }>;
+
 /** Server-only, best-effort analytics for Express responses. */
 export function collect<Req extends AnalyticsRequest = AnalyticsRequest, Res extends AnalyticsResponse = AnalyticsResponse>(
     options?: AnalyticsOptions<Req, Res>,
@@ -113,8 +147,8 @@ export interface ServiceAnalyticsOptions<Req extends AnalyticsRequest, Res exten
     networkUrl?: string;
     clientId?: string;
     clientSecret?: string;
-    /** The prefixes the app mounts routers at, as written: `['/u/:name']`. An undeclared one is kept only where its words are fixed (`/api/v1`). */
-    mounts?: readonly string[];
+    /** The prefixes the app mounts routers at, as written: `['/u/:name']`, or the array `app.use()` took: `[['/shops', '/stores']]`. An undeclared one is kept only where its words are fixed (`/api/v1`). */
+    mounts?: readonly (string | readonly string[])[];
     /** A template or kind of the app's own for a request; wins over the matched route. */
     describe?: (req: Req, res: Res | null) => AnalyticsRequestDescription | null | undefined;
     /** True in a restore drill: nothing is collected. */

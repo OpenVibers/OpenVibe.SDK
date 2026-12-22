@@ -162,7 +162,27 @@ const tests = [
     }],
 ];
 
-if (process.env.OV_TEST_PG_URL && process.env.OV_TEST_PG_DIRECT_URL) tests.push(...suite('postgresql+pgbouncer', pgOpen));
+if (process.env.OV_TEST_PG_URL && process.env.OV_TEST_PG_DIRECT_URL) tests.push(...suite('postgresql+pgbouncer', pgOpen),
+    // 12-22: Run's CI failed nine files at once with "deadlock detected": a process waiting inside pg_advisory_lock holds a
+    // snapshot, and CREATE INDEX CONCURRENTLY in the process that has the lock waits for every older one in the database
+    ['postgresql: several processes migrate at once while one builds an index concurrently', async () => {
+        const N = 6, names = Array.from({ length: N }, (_, i) => `sdk_lock_${process.pid}_${i}`);
+        const d = mdir('lock', {
+            '0001_t.sql': '-- phase: expand\nCREATE TABLE t (id int, at timestamptz);\nINSERT INTO t SELECT g, now() FROM generate_series(1, 20000) g;',
+            '0002_index.sql': '-- phase: expand\n-- no-transaction\nCREATE INDEX CONCURRENTLY t_at ON t (at, id);',
+        });
+        const su = createDb({ url: process.env.OV_TEST_PG_DIRECT_URL, service: 'sdk-test' });
+        for (const n of names) await su.query(`CREATE SCHEMA ${n}`);
+        const dbs = names.map((n) => createDb({ url: `${process.env.OV_TEST_PG_DIRECT_URL}${process.env.OV_TEST_PG_DIRECT_URL.includes('?') ? '&' : '?'}options=${encodeURIComponent(`-c search_path=${n}`)}`, service: 'sdk-test', max: 1 }));
+        try {
+            const out = await Promise.allSettled(dbs.map((x) => x.migrate({ dir: d, log: { log() {} } })));
+            assert.deepEqual(out.map((o) => o.reason?.message || o.value.applied.length), names.map(() => 2), 'every one of them finishes');
+        } finally {
+            await Promise.all(dbs.map((x) => x.close()));
+            for (const n of names) await su.query(`DROP SCHEMA IF EXISTS ${n} CASCADE`);
+            await su.close();
+        }
+    }]);
 else console.log('db through PgBouncer: skipped (OV_TEST_PG_URL not set; scripts/test-services.sh up)');
 
 run(tests).then(() => fs.rmSync(tmp, { recursive: true, force: true }));
