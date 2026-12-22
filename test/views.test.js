@@ -79,6 +79,64 @@ const SVG = 'anon_9f2c1e7a4b';
         assert.strictEqual(typeof client.views.retention, 'function');
         assert.deepStrictEqual(await client.views.retention({ service: 'media', kind: 'vod', id: '42' }), { buckets: Array(20).fill(0) });
         assert.ok(new URL(seen[0].url).pathname === '/api/v1/views/retention', seen[0].url);
+        assert.strictEqual(new URL(seen[0].url).origin, 'https://media.test', 'client.views uses baseUrls.media, not production Media');
+        await client.views.record({ ref: { service: 'media', kind: 'vod', id: 42 }, how: 'preview', seconds: 2, session: SVG });
+        await client.views.counts({ service: 'media', kind: 'vod', id: 42 });
+        await client.views.aggregate({ scope: 'item', id: '42', days: 7 });
+        assert.deepStrictEqual(seen.map((c) => new URL(c.url).origin), Array(4).fill('https://media.test'), 'every client.views call stays on the configured Media');
+    }
+
+    // Core attach with no baseUrls.media: discovery gives the Media origin; a token never goes to openvibe.media.
+    {
+        const { createClient } = require('../src/core');
+        const seen = [];
+        const client = createClient({
+            network: 'https://network.staging.test', token: 'stagingtoken', retries: 0,
+            fetch: async (url, init) => {
+                seen.push({ url: String(url), auth: new Headers(init && init.headers).get('authorization') });
+                const body = String(url).endsWith('/.well-known/openvibe')
+                    ? { services: [{ id: 'media', origin: 'https://media.staging.test/' }], contracts: { version: '0.0.0' } }
+                    : { buckets: Array(20).fill(0) };
+                return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+            },
+            onWarning: () => {},
+        });
+        await client.views.retention({ service: 'media', kind: 'vod', id: '42' });
+        const media = seen.filter((c) => !c.url.endsWith('/.well-known/openvibe'));
+        assert.strictEqual(media.length, 1);
+        assert.strictEqual(new URL(media[0].url).origin, 'https://media.staging.test');
+        assert.ok(!seen.some((c) => c.url.startsWith(MEDIA_URL)), 'nothing goes to production Media');
+    }
+
+    // createViewsClient(client) with no baseUrl leaves it out (service: 'media' finds the origin); aggregate passes
+    // signal, timeoutMs and deadlineMs to the call.
+    {
+        const calls = [];
+        const views = createViewsClient({ json: async (input) => { calls.push(input); return {}; } });
+        await views.retention({ service: 'media', kind: 'vod', id: 1 });
+        assert.strictEqual(calls[0].baseUrl, undefined);
+        assert.strictEqual(calls[0].service, 'media');
+        const ac = new AbortController();
+        await views.aggregate({ scope: 'site', id: 'network', signal: ac.signal, timeoutMs: 1500, deadlineMs: 4000 });
+        assert.strictEqual(calls[1].signal, ac.signal);
+        assert.strictEqual(calls[1].timeoutMs, 1500);
+        assert.strictEqual(calls[1].deadlineMs, 4000);
+        assert.deepStrictEqual(calls[1].query, { scope: 'site', id: 'network' });
+    }
+
+    // The docs list the views client's four methods and client.views.
+    {
+        const fs = require('fs');
+        const path = require('path');
+        const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+        const row = readme.split('\n').find((l) => l.startsWith('| `openvibe-sdk/views`'));
+        const guide = fs.readFileSync(path.join(__dirname, '..', 'docs', 'views.md'), 'utf8');
+        const section = guide.slice(guide.indexOf('## `createViewsClient(client)`'));
+        for (const text of [row, section]) {
+            for (const word of ['`record`', '`counts`', '`aggregate', '`retention', 'client.views', 'baseUrls.media']) {
+                assert.ok(text.includes(word.replace(/`$/, '')), `docs mention ${word}`);
+            }
+        }
     }
 
     // eventOf and refOf validate the new fields.

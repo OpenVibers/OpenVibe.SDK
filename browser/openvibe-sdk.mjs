@@ -1539,8 +1539,9 @@ function (module, exports) {
  * `. _ ~ -`) and sends it with its events. `fetchImpl` (default globalThis.fetch) lets a server or a test pass its own
  * fetch. Browser-safe: no Node modules.
  *
- * The older createViewsClient(client) (an openvibe-sdk/core client) stays for existing callers: record() posts up to
- * 20 events and counts(ref) reads one item's counts.
+ * createViewsClient(client) (an openvibe-sdk/core client, also attached as client.views) runs the same calls over the
+ * core transport and the client's Media origin: record() posts up to 20 events, counts(ref) reads one item's counts,
+ * aggregate(options) and retention(ref) read the same routes as the standalone functions.
  */
 const { OpenVibeError } = __load(3);
 
@@ -1766,9 +1767,14 @@ const report = {
     },
 };
 
-function createViewsClient(client, { baseUrl = MEDIA_URL } = {}) {
+/**
+ * The views client over an openvibe-sdk/core client. With no `baseUrl` each call goes to the client's own Media
+ * origin (`baseUrls.media`, else discovery), so a staging, local or self-hosted client never sends its token to
+ * production Media; an explicit `baseUrl` still wins for existing callers.
+ */
+function createViewsClient(client, { baseUrl } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createViewsClient: pass an openvibe-sdk/core client');
-    const base = trimSlash(baseUrl || MEDIA_URL);
+    const base = baseUrl ? trimSlash(baseUrl) : undefined;
     return {
         /**
          * Record one event or up to 20 at once. → { results: [{ accepted, counted, engaged, public, reason? }] }
@@ -1794,9 +1800,10 @@ function createViewsClient(client, { baseUrl = MEDIA_URL } = {}) {
         /** The same aggregate read as the standalone `aggregate()`, over this client's transport. */
         aggregate(options = {}) {
             const q = aggregateQuery(options);
+            const { signal, timeoutMs, deadlineMs } = options || {};
             return client.json({
                 baseUrl: base, path: '/api/v1/views/aggregate',
-                query: Object.fromEntries(q), signal: options && options.signal, service: 'media',
+                query: Object.fromEntries(q), signal, timeoutMs, deadlineMs, service: 'media',
             });
         },
         /** One item's watch-through curve (20 buckets), over this client's transport. */

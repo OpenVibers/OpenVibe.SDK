@@ -225,11 +225,12 @@ export interface ViewsClient {
     /** One item's numbers. */
     counts(ref: ViewRef, options?: { signal?: AbortSignal }): Promise<{ ref: ViewRef; counts: ViewCounts }>;
     /** The same aggregate read as the standalone `aggregate()`, over this client's transport. */
-    aggregate(options?: Omit<AggregateOptions, 'token' | 'fetchImpl' | 'baseUrl'>): Promise<ViewAggregate>;
+    aggregate(options?: Omit<AggregateOptions, 'token' | 'fetchImpl' | 'baseUrl'> & { timeoutMs?: number; deadlineMs?: number }): Promise<ViewAggregate>;
     /** One item's watch-through curve (20 buckets), over this client's transport. */
     retention(ref: ViewRef, options?: { signal?: AbortSignal }): Promise<ViewRetention>;
 }
 
+/** With no `baseUrl` the calls go to the client's Media origin (`baseUrls.media`, else discovery); `createClient().views` is this. */
 export function createViewsClient(client: OpenVibeClient, options?: { baseUrl?: string }): ViewsClient;
 export const MEDIA_URL: string;
 export const REPORT_URL: string;
