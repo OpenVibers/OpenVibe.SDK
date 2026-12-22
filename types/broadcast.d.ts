@@ -59,17 +59,19 @@ type BroadcastEventBase = {
     at_ms: number;
     provenance: 'confirmed';
 };
-/** media.timeline-event@1 as the broadcast reader emits it: a playable part boundary carries its playback at_ms (and the paired UTC `at` only with it); a gap event carries its required to_ms + reason payload. */
+/** A timeline event's playback position (media.timeline-event@1): only a playable event has a compressed playback at_ms; gap and unavailable carry none. */
+export type BroadcastPlayback = { state: 'playable'; at_ms: number } | { state: 'gap' | 'unavailable' };
+/** media.timeline-event@1 as the broadcast reader emits it: a part boundary's playback may be unavailable (Media's reader emits { state: 'unavailable' } today), so check state before reading playback.at_ms; a gap event's playback is always { state: 'gap' } and carries its required to_ms + reason payload. */
 export type BroadcastTimelineEvent =
     | (BroadcastEventBase & {
         at?: string;
-        playback: { state: 'playable'; at_ms: number };
+        playback: BroadcastPlayback;
         kind: 'part_boundary';
         payload: Record<string, never>;
     })
     | (BroadcastEventBase & {
         at?: string;
-        playback: { state: 'gap' | 'unavailable' };
+        playback: { state: 'gap' };
         kind: 'gap';
         payload: { to_ms: number; reason: BroadcastGapReason };
     });

@@ -8,12 +8,12 @@
 **Install and test:** `npm ci && npm test` (Node 20 or newer)
 
 ```bash
-npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/v0.233.0
+npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/v0.237.0
 ```
 
 > Supported browser and server clients for the OpenVibe platform.
 
-**Status:** alpha, v0.233.0 (the five 1.0 core entries — `core`, `auth`, `events`, `db` and `media` — are frozen: their exported names change only with a major release; roadmap Wave 2; developer apps from Wave 20; Media objects v2 from Wave 4; the Tools platform API; Search, Chat, AI, Vision and consent clients; sign-in with recovery and a client health check). Every release is tagged (see [CHANGELOG.md](CHANGELOG.md)). Tested against local stub servers and the built-in mock platform only, never against the live platform. Services pin release tags; each repository's `STATUS.json` names the one it uses.
+**Status:** alpha, v0.237.0 (the five 1.0 core entries — `core`, `auth`, `events`, `db` and `media` — are frozen: their exported names change only with a major release; roadmap Wave 2; developer apps from Wave 20; Media objects v2 from Wave 4; the Tools platform API; Search, Chat, AI, Vision and consent clients; sign-in with recovery and a client health check). Every release is tagged (see [CHANGELOG.md](CHANGELOG.md)). Tested against local stub servers and the built-in mock platform only, never against the live platform. Services pin release tags; each repository's `STATUS.json` names the one it uses.
 **Plan:** OpenVibe End-to-End Realignment & Implementation Plan, revision 3 (20 Sep 2026), §3.2; roadmap §30.  
 **License:** MIT ([LICENSE](LICENSE)). This package is a library that apps outside the network embed, so it uses MIT. The OpenVibe services themselves stay AGPL-3.0.
 
@@ -22,7 +22,7 @@ npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags
 After v0.97.1 is tagged:
 
 ```bash
-npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/v0.233.0
+npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/v0.237.0
 ```
 
 It has no runtime dependencies. It needs Node ≥ 20, or any browser with `fetch`, Web Crypto and `TextDecoder`. There is no build step. The package is CommonJS with ESM entry points (`import` works). Each subpath has its own `.d.ts`. For a page with no bundler, `browser/openvibe-sdk.mjs` is one self-contained ES module of the browser-safe subpaths (see [Browser without a bundler](#browser-without-a-bundler)). It does not depend on `openvibe-contracts` at runtime: it copies the contract types it uses (from the temporary Contracts sharing branch, a devDependency the tests check them against).
@@ -218,7 +218,7 @@ Until OpenVibe.Tools serves the gateway facade (Tools S6), point the jobs client
 | `openvibe-sdk/consent` | server | `createConsent({networkUrl, token, ttlMs?})`: the L24 check before any use of a person's content or likeness for AI or data. `allowed(subject, purpose, {kind, client, feature})` → boolean, `filter(subjects, purpose, opts)` → the allowed subset (batches of 500, input order), `onChange(event)` drops that subject's answers for the purpose on `network.consent.changed`, `mock(map)` for tests. **Fails closed** (network error, 2 s timeout, non-200 or malformed answer → false); caches 60 s; logs at most once a minute. [Example](docs/consent.md) |
 | `openvibe-sdk/search` | both | `createSearchClient(client, {actingSubject?})`: `query(text, {owner, type, lang, filter, facets, limit, cursor})`, `iterate(text, {…, max})`, `suggest(text, {owner, type, limit})`, `document(owner, type, id)` (null when missing or not visible), `code(text, opts)` for merged code results or `{deep: true}` for a cited answer, `codeIterate(text, opts)` |
 | `openvibe-sdk/limits` | node | `createActorLimiter({limits: {minute, hour, day}, actor?, maxActors?, onLimited?})` → `limits(name, {minute?, hour?, day?})` Express middleware: per-actor fixed windows at a capability boundary (service principal, else the signed-in person, else `ip:`), 429 problem+json `rate_limited` with Retry-After before the handler; `defaultActor(req)`, `.stats()` |
-| `openvibe-sdk/account-data` | node | `createAccountData({db, service, tables: [{table, subject, value?, file?, columns?, erase?}], extraExport?, extraErase?})` → `.apply(event, {send})`, `.consumer({secrets, send, onEvent?})` (a POST /internal/events handler), `.exportPart(subject)`, `.erase(subjects)`, `.ensureSchema()`; `createNetworkSender({networkInternalUrl, clientId, clientSecret})`; `startSubscriptions({eventsUrl, endpoint, secret, networkInternalUrl, clientId, clientSecret})` (the two Events subscriptions, created at boot when missing): a service's share of account export and deletion (ADR-033), idempotent per export/deletion id; telemetry is covered once here (the person's `telemetry_samples` exported as `telemetry.json`, its `subject` set to NULL and the sample kept) unless the table is listed; `uncovered(db, {tables, taskKeyed?, exempt?})` lists the tables with a person column (`subject`, `owner`, `created_by`, `user_id`, `person`) that nothing covers, for a service test to assert is empty |
+| `openvibe-sdk/account-data` | node | `createAccountData({db, service, tables: [{table, subject, value?, file?, columns?, erase?}], extraExport?, extraErase?})` → `.apply(event, {send})`, `.consumer({secrets, send, onEvent?})` (a POST /internal/events handler), `.exportPart(subject)`, `.erase(subjects)`, `.ensureSchema()`; `createNetworkSender({networkInternalUrl, clientId, clientSecret})`; `startSubscriptions({eventsUrl, endpoint, secret, networkInternalUrl, clientId, clientSecret})` (the two Events subscriptions at boot: a missing one is created, and a topic counts only once Events answers with an enabled row for that topic at the endpoint; this service's own row there that was disabled on purpose stays paused and is reported, never enabled or duplicated; a create Events accepted without showing the row is never sent again in that run, only looked for on each retry; each topic is worked on its own, so one that fails does not stop the other; only after the topic is confirmed are its own enabled rows at a public `/internal/` address disabled; an endpoint that can never be delivered to is refused; `stop()` ends the work before its next request; endpoints are logged as their origin only, and a failure as its step, HTTP status and a known Events problem code only): a service's share of account export and deletion (ADR-033), idempotent per export/deletion id; `extraExport(db, subject, {rowLimit})` may mark a file it cut at `rowLimit` with `truncated: true` (or return `{files, truncated}`) and the name joins the part's `truncated` list (exactly `rowLimit` rows is complete); any other result shape throws before the part is sent, so the event is retried; telemetry is covered once here (the person's `telemetry_samples` exported as `telemetry.json`, its `subject` set to NULL and the sample kept) unless the table is listed; `uncovered(db, {tables, taskKeyed?, exempt?})` lists the tables with a person column (`subject`, `owner`, `created_by`, `user_id`, `person`) that nothing covers, for a service test to assert is empty |
 | `openvibe-sdk/chat` | both | `createChatClient(client)`: `global.send/history/search`, `rooms.*` (list, create, get, update, messages, send, deleteMessage, join, leave, read, members, setMember, react), `dms.*` (list, create, get, messages, send, deleteMessage, read, unread, blocks, block, unblock), `activity.*` (list, unread, readOne, read: what happened to the person in Chat), `embeds(message)` (the typed `chat.embed@1` address previews on a message), `archive.messages/search/message/person` (the public archive: keyset pages, whole-word search, one message with neighbours, a person's counts and newest page; anonymous by default, `{ token }`/`{ chatToken }` delegates an explicit Chat token; Live channel lists/search report `chat.archive_channel_unsupported` until available), `exportMine()`, `vibe.*` (list, start, rename, remove: chats with Vibe), `inboxes.*` (list, create, get, update, remove, addMember, removeMember, conversations, messages, reply, setStatus, read, identity, replies, saveReply, deleteReply, webhooks, addWebhook, testWebhook, removeWebhook: a support inbox's team), `support.*` (list, messages, send: their own conversations with sites' chats), `feeds.*` (mine, create, update, rotateKey, remove, view, onLive). With no account: `createInboxVisitor(client, { inbox, token, user, account })` (visit, send, messages, handoff, rate: your own panel for an inbox, from any site) and `createFeedPublisher(client, { feed, key })` (hello, publish, claudeCode: vibe coding events with the feed's key). `MCP_TOOLS` / `chat.mcpTools` / `chat.mcpCall` expose the `chat_archive_search` MCP tool |
 | `openvibe-sdk/ai` | both | `createAiClient(client)`: `runs.create(workflow, input, {wait, idempotencyKey, latency, deadlineHours, …})`, `runs.get/list/cancel/retry/citations/addCitations/waitFor`, `batches.create/get/list/cancel`, `creations()` (the public catalogue of what AI can make, no token sent), `decide({ input, questions, model?, kind?, prefer? })` (closed-set questions about one input, answered by the model you name, by the default of the kind or by OpenVibe's own choice, with the receipt of every step), `decideModels()` (the public list of the models that can answer), `chat/generate/summarize/classify/extract/enrich/embed`. A run may ask for the class it may wait in (`latency`: `interactive`, `background`, `batch`; `deadlineHours`: 1–72 for a batch run); `waitFor` gives a batch run back pending rather than throwing when the wait is over — the answer comes with the run's completion event or webhook. |
 | `openvibe-sdk/jobs` | both | `createJobsClient(client, {baseUrl?})`: `submit` (Idempotency-Key), `get`, `cancel`, `retry`, `reference`, `unreference`, `events` (SSE, reattaches), `wait`, `file` (raw Response); `isTerminal()`. Default origin: the Tools gateway's jobs facade |
@@ -296,7 +296,7 @@ Until OpenVibe.Tools serves the gateway facade (Tools S6), point the jobs client
 | `openvibe-sdk/markdown` | server | a small, safe Markdown renderer (posts, pastes, documents): `renderMarkdown(source, { headingShift, document, highlight })` with pipe tables, nested lists and fenced code through the site's own highlighter, and `markdownToText`; was OpenVibe.Community's (0.178.0) |
 | `openvibe-sdk/svg` | server | an SVG cleaned before it is shown or saved: `sanitize` rebuilds a drawing from an allowlist and refuses scripts, links and external references; `path` reads path data (absolute, arcs as cubics, true bounds). Was Design's vectors/svg.js. [docs/svg.md](docs/svg.md) |
 | `openvibe-sdk/mcp` | server | the Model Context Protocol in both eras: 2026-07-28 (stateless: the version and method on every request, `server/discover`, `resultType`, list caching) beside the initialize handshake; for MCP servers (`checkRequest`, `discoverResult`, `listResult`) and clients (`modernRequest`). [docs/mcp.md](docs/mcp.md) |
-| `openvibe-sdk/testing` | Node | `createMockPlatform()`: fake Network (incl. developer apps and projects), Events, Media, Tools jobs and the Tools platform API on an in-process `fetch` |
+| `openvibe-sdk/testing` | Node | `createMockPlatform()`: fake Network (incl. developer apps and projects), Events, Media, Tools jobs and the Tools platform API on an in-process `fetch`; `crawlRoutes(app, { identities, fixtures, secrets, writes })`: walk every mounted route × method of an Express 4 app (nested routers, prefixes, router.all, wrapped handlers, arrays, RegExp), ask each cell as each identity, report `answered` / `refused` / `timed_out` / `unreadable` / `missed` and leaked secret names (never values), read SSE up to limits, never follow redirects and check Location, send the app's own Origin on writes, and fail when a cell was not really asked |
 | `openvibe-sdk/browser/openvibe-sdk.mjs` | browser | one self-contained ES module: core + auth (browser), registry, modules, realtime, media, community, bot, jobs, tools, projects |
 
 Server-only subpaths are declared `"browser": null` in the exports map, so a bundler refuses them in a browser build and doesn't ship them by accident.
@@ -463,6 +463,20 @@ const client = createClient({ fetch: platform.fetch, tokenProvider: createServic
 
 For a service's own database, `createTestDb({ migrations, seed, seedKey })` returns a migrated PGlite (or, with `store: 'pg'`, a schema of its own on the test containers). The migrated and seeded PGlite is saved once as a snapshot, keyed by the migrations' contents, and later test processes load it instead of migrating (`snapshot: 'hit' | 'built' | 'off'`, `setupMs`; `OV_TEST_SNAPSHOT=0` turns it off, `OV_TEST_SNAPSHOT_DIR` moves it).
 
+For a service's HTTP routes, `crawlRoutes(app, { identities, fixtures, secrets, writes })` lists every mounted Express 4 route × method (nested routers, mount prefixes, `router.all`, wrapped handlers, handler/path/mount arrays and RegExp paths), expands path parameters from `fixtures.params` (or a fixture function), and asks every concrete path as each identity (a bearer token string, `{ token, cookie, headers }`, or `null` for anonymous). It returns `{ ok, routes, identities, cells, leaked, missed, failures, assert() }`; every cell has an `outcome` of `answered` (any complete HTTP answer, including 4xx/5xx), `refused` (failed before an HTTP answer), `timed_out`, `unreadable` (body/stream cut short or a malformed redirect Location) or `missed` (not really asked — `ok` becomes `false` and `assert()` throws). `secrets` maps names to values (globally, per identity, or as a per-identity function); each cell reports leaked secret **names** and where (`body`/`headers`), never the values. SSE responses are read only up to `streamLimitBytes` and `streamLimitMs` (then closed as an answered bounded stream); redirects are never followed, but their `Location` is checked and reported; write methods send `Origin` equal to the app's own origin plus `Sec-Fetch-Site: same-origin` (override with `writes.origin`, body/headers via `writes`). Tune `timeoutMs`, `streamLimitBytes`, `streamLimitMs` for slow fixtures; `writes: false` omits write methods from the crawl.
+
+```js
+const { crawlRoutes } = require('openvibe-sdk/testing');
+const report = await crawlRoutes(app, {
+    identities: { guest: null, admin: { token: 'admin-token' } },
+    fixtures: { params: { id: '42' } },
+    secrets: { adminToken: 'actual-secret-value' },
+    writes: {},
+});
+assert.equal(report.ok, true);       // every route × method × identity cell was asked
+assert.deepEqual(report.leaked, []); // or inspect each cell's `leaks` names (never values)
+```
+
 The mock answers at the real public origins with real RS256 tokens and checks audience, capability, namespace and sandbox the way the services do. It covers:
 
 - **Network:** discovery, `/oauth/token` (client credentials, authorization code with PKCE, refresh; developer apps), `GET /oauth/authorize` (consents automatically as `setAuthorization({ subjectId })`, or declines with `{ decision: 'deny' }`), the JWKS, the registry, `/api/v1/projects` (projects, members, apps, credentials, grants, quotas, audit), `/api/modules` and `/internal/modules`, and `/internal/identity`.
@@ -521,6 +535,27 @@ design wired process-wide: health, readiness, metrics and static assets are skip
 stops in `stop`, and requiring the kit starts nothing.
 
 ### Request analytics (server)
+
+A service uses `forService`: one call that holds what every site would otherwise wire (and get wrong) by itself.
+
+```js
+const traffic = analytics.forService({
+    service: 'Tips', baseUrl: config.baseUrl, networkUrl: config.networkInternalUrl,
+    clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+    mounts: ['/u/:name'],                    // routers mounted at a prefix with a parameter
+    drill: config.drill,
+});
+if (traffic) app.use(traffic);               // before the routes
+// at shutdown, after the database: () => traffic?.stop()   (never longer than stopMs, 1 s)
+```
+
+It is null, with nothing mounted, when `ANALYTICS_INGEST_URL` is unset or in a restore drill, and null with one log line when the
+credentials or the visitor key are missing. Visitors are told apart only by an address the app's own `trust proxy` accepted; a
+direct request has none. Labels are the full matched template with its mount prefix (`/api/v1/items/:id`), aliases and mounts
+resolve as Express 4 matched them (its parameter rules and the router's own case and trailing-slash settings), and a prefix segment
+that could be a name is written `:mount` until the app declares it in `mounts` (as written, an array mount like `app.use(['/shops', '/stores'], router)` too: each request is labelled with the path that matched). `describe` labels what no route served. Every token
+ingest refuses (401) is dropped; the batch is sent once more with a new one. Past `stopMs` nothing is sent and nothing unsent is
+kept. Everything below is `collect`, which it is built on.
 
 This is traffic and usage analytics, separate from the aggregate operational telemetry above. Mount it
 before routes (and before response compression if counting compressed body bytes):
@@ -851,5 +886,5 @@ like. Upload and write calls require a person's Network token. Gallery reads are
 public. Resumable completion and likes are idempotent; creation is not retried.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.482.0
+- openvibe-contracts: v0.487.0
 <!-- versions:end -->

@@ -44,6 +44,40 @@ run([
         assert.deepEqual(missing, []);
     }],
 
+    ['connections types cover Network account IDs, nullable state and credential state', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'connections.ts');
+            const imp = path.join(ROOT, 'types', 'connections').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { ConnectionsClient } from '${imp}';`,
+                `declare const connections: ConnectionsClient;`,
+                `async function credentialState() {`,
+                `  const { connections: [view] } = await connections.list();`,
+                `  const state: 'present' | 'cleared' | 'unreadable' | undefined = view.secret_state;`,
+                `  const unreadable: boolean | undefined = view.secret_unreadable;`,
+                `  return { state, unreadable };`,
+                `}`,
+                `connections.create({ platform: 'robotstreamer', account_id: 123, secret: 'fixture', state: null });`,
+                `connections.update(7, { state: null });`,
+                `const site = connections.forPerson('usr_01JAB2C3D4E5F6G7H8J9K0MNPQ');`,
+                `site.list();`,
+                `// @ts-expect-error delegated connections cannot manage grants`,
+                `site.grants.list();`,
+                `// @ts-expect-error delegation always requires a subject`,
+                `connections.forPerson();`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], {
+                strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS,
+                target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs,
+            });
+            const diagnostics = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diagnostics, []);
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['notifications declarations match the runtime (keyed mute service, MCP context)', async () => {
         const ts = require('typescript');
         const os = require('node:os');
@@ -174,12 +208,24 @@ run([
                 `// @ts-expect-error part UTC bounds are paired`,
                 `const half: BroadcastPart = { ...part, from_at: '2026-12-20T00:00:00Z' };`,
                 `declare const event: BroadcastTimelineEvent;`,
-                `if (event.kind === 'part_boundary') { const offset: number = event.playback.at_ms; void offset; }`,
+                `const base = { event_id: 'evt_example', object_id: 'med_example', part_id: 'p', revision: 2, source: { kind: 'media', event_id: 'evt_example' }, at_ms: 1500, provenance: 'confirmed' as const };`,
+                `// Media's verified-events reader emits exactly this part boundary: playback unavailable, no offset.`,
+                `const emitted: BroadcastTimelineEvent = { ...base, kind: 'part_boundary', playback: { state: 'unavailable' }, payload: {} };`,
+                `const seekable: BroadcastTimelineEvent = { ...base, kind: 'part_boundary', playback: { state: 'playable', at_ms: 1500 }, payload: {} };`,
+                `// @ts-expect-error an unavailable playback has no offset`,
+                `const forged: BroadcastTimelineEvent = { ...base, kind: 'part_boundary', playback: { state: 'unavailable', at_ms: 1500 }, payload: {} };`,
+                `// @ts-expect-error a gap event's playback is always gap`,
+                `const wrongGap: BroadcastTimelineEvent = { ...base, kind: 'gap', playback: { state: 'unavailable' }, payload: { to_ms: 3000, reason: 'network' } };`,
+                `if (event.kind === 'part_boundary') {`,
+                `  // @ts-expect-error a part boundary's offset may be unavailable, so state must be checked first`,
+                `  event.playback.at_ms;`,
+                `  if (event.playback.state === 'playable') { const offset: number = event.playback.at_ms; void offset; }`,
+                `}`,
                 `if (event.kind === 'gap') { const finish: number = event.payload.to_ms; void finish;`,
                 `  // @ts-expect-error gaps cannot have playable offsets`,
                 `  event.playback.at_ms;`,
                 `}`,
-                `void [same, bound, current, timed];`,
+                `void [same, bound, current, timed, emitted, seekable, forged, wrongGap];`,
             ].join('\n'));
             const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
             const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
@@ -244,7 +290,22 @@ run([
             const id = b.match(/^\/\*\* ([a-z]+\.[a-z-]+)@/)[1];
             const at = theirs.indexOf(`/** ${id}@`);
             assert.ok(at >= 0, `${id} exists in Contracts`);
-            assert.ok(theirs.includes(b), `${id} is identical to Contracts (re-copy types/contracts.d.ts after a Contracts release)`);
+            assert.ok(theirs.includes(b), `${id} is identical to Contracts (run node scripts/copy-contract-types.js after a Contracts release)`);
         }
+    }],
+
+    ['a Contracts pin re-copies the types it changed and leaves the rest', async () => {
+        const { recopy } = require('../scripts/copy-contract-types');
+        const a1 = '/** a.one@1 */\nexport interface AOne {\n  x: string;\n}';
+        const a2 = a1.replace('x: string;', 'x: string;\n  /** costs $1 & more */\n  y?: number;');
+        const b = '/** b.two@1 */\nexport interface BTwo {\n  z: boolean;\n}';
+        const c = '/** c.new@1 */\nexport interface CNew {}';
+        const r = recopy(['// head', a1, b].join('\n\n') + '\n', ['// theirs', b, a2, c].join('\n\n') + '\n');
+        assert.deepEqual(r.changed, ['a.one']);
+        assert.equal(r.text, ['// head', a2, b].join('\n\n') + '\n', 'the changed block is replaced in place, a contract we do not copy is not added');
+        assert.deepEqual(recopy(r.text, ['// theirs', b, a2, c].join('\n\n') + '\n').changed, [], 'a second run changes nothing');
+        assert.throws(() => recopy(r.text, b), /a\.one is not in openvibe-contracts/);
+        const declared = require('../package.json').pinBump['openvibe-contracts'];
+        assert.ok(declared.every((f) => fs.existsSync(path.join(ROOT, f))), 'the pin bot finds the script');
     }],
 ]);
