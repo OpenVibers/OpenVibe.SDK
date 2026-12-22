@@ -14,6 +14,7 @@ module.exports = {
     trust: require('./src/trust'),
     levels: require('./src/levels'),
     modules: require('./src/modules'),
+    connections: require('./src/connections'),
     friends: require('./src/friends'),
     realtime: require('./src/realtime'),
     media: require('./src/media'),

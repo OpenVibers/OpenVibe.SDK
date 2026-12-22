@@ -68,6 +68,44 @@ function validGap(g) {
         && isOffset(g.from_ms) && isOffset(g.to_ms) && g.from_ms < g.to_ms
         && validWallPair(g) && (g.reason === 'restart' || g.reason === 'unavailable');
 }
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})$/;
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+// Epoch milliseconds, a strict RFC 3339 instant, or a Date — canonicalised to epoch ms for the
+// /at query. Calendar overflow (2026-02-30) is refused here instead of rolling over.
+function wallMsOf(value) {
+    if (value instanceof Date) {
+        const ms = value.getTime();
+        if (Number.isFinite(ms) && ms >= 0) return ms;
+    } else if (typeof value === 'number') {
+        if (isOffset(value)) return value;
+    } else if (typeof value === 'string') {
+        const m = RFC3339.exec(value);
+        if (m) {
+            const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+            const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+            const off = /([+-])(\d{2}):(\d{2})/.exec(m[8]);
+            if (mo >= 1 && mo <= 12 && d >= 1 && d <= MONTH_DAYS[mo - 1] + (mo === 2 && leap ? 1 : 0)
+                && Number(m[4]) <= 23 && Number(m[5]) <= 59 && Number(m[6]) <= 59
+                && (!off || (Number(off[2]) <= 23 && Number(off[3]) <= 59))) {
+                const ms = Date.parse(value);
+                if (Number.isFinite(ms) && ms >= 0) return ms;
+            }
+        }
+    }
+    throw new TypeError('at time must be epoch milliseconds, an RFC 3339 instant, or a Date');
+}
+function validAtResult(data, object, wallMs) {
+    if (!exact(data, ['object_id', 'at', 'elapsed_ms', 'in_gap', 'range', 'revision'])
+        || data.object_id !== object || !isIso(data.at) || Date.parse(data.at) !== wallMs
+        || typeof data.in_gap !== 'boolean'
+        || !(data.revision === null || isRevision(data.revision))) return false;
+    if (data.elapsed_ms === null || data.range === null) return data.elapsed_ms === null && data.range === null;
+    return data.in_gap === false && isOffset(data.elapsed_ms) && record(data.range)
+        && exact(data.range, ['from_ms', 'to_ms', 'from', 'to'])
+        && isOffset(data.range.from_ms) && isOffset(data.range.to_ms) && data.range.from_ms < data.range.to_ms
+        && data.elapsed_ms >= data.range.from_ms && data.elapsed_ms < data.range.to_ms
+        && isIso(data.range.from) && isIso(data.range.to) && data.range.from < data.range.to;
+}
 function validMarker(m) {
     return exact(m, ['id', 'at_ms', 'kind'], ['at'])
         && typeof m.id === 'string' && MARKER_ID.test(m.id)
@@ -157,6 +195,64 @@ function validSnapshot(data, object) {
     if (Object.hasOwn(data, 'chapters') && !validChapters(data.chapters)) return false;
     return true;
 }
+const SEARCH_KINDS = new Set(['transcript', 'sound', 'markers']);
+const SEARCH_MAX_SPAN_MS = 30 * 24 * 60 * 60 * 1000;
+function searchQuery(opts) {
+    if (!record(opts)) throw new TypeError('search needs an options object with q');
+    const q = typeof opts.q === 'string' ? opts.q.trim() : '';
+    if (!q || q.length > 120) throw new TypeError('search.q must be 1..120 characters');
+    const query = { q };
+    if (opts.kinds !== undefined) {
+        const kinds = opts.kinds;
+        if (!Array.isArray(kinds) || !kinds.length || new Set(kinds).size !== kinds.length
+            || kinds.some((k) => typeof k !== 'string' || !SEARCH_KINDS.has(k))) {
+            throw new TypeError('search.kinds must be a nonempty subset of transcript, sound, markers');
+        }
+        query.kinds = kinds.join(',');
+    }
+    for (const name of ['from', 'to']) {
+        if (opts[name] !== undefined) {
+            if (!Number.isSafeInteger(opts[name]) || opts[name] < 0) throw new TypeError(`search.${name} must be a nonnegative integer millisecond offset`);
+            query[name] = opts[name];
+        }
+    }
+    if (query.from !== undefined && query.to !== undefined) {
+        if (query.to <= query.from) throw new TypeError('search.to must be greater than from');
+        if (query.to - query.from > SEARCH_MAX_SPAN_MS) throw new TypeError('search range must be at most 30 days');
+    }
+    if (opts.limit !== undefined) {
+        if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > 50) throw new TypeError('search.limit must be an integer between 1 and 50');
+        query.limit = opts.limit;
+    }
+    return query;
+}
+function validSearchTrack(track) {
+    if (!record(track) || !exact(track, ['available'], ['reason']) || typeof track.available !== 'boolean') return false;
+    return track.available || (typeof track.reason === 'string' && track.reason.length > 0);
+}
+function validSearchMatch(match) {
+    if (!record(match) || !isOffset(match.at_ms)) return false;
+    if (match.kind === 'transcript') return exact(match, ['kind', 'at_ms', 'end_ms', 'text'])
+        && isOffset(match.end_ms) && typeof match.text === 'string' && match.text.length <= 160;
+    if (match.kind === 'sound') return exact(match, ['kind', 'at_ms', 'end_ms', 'label'])
+        && isOffset(match.end_ms) && typeof match.label === 'string' && match.label.length <= 160;
+    if (match.kind === 'marker') return exact(match, ['kind', 'at_ms', 'marker_kind'], ['label', 'title'])
+        && (match.marker_kind === null || typeof match.marker_kind === 'string')
+        && (match.label === undefined || (typeof match.label === 'string' && match.label.length <= 160))
+        && (match.title === undefined || (typeof match.title === 'string' && match.title.length <= 160));
+    return false;
+}
+function validSearch(data, object, q) {
+    if (!exact(data, ['object_id', 'revision', 'query', 'from_ms', 'to_ms', 'tracks', 'matches', 'truncated'])) return false;
+    if (data.object_id !== object || !isRevision(data.revision) || data.query !== q) return false;
+    if (!isOffset(data.from_ms) || !isOffset(data.to_ms) || data.to_ms < data.from_ms) return false;
+    if (typeof data.truncated !== 'boolean' || !Array.isArray(data.matches) || data.matches.length > 50) return false;
+    if (!record(data.tracks) || !exact(data.tracks, ['transcript', 'sound', 'markers'])) return false;
+    return data.tracks.transcript && validSearchTrack(data.tracks.transcript)
+        && validSearchTrack(data.tracks.sound) && validSearchTrack(data.tracks.markers)
+        && data.tracks.markers.available === true
+        && data.matches.every(validSearchMatch);
+}
 function markerInput(marker) {
     if (!record(marker)) throw new TypeError('marker needs { at_ms, kind }');
     if (Object.keys(marker).some((key) => key !== 'at_ms' && key !== 'kind')) throw new TypeError('marker body must be { at_ms, kind }');
@@ -220,6 +316,23 @@ function createTimelineClient(client, sourceId) {
         get,
         /** Alias for get(). */
         snapshot: get,
+        /** The elapsed position of one wall-clock instant: inside a verified range, in a gap, or outside the anchored span. */
+        async at(time, { signal } = {}) {
+            const wallMs = wallMsOf(time);
+            const response = await call({ path: `${base}/at`, query: { at: wallMs }, signal });
+            const data = readJson(response, 'timeline at result');
+            if (!validAtResult(data, source, wallMs)) invalid(response, 'timeline at result');
+            return data;
+        },
+        /** The watchable ranges and gaps with the live edge, projected from the validated snapshot. */
+        async ranges({ signal } = {}) {
+            const snap = await get({ signal });
+            return {
+                object_id: snap.object_id, revision: snap.revision, snapshot_at: snap.snapshot_at,
+                started_at: snap.started_at, live_edge_at: snap.live_edge_at, live_edge_ms: snap.live_edge_ms,
+                ranges: snap.ranges, gaps: snap.gaps,
+            };
+        },
         /** The stitched HLS playlist for this object (application/vnd.apple.mpegurl). */
         async hls({ signal } = {}) {
             const response = await call({ path: `${base}/hls.m3u8`, responseType: 'text', signal, headers: { Accept: 'application/vnd.apple.mpegurl' } });
@@ -233,6 +346,14 @@ function createTimelineClient(client, sourceId) {
         },
         /** Creator marker writes (PUT/DELETE /v1/timelines/:objectId/markers/:markerId). */
         markers,
+        /** Consent-aware search over the object's transcript text, sound events and timeline markers. */
+        async search(opts = {}, { signal } = {}) {
+            const query = searchQuery(opts);
+            const response = await call({ path: `${base}/search`, query, signal });
+            const data = readJson(response, 'timeline search');
+            if (!validSearch(data, source, query.q)) invalid(response, 'timeline search');
+            return data;
+        },
     });
 }
 

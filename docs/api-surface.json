@@ -69,7 +69,8 @@
     },
     "analytics": {
       "object": [
-        "collect"
+        "collect",
+        "report"
       ]
     },
     "auth": {
@@ -191,6 +192,11 @@
         "createComposerClient"
       ]
     },
+    "connections": {
+      "object": [
+        "createConnectionsClient"
+      ]
+    },
     "contextFromHeaders": "function",
     "coupons": {
       "object": [
@@ -246,6 +252,7 @@
         "createEventsClient",
         "createPgInbox",
         "createPgOutbox",
+        "createPgWaits",
         "createServiceOutbox",
         "inboxSchema",
         "outboxSchema",
@@ -255,7 +262,8 @@
         "signDeliveryHeaders",
         "signDeliveryV2",
         "verifyDelivery",
-        "verifyDeliveryV2"
+        "verifyDeliveryV2",
+        "waitsSchema"
       ]
     },
     "feed": {
@@ -901,7 +909,11 @@
     "tokensPerSecond": "function"
   },
   "openvibe-sdk/analytics": {
-    "collect": "function"
+    "collect": "function",
+    "report": "function"
+  },
+  "openvibe-sdk/analytics-query": {
+    "createAnalyticsQueryClient": "function"
   },
   "openvibe-sdk/app-signin": {
     "createAppSignIn": "function",
@@ -1118,6 +1130,9 @@
     "KIND_RE": "object",
     "createConfirmationsClient": "function"
   },
+  "openvibe-sdk/connections": {
+    "createConnectionsClient": "function"
+  },
   "openvibe-sdk/consent": {
     "DEFAULT_TIMEOUT_MS": "number",
     "DEFAULT_TTL_MS": "number",
@@ -1304,6 +1319,7 @@
     "createEventsClient": "function",
     "createPgInbox": "function",
     "createPgOutbox": "function",
+    "createPgWaits": "function",
     "createServiceOutbox": "function",
     "inboxSchema": "function",
     "outboxSchema": "function",
@@ -1313,7 +1329,8 @@
     "signDeliveryHeaders": "function",
     "signDeliveryV2": "function",
     "verifyDelivery": "function",
-    "verifyDeliveryV2": "function"
+    "verifyDeliveryV2": "function",
+    "waitsSchema": "function"
   },
   "openvibe-sdk/exchange": {
     "DEFAULT_PATHS": {

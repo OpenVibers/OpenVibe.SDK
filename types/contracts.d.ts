@@ -1,4 +1,4 @@
-/* Copied verbatim from openvibe-contracts v0.355.0 generated/typescript/index.d.ts (the SDK does not
+/* Selected declarations copied verbatim from openvibe-contracts v0.483.0 generated/typescript/index.d.ts (the SDK does not
  * require the package at runtime; it is a devDependency for the tests). test/types.test.js checks
  * these against it. */
 /* eslint-disable */
@@ -2313,13 +2313,32 @@ export interface Capability {
    */
   implementedBy?: string[];
   /**
-   * Input and output contract overrides for a route when one capability covers several operations.
+   * Route-specific input and output contract overrides and request body requirements.
    */
   routeSchemas?: {
     [k: string]:
       | {
           inputSchema?: string;
           outputSchema?: string;
+          /**
+           * Whether this route requires a request body when its input contract defines one. False or omitted leaves the body optional.
+           */
+          requestBodyRequired?: boolean;
+          /**
+           * Whether this route also accepts the resource's own ticket credential (for example a Live publish ticket, Authorization: Bearer wpt_…) in place of a Network token. False or omitted keeps the route token-only.
+           */
+          ticketAuth?: boolean;
+          /**
+           * Success schema only for a resource ticket; outputSchema remains the response to ordinary credentials.
+           */
+          ticketOutputSchema?: string;
+          /**
+           * Accept the person’s bearer or session cookie alongside capability authentication, or only these person credentials.
+           */
+          personAuth?: "additional" | "only";
+          description?: string;
+          successStatus?: number;
+          errorSchema?: string;
         }
       | undefined;
   };

@@ -1,8 +1,25 @@
 # Changelog
 
-## 0.235.0 — 2026-12-20
+## 0.237.0 — 2026-12-22
 
-- SDK: add the Media owner broadcast reads client (`sdk.broadcasts().list()` / `.get()` / `.parts()` / `.health()`, R1220-0222-2): the released media.broadcast@1 snapshot, sealed parts and gaps, interruption health and the owner's newest-first list. The verified events page is not wrapped while its route stays dark without a cursor secret
+- A Contracts pin re-copies the contract types it changed (#417)
+
+## 0.236.0 — 2026-12-22
+
+- account-data: a custom export reader can say which file it cut at the row limit (#400)
+
+## 0.235.0 — 2026-12-21
+
+- SDK: add the Media owner broadcast reads client (`sdk.broadcasts().list()` / `.get()` / `.parts()` / `.health()`, R1220-0222-2): the released media.broadcast@1 snapshot, sealed parts and gaps, interruption health and the owner's newest-first list. The verified events page is not wrapped while its route stays dark without a cursor secret.
+- SDK timeline: at() wall-clock locator reads (plan-dvr) (#375)
+- SDK timeline: search() consent-aware object search client (media-brain) (#379)
+
+## 0.234.0 — 2026-12-21
+
+- SDK timeline: ranges() projection of the validated snapshot (plan-dvr) (#377)
+- SDK types: ranges-specific type assertion for the timeline projection (#394)
+- SDK connections client: linked accounts and per-site grants (restream B1) (#397)
+- SDK: the typed analytics query client (plan-analytics-1219 module 7) (#392)
 
 ## 0.233.0 — 2026-12-19
 
