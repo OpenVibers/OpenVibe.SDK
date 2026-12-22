@@ -56,6 +56,33 @@ export interface TimelineSnapshot {
     chapters?: TimelineChapters;
 }
 
+export interface TimelineAtRange {
+    from_ms: number;
+    to_ms: number;
+    from: string;
+    to: string;
+}
+
+export interface TimelineAtResult {
+    object_id: string;
+    at: string;
+    elapsed_ms: number | null;
+    in_gap: boolean;
+    range: TimelineAtRange | null;
+    revision: number | null;
+}
+
+export interface TimelineRangesResult {
+    object_id: string;
+    revision: number;
+    snapshot_at: string;
+    started_at: string | null;
+    live_edge_at: string | null;
+    live_edge_ms: number | null;
+    ranges: TimelineRange[];
+    gaps: TimelineGap[];
+}
+
 export interface TimelineMarkerInput {
     at_ms: number;
     kind: TimelineMarkerKind;
@@ -78,13 +105,62 @@ export interface TimelineMarkersClient {
     remove(id: string, opts?: { signal?: AbortSignal }): Promise<TimelineMarkerRemoveResult>;
 }
 
+export type TimelineSearchKind = 'transcript' | 'sound' | 'markers';
+
+export interface TimelineSearchTrack {
+    available: boolean;
+    reason?: string;
+}
+
+export interface TimelineSearchMatchTranscript {
+    kind: 'transcript';
+    at_ms: number;
+    end_ms: number;
+    text: string;
+}
+
+export interface TimelineSearchMatchSound {
+    kind: 'sound';
+    at_ms: number;
+    end_ms: number;
+    label: string;
+}
+
+export interface TimelineSearchMatchMarker {
+    kind: 'marker';
+    at_ms: number;
+    marker_kind: string | null;
+    label?: string;
+    title?: string;
+}
+
+export type TimelineSearchMatch = TimelineSearchMatchTranscript | TimelineSearchMatchSound | TimelineSearchMatchMarker;
+
+export interface TimelineSearchResult {
+    object_id: string;
+    revision: number;
+    query: string;
+    from_ms: number;
+    to_ms: number;
+    tracks: {
+        transcript: TimelineSearchTrack;
+        sound: TimelineSearchTrack;
+        markers: TimelineSearchTrack;
+    };
+    matches: TimelineSearchMatch[];
+    truncated: boolean;
+}
+
 export interface TimelineClient {
     readonly objectId: string;
     get(opts?: { signal?: AbortSignal }): Promise<TimelineSnapshot>;
     snapshot(opts?: { signal?: AbortSignal }): Promise<TimelineSnapshot>;
+    ranges(opts?: { signal?: AbortSignal }): Promise<TimelineRangesResult>;
     hls(opts?: { signal?: AbortSignal }): Promise<string>;
     storyboard(opts?: { signal?: AbortSignal }): Promise<string>;
+    at(time: number | string | Date, opts?: { signal?: AbortSignal }): Promise<TimelineAtResult>;
     markers: TimelineMarkersClient;
+    search(opts: { q: string; kinds?: TimelineSearchKind[]; from?: number; to?: number; limit?: number }, callOpts?: { signal?: AbortSignal }): Promise<TimelineSearchResult>;
 }
 
 export declare function createTimelineClient(client: OpenVibeClient, sourceId: string): TimelineClient;
