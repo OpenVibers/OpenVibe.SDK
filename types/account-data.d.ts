@@ -19,6 +19,10 @@ export interface AccountDataTable {
     kind?: string;
 }
 export interface ExportFile { name: string; content: unknown }
+/** A custom reader's file; `truncated: true` when it was cut at rowLimit (it read rowLimit + 1 rows). */
+export interface ExtraExportFile extends ExportFile { truncated?: boolean }
+/** What extraExport returns: the files, or the files and the names of those cut at rowLimit. */
+export type ExtraExportResult = ExtraExportFile[] | { files: ExtraExportFile[]; truncated?: string[] } | void;
 export interface ExportPart { subject: string; files: ExportFile[]; truncated: string[]; note?: string }
 export interface EraseCounts { erased: Record<string, number>; retained: Record<string, number> }
 export type AccountDataOutcome = 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | `ignored:${string}`;
@@ -38,7 +42,7 @@ export function createAccountData(opts: {
     service: string;
     /** The service's tables; telemetry_samples is covered by the SDK unless it is listed here. */
     tables: AccountDataTable[];
-    extraExport?: (db: any, subject: string) => Promise<ExportFile[] | void>;
+    extraExport?: (db: any, subject: string, opts: { rowLimit: number }) => Promise<ExtraExportResult>;
     extraErase?: (tx: any, subjects: string[], counts: EraseCounts & { add(o: Record<string, number>, kind: string, n: number): void }) => Promise<void>;
     note?: string | null;
     rowLimit?: number;
@@ -56,7 +60,7 @@ export interface UncoveredOptions {
 /** The tables with a person column (subject, owner, created_by, user_id, person) that nothing covers, sorted. */
 export function uncovered(db: any, opts?: UncoveredOptions): Promise<string[]>;
 export interface Subscriptions { topics: string[]; endpoint: string; done: Promise<boolean>; stop(): void }
-/** Create any missing Events subscription for `topics` (default TOPICS) at boot; null when a setting is missing. */
+/** Make sure each of `topics` (default TOPICS) has an enabled Events subscription at `endpoint`: counted only on Events' receipt of an enabled row there; a missing one is created, this service's own disabled one stays paused (reported, `done` false), a create accepted without a receipt is never sent again (only looked for on a retry), each topic is worked on its own, and only after a topic is confirmed are its own rows at a public /internal/ address disabled. Endpoints are logged as their origin only; a failure as its step, HTTP status and a known Events problem code only. Null when a setting is missing or the endpoint can never be delivered to. */
 export function startSubscriptions(opts: {
     eventsUrl: string; endpoint: string; secret: string; topics?: readonly string[];
     networkInternalUrl: string; clientId: string; clientSecret: string;
