@@ -166,8 +166,9 @@ async function fetchTwin(url, options = {}) {
 
 // The companion renderers clip each passage at this many characters, before escaping < and >.
 const PASSAGE_MAX = 1000;
-// A result heading names an absolute URL or a root-relative path, then an optional `(score: n)`.
-const RESULT_HEADING = /^##[ \t]+([A-Za-z][A-Za-z0-9+.-]*:\/\/\S+|\/\S*)(?:[ \t]+\(score:[ \t]*(\d+(?:\.\d+)?)\))?[ \t]*$/;
+// A result heading names an absolute URL or a root-relative path, then an optional `(score: n)`. The renderers write
+// the score with toFixed(2), so a heading scored any other way (`(score: 1)`) is passage text, not a result.
+const RESULT_HEADING = /^##[ \t]+([A-Za-z][A-Za-z0-9+.-]*:\/\/\S+|\/\S*)(?:[ \t]+\(score:[ \t]*(\d+\.\d{2}|\d+(?:\.\d+)?e\+\d+)\))?[ \t]*$/;
 const SEPARATOR = /^---[ \t]*$/;
 const WEB_HOST = /^(?:\[[0-9a-f:.]+\]|[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?)$/;
 
@@ -186,9 +187,13 @@ function closesFence(fence, line) {
     return Boolean(m && m[1][0] === fence.char && m[1].length >= fence.size);
 }
 
-/** The shortest passage the renderer could have been given for these lines (it writes < and > as entities). */
-function sourceLength(lines) {
-    return lines.join('\n').replace(/&lt;|&gt;/g, '<').length;
+/**
+ * The shortest and longest passage the renderer could have been given for these lines. It writes < and > as
+ * entities but leaves a literal `&lt;` as it is, so each entity stood for one character or for four.
+ */
+function sourceLengths(lines) {
+    const text = lines.join('\n');
+    return { min: text.replace(/&lt;|&gt;/g, '<').length, max: text.length };
 }
 
 /** A heading's target as a web URL, or null when it is a placeholder or not http(s). */
@@ -209,16 +214,22 @@ function resultUrl(head, origin) {
  *     <blank>
  *
  * Passages are free text, clipped at 1,000 characters, and may carry their own headings, URL headings, separators
- * and fences. So a result heading counts only where the layout puts one (the first heading line after the header,
- * then only straight after a `---` separator and a blank line, followed by a blank line). A fence opened in a passage
- * hides a heading only when the same fence closes within the 1,000 characters that passage could hold; a fence the
- * clip cut open ends with its passage. A heading whose target is not a web URL (a documentation placeholder such as
- * https://<host>/docs) still ends the result before it, but is dropped instead of thrown.
+ * and fences. So a result heading counts only where the layout puts one: the first heading line after the header,
+ * then only after a blank line, a `---` separator and a blank line, followed by a blank line, with no score or a
+ * two-decimal one. A `---` straight under a text line (a thematic rule under a heading, a setext underline) or a
+ * heading scored `(score: 1)` is passage text. A fence opened in a passage hides a heading only when the same fence
+ * closes within the 1,000 characters that passage could hold, and the passage before the heading cannot have been
+ * clipped: when its source could have been exactly 1,000 characters (each `&lt;`/`&gt;` read as `<` or as literal
+ * text), the clip may have cut the fence open, and the fence ends with its passage. A heading whose target is not a
+ * web URL (a documentation placeholder such as https://<host>/docs) still ends the result before it, but is dropped
+ * instead of thrown. Text that repeats the whole layout (blank, `---`, blank, a scoreless or two-decimal URL heading,
+ * blank) outside a fence is byte for byte a sibling result and reads as one: only the renderers can mark it apart.
  */
 function parseSearchMarkdown(text, origin) {
     const lines = String(text).split(/\r\n|\r|\n/);
+    // Every renderer block ends `<blank>`, `---`, `<blank>`: the line before the separator is always blank.
     const atHeading = (i, first) => RESULT_HEADING.test(lines[i]) && isBlank(lines[i + 1])
-        && (first ? i === 0 || isBlank(lines[i - 1]) : i >= 2 && isBlank(lines[i - 1]) && SEPARATOR.test(lines[i - 2]));
+        && (first ? i === 0 || isBlank(lines[i - 1]) : i >= 3 && isBlank(lines[i - 1]) && SEPARATOR.test(lines[i - 2]) && isBlank(lines[i - 3]));
     const passageStartOf = (i) => {
         let j = i + 1;
         while (j < lines.length && isBlank(lines[j])) j++;
@@ -227,15 +238,20 @@ function parseSearchMarkdown(text, origin) {
     };
     const closedWithinPassage = (fence, from, at) => {
         for (let j = at + 1; j < lines.length; j++) {
-            if (closesFence(fence, lines[j])) return sourceLength(lines.slice(from, j + 1)) <= PASSAGE_MAX;
+            if (closesFence(fence, lines[j])) return sourceLengths(lines.slice(from, j + 1)).min <= PASSAGE_MAX;
         }
         return false;
+    };
+    // The passage before a heading at `at` (it ends before the blank, `---`, blank) could be one the clip cut.
+    const mayBeClipped = (from, at) => {
+        const { min, max } = sourceLengths(lines.slice(from, Math.max(from, at - 3)));
+        return min <= PASSAGE_MAX && max >= PASSAGE_MAX;
     };
     const starts = [];
     let fence = null;
     let passageStart = 0;
     for (let i = 0; i < lines.length; i++) {
-        if (atHeading(i, starts.length === 0) && !(fence && closedWithinPassage(fence, passageStart, i))) {
+        if (atHeading(i, starts.length === 0) && !(fence && closedWithinPassage(fence, passageStart, i) && !mayBeClipped(passageStart, i))) {
             starts.push(i);
             fence = null;
             passageStart = passageStartOf(i);

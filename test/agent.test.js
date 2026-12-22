@@ -65,7 +65,7 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
         if (url.pathname === '/.well-known/search') {
             if (url.searchParams.get('q') === 'unindexed') { res.writeHead(503, { 'Retry-After': '60' }); return res.end('not indexed'); }
             res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
-            return res.end('# Search results for: "robots"\n\n## https://guide.example/abs (score: 0.95)\n\nAbsolutely positioned passage.\n\n---\n\n## /rel\n\nRelative passage with a fenced example:\n\n```md\n## /fake (score: 1)\n```\n\nAfter the fence.\n\n---\n\n## /api (score: 0.5)\n\nThe API surface.\n\n---\n');
+            return res.end('# Search results for: "robots"\n\n## https://guide.example/abs (score: 0.95)\n\nAbsolutely positioned passage.\n\n---\n\n## /rel\n\nRelative passage with a fenced example:\n\n```md\n## /fake (score: 1)\n```\n\nAfter the fence.\n\n---\n\n## /api (score: 0.50)\n\nThe API surface.\n\n---\n');
         }
         res.writeHead(404, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ code: 'not_found', detail: 'no such well-known file' }));
@@ -206,6 +206,29 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
             assert.equal(afterClip.score, 0.4, `${label}: a fence clipped at the limit does not hide the next hit`);
             assert.equal(afterClip.passage, 'Example:\n```\ncode\n```\nend.', `${label}: the placeholder heading is not folded into its neighbour`);
             assert.equal(last.score, 0.1, `${label}: a sibling after an invalid heading survives`);
+            assert.equal(last.passage, 'Last.');
+        }
+        // agent::section-after-rule-and-clipped-entities: an ordinary thematic rule straight under a heading, then
+        // a URL section heading, is not the renderers' separator (they always leave a blank line before `---`); a
+        // section heading scored `(score: 1)` is not theirs either (they write two decimals). A passage clipped at
+        // 1,000 characters of code that holds literal entities could be exactly 1,000 characters long, so its open
+        // fence ends with it and does not swallow the next result's own fence and heading.
+        const sectioned = companionSearchMarkdown('robots', [
+            { url: '/ruled', score: 0.9, snippet: '# Guide\n---\n\n## /ruled/setup\n\nSetup steps.' },
+            { url: '/scored-section', score: 0.8, snippet: 'Intro.\n\n---\n\n## /scored-section/setup (score: 1)\n\nMore steps.' },
+            { url: '/clipped-entities', score: 0.5, snippet: '```html\n' + '&lt;b&gt;'.repeat(200) },
+            { url: '/fenced-sibling', score: 0.4, snippet: 'Example:\n```\ncode\n```\nend.' },
+            { url: '/last', score: 0.1, snippet: 'Last.' },
+        ]);
+        for (const [label, body] of [['LF', sectioned], ['CRLF', sectioned.replace(/\n/g, '\r\n')]]) {
+            const out = await searchSite('https://guide.example', 'robots', { fetch: markdownFetch(body) });
+            assert.deepEqual(out.results.map((r) => r.path), ['/ruled', '/scored-section', '/clipped-entities', '/fenced-sibling', '/last'], `${label}: no section heading is a hit and no sibling is lost; got ${JSON.stringify(out.results.map((r) => r.path))}`);
+            const [ruled, scoredSection, clippedEntities, fencedSibling, last] = out.results;
+            assert.equal(ruled.passage, '# Guide\n---\n\n## /ruled/setup\n\nSetup steps.', `${label}: the rule and section heading stay in their passage`);
+            assert.equal(scoredSection.passage, 'Intro.\n\n---\n\n## /scored-section/setup (score: 1)\n\nMore steps.', `${label}: a heading not scored with two decimals is passage text`);
+            assert.equal(clippedEntities.passage, ('```html\n' + '&lt;b&gt;'.repeat(200)).slice(0, 1000), `${label}: the clipped passage is all of the clip and no more`);
+            assert.equal(fencedSibling.score, 0.4, `${label}: the fenced sibling keeps its own heading`);
+            assert.equal(fencedSibling.passage, 'Example:\n```\ncode\n```\nend.', `${label}: the fenced sibling keeps its own passage`);
             assert.equal(last.passage, 'Last.');
         }
         const onlyInvalid = await searchSite('https://guide.example', 'robots', { fetch: markdownFetch(companionSearchMarkdown('robots', [{ url: 'https://{host}/x', snippet: 'p' }, { url: 'ftp://guide.example/file', snippet: 'q' }])) });
