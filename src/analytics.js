@@ -428,4 +428,97 @@ function collect(options = {}) {
     });
 }
 
-module.exports = { collect };
+// What a mounted router's prefix may say without a declaration: words that are the same for everybody. Express gives the prefix as
+// it was requested ("/u/alex/clips"), so any other segment could be a name or an id and is written ":mount".
+const FIXED = /^(?:api|v\d{1,2}|auth|oauth|internal|admin|docs|help|hooks|webhooks|feed|feeds|mcp|embed|frame|public|legal|shared|settings|account|search|status)$/i;
+// Files every site has at one address; usually served by middleware, which leaves no route behind.
+const FILES = /^\/(?:openapi\.json|llms(?:-full)?\.txt|robots\.txt|sitemap(?:-index)?\.xml|(?:feed|atom|rss)\.(?:xml|json)|favicon\.ico|site\.webmanifest|manifest\.json|index\.html\.md)$/;
+
+/** "/:id(\\d+)" → "/:id", "/:page?" → "/:page": the name says it, the pattern is not a label. */
+function plainTemplate(path) {
+    let out = '', depth = 0;
+    for (const c of path) {
+        if (c === '(') depth++;
+        else if (c === ')') depth--;
+        else if (!depth && c !== '?') out += c;
+    }
+    return out;
+}
+
+const segments = (path) => path.split('/').filter(Boolean);
+const fits = (template, path) => {
+    const t = segments(template), p = segments(path);
+    return t.length === p.length && t.every((part, i) => part.startsWith(':') || part.toLowerCase() === p[i].toLowerCase());
+};
+
+/**
+ * The full template a request matched, its mount prefix included: "/api/v1/items/:id". `mounts` are the prefixes the app mounts
+ * routers at, as it wrote them ("/u/:name"). Null when nothing matched (never a guess from the address).
+ */
+function routeOf(req, mounts = []) {
+    const input = req.originalUrl ?? req.url;
+    const path = typeof input === 'string' && input.length <= MAX_URL ? input.split('?', 1)[0] : '';
+    let own = req.route?.path;
+    const base = typeof req.baseUrl === 'string' ? req.baseUrl : '';
+    if (own == null) return FILES.test(path) ? path : null;
+    if (Array.isArray(own)) {
+        const rest = path.slice(base.length) || '/';
+        const names = own.filter((one) => typeof one === 'string').map(plainTemplate);
+        own = names.find((one) => fits(one, rest)) ?? null;
+    }
+    if (typeof own !== 'string') return null;
+    const declared = mounts.find((one) => fits(one, base));
+    const prefix = declared ? segments(declared) : segments(base).map((part) => (FIXED.test(part) ? part.toLowerCase() : ':mount'));
+    return `/${[...prefix, ...segments(plainTemplate(own))].join('/')}`;
+}
+
+/** The visitor's address only when the app's own `trust proxy` accepted one. The socket's peer is our nginx, the same for everybody. */
+function proxiedIp(req) {
+    return Array.isArray(req.ips) && req.ips.length && typeof req.ip === 'string' && req.ip ? req.ip : null;
+}
+
+/**
+ * Everything a service needs to count its own requests, in one call:
+ *
+ *   const traffic = analytics.forService({ service: 'Tips', baseUrl, networkUrl, clientId, clientSecret, mounts: ['/u/:name'] });
+ *   if (traffic) app.use(traffic);                    // before the routes
+ *   close: [() => db.close(), () => traffic?.stop()]  // never longer than stopMs
+ *
+ * Null, and nothing mounted, when ANALYTICS_INGEST_URL is unset, in a restore drill, or when a credential or the visitor key is
+ * missing (said once in the log: counting never stops a service from starting).
+ */
+function forService(options = {}) {
+    const { service, baseUrl, networkUrl, clientId, clientSecret, env = process.env, log = console, drill = false, mounts = [], stopMs = 1000,
+        clientIp = proxiedIp, describe, fetch: fetchImpl, ...rest } = options;
+    const ingestUrl = options.ingestUrl ?? env.ANALYTICS_INGEST_URL;
+    if (!ingestUrl || drill) return null;
+    const off = (why) => { log.warn(`[${service || 'analytics'}] request analytics is off: ${why}`); return null; };
+    if (!networkUrl || !clientId || !clientSecret) return off(`no ${!networkUrl ? 'Network address' : 'service credentials'} to send with`);
+    const deadline = limit(stopMs, 1, 5000, 'stopMs');
+    let traffic;
+    try {
+        const { serviceAuth } = require('openvibe-contracts');
+        const tokens = serviceAuth.createTokenClient({
+            tokenUrl: `${String(networkUrl).replace(/\/+$/, '')}/oauth/token`, clientId, clientSecret,
+            audience: 'openvibe.network', scope: 'network.analytics.ingest', ...(fetchImpl ? { fetchImpl } : {}),
+        });
+        traffic = collect({
+            ...rest, ingestUrl, clientIp, visitorKey: options.visitorKey ?? env.ANALYTICS_VISITOR_KEY ?? '',
+            site: options.site ?? new URL(baseUrl).hostname, ...(fetchImpl ? { fetch: fetchImpl } : {}),
+            describeRequest: (req, res) => ({ route: routeOf(req, mounts), ...readTrusted(describe, req, res) }),
+            getServiceToken: async () => /^Bearer (\S+)$/.exec((await tokens.authHeaders()).Authorization || '')?.[1],
+        });
+    } catch (err) {
+        return off(err.message);
+    }
+    const finish = traffic.stop;
+    let stopping;
+    // A slow ingest never holds the database's close: what is not sent by then is dropped.
+    traffic.stop = () => (stopping ??= new Promise((resolve) => {
+        const timer = setTimeout(resolve, deadline);
+        finish().then(noop, noop).then(() => { clearTimeout(timer); resolve(); });
+    }));
+    return traffic;
+}
+
+module.exports = { collect, forService };
