@@ -536,6 +536,27 @@ stops in `stop`, and requiring the kit starts nothing.
 
 ### Request analytics (server)
 
+A service uses `forService`: one call that holds what every site would otherwise wire (and get wrong) by itself.
+
+```js
+const traffic = analytics.forService({
+    service: 'Tips', baseUrl: config.baseUrl, networkUrl: config.networkInternalUrl,
+    clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+    mounts: ['/u/:name'],                    // routers mounted at a prefix with a parameter
+    drill: config.drill,
+});
+if (traffic) app.use(traffic);               // before the routes
+// at shutdown, after the database: () => traffic?.stop()   (never longer than stopMs, 1 s)
+```
+
+It is null, with nothing mounted, when `ANALYTICS_INGEST_URL` is unset or in a restore drill, and null with one log line when the
+credentials or the visitor key are missing. Visitors are told apart only by an address the app's own `trust proxy` accepted; a
+direct request has none. Labels are the full matched template with its mount prefix (`/api/v1/items/:id`), aliases and mounts
+resolve as Express 4 matched them (its parameter rules and the router's own case and trailing-slash settings), and a prefix segment
+that could be a name is written `:mount` until the app declares it in `mounts` (as written, an array mount like `app.use(['/shops', '/stores'], router)` too: each request is labelled with the path that matched). `describe` labels what no route served. Every token
+ingest refuses (401) is dropped; the batch is sent once more with a new one. Past `stopMs` nothing is sent and nothing unsent is
+kept. Everything below is `collect`, which it is built on.
+
 This is traffic and usage analytics, separate from the aggregate operational telemetry above. Mount it
 before routes (and before response compression if counting compressed body bytes):
 

@@ -70,6 +70,7 @@
     "analytics": {
       "object": [
         "collect",
+        "forService",
         "report"
       ]
     },
@@ -905,6 +906,7 @@
   },
   "openvibe-sdk/analytics": {
     "collect": "function",
+    "forService": "function",
     "report": "function"
   },
   "openvibe-sdk/analytics-query": {
