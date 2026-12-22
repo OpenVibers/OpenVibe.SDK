@@ -68,6 +68,44 @@ function validGap(g) {
         && isOffset(g.from_ms) && isOffset(g.to_ms) && g.from_ms < g.to_ms
         && validWallPair(g) && (g.reason === 'restart' || g.reason === 'unavailable');
 }
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})$/;
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+// Epoch milliseconds, a strict RFC 3339 instant, or a Date — canonicalised to epoch ms for the
+// /at query. Calendar overflow (2026-02-30) is refused here instead of rolling over.
+function wallMsOf(value) {
+    if (value instanceof Date) {
+        const ms = value.getTime();
+        if (Number.isFinite(ms) && ms >= 0) return ms;
+    } else if (typeof value === 'number') {
+        if (isOffset(value)) return value;
+    } else if (typeof value === 'string') {
+        const m = RFC3339.exec(value);
+        if (m) {
+            const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+            const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+            const off = /([+-])(\d{2}):(\d{2})/.exec(m[8]);
+            if (mo >= 1 && mo <= 12 && d >= 1 && d <= MONTH_DAYS[mo - 1] + (mo === 2 && leap ? 1 : 0)
+                && Number(m[4]) <= 23 && Number(m[5]) <= 59 && Number(m[6]) <= 59
+                && (!off || (Number(off[2]) <= 23 && Number(off[3]) <= 59))) {
+                const ms = Date.parse(value);
+                if (Number.isFinite(ms) && ms >= 0) return ms;
+            }
+        }
+    }
+    throw new TypeError('at time must be epoch milliseconds, an RFC 3339 instant, or a Date');
+}
+function validAtResult(data, object, wallMs) {
+    if (!exact(data, ['object_id', 'at', 'elapsed_ms', 'in_gap', 'range', 'revision'])
+        || data.object_id !== object || !isIso(data.at) || Date.parse(data.at) !== wallMs
+        || typeof data.in_gap !== 'boolean'
+        || !(data.revision === null || isRevision(data.revision))) return false;
+    if (data.elapsed_ms === null || data.range === null) return data.elapsed_ms === null && data.range === null;
+    return data.in_gap === false && isOffset(data.elapsed_ms) && record(data.range)
+        && exact(data.range, ['from_ms', 'to_ms', 'from', 'to'])
+        && isOffset(data.range.from_ms) && isOffset(data.range.to_ms) && data.range.from_ms < data.range.to_ms
+        && data.elapsed_ms >= data.range.from_ms && data.elapsed_ms < data.range.to_ms
+        && isIso(data.range.from) && isIso(data.range.to) && data.range.from < data.range.to;
+}
 function validMarker(m) {
     return exact(m, ['id', 'at_ms', 'kind'], ['at'])
         && typeof m.id === 'string' && MARKER_ID.test(m.id)
@@ -220,6 +258,14 @@ function createTimelineClient(client, sourceId) {
         get,
         /** Alias for get(). */
         snapshot: get,
+        /** The elapsed position of one wall-clock instant: inside a verified range, in a gap, or outside the anchored span. */
+        async at(time, { signal } = {}) {
+            const wallMs = wallMsOf(time);
+            const response = await call({ path: `${base}/at`, query: { at: wallMs }, signal });
+            const data = readJson(response, 'timeline at result');
+            if (!validAtResult(data, source, wallMs)) invalid(response, 'timeline at result');
+            return data;
+        },
         /** The watchable ranges and gaps with the live edge, projected from the validated snapshot. */
         async ranges({ signal } = {}) {
             const snap = await get({ signal });
