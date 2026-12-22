@@ -188,6 +188,8 @@
     },
     "connections": {
       "object": [
+        "NEXT_STEPS",
+        "STATUSES",
         "createConnectionsClient"
       ]
     },
@@ -1119,6 +1121,17 @@
     "createConfirmationsClient": "function"
   },
   "openvibe-sdk/connections": {
+    "NEXT_STEPS": {
+      "object": [
+        "authorized",
+        "disabled",
+        "error",
+        "needs_sign_in",
+        "unconfigured",
+        "unknown"
+      ]
+    },
+    "STATUSES": "array",
     "createConnectionsClient": "function"
   },
   "openvibe-sdk/consent": {

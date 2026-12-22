@@ -32,6 +32,13 @@ const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PLATFORM_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const SITE_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const STATES = ['linked', 'needs_sign_in', 'error', 'disabled'];
+// What a connection can do right now (Network connections.linkStatusOf): every status carries the one plain
+// next step a person or site should offer. Unrecognised stored states are unknown, never authorized.
+const STATUSES = Object.freeze(['authorized', 'needs_sign_in', 'error', 'disabled', 'unconfigured', 'unknown']);
+const NEXT_STEPS = Object.freeze({
+    authorized: 'none', needs_sign_in: 'sign_in_again', error: 'sign_in_again', disabled: 'turn_on',
+    unconfigured: 'wait_for_operator', unknown: 'sign_in_again',
+});
 
 function requiredSubject(value) {
     if (typeof value !== 'string' || !SUBJECT_RE.test(value)) throw new TypeError('connections: subject is a usr_ subject id');
@@ -171,4 +178,4 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
     };
 }
 
-module.exports = { createConnectionsClient };
+module.exports = { createConnectionsClient, STATUSES, NEXT_STEPS };

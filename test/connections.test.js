@@ -8,7 +8,7 @@ const http = require('http');
 const crypto = require('node:crypto');
 const { serviceAuth } = require('openvibe-contracts');
 const { createClient } = require('../src/core');
-const { createConnectionsClient } = require('../src/connections');
+const { createConnectionsClient, STATUSES, NEXT_STEPS } = require('../src/connections');
 
 (async () => {
     const seen = [];
@@ -198,6 +198,12 @@ const { createConnectionsClient } = require('../src/connections');
         }
         const aborted = AbortSignal.abort();
         await assert.rejects(reloaded.remove(7, { signal: aborted }), { code: 'sdk.aborted' });
+        assert.deepStrictEqual([...STATUSES], ['authorized', 'needs_sign_in', 'error', 'disabled', 'unconfigured', 'unknown']);
+        assert.ok(Object.isFrozen(STATUSES) && Object.isFrozen(NEXT_STEPS));
+        assert.deepStrictEqual({ ...NEXT_STEPS }, {
+            authorized: 'none', needs_sign_in: 'sign_in_again', error: 'sign_in_again', disabled: 'turn_on',
+            unconfigured: 'wait_for_operator', unknown: 'sign_in_again',
+        });
         console.log('connections: ok');
     } finally {
         server.close();
