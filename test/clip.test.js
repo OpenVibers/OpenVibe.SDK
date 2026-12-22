@@ -24,7 +24,11 @@ async function runSuite(mod, label) {
     const { createClient } = mod;
     const isErr = (e, code, status) => e && e.name === 'OpenVibeError' && e.code === code && (status === undefined || e.status === status);
     const createClipClient = (mod.clip && mod.clip.createClipClient) || clipModule.createClipClient;
-    const clipsOf = (c) => createClipClient(c);
+    assert.strictEqual(typeof createClipClient, 'function', `${label}: the entry exports createClipClient`);
+    const clipsOf = (c) => {
+        assert.ok(c.clips && typeof c.clips.create === 'function' && typeof c.clips.status === 'function', `${label}: client.clips is bound`);
+        return c.clips;
+    };
     const makeClient = (reply) => {
         const seen = [];
         const client = createClient({
@@ -38,6 +42,9 @@ async function runSuite(mod, label) {
     // createClipClient(client): create with elapsed ms and UTC, then status.
     {
         const { client, seen } = makeClient((req) => json(req.url.endsWith('/v1/clips') ? accepted() : ready(), req.url.endsWith('/v1/clips') ? 202 : 200));
+        const standalone = createClipClient(client);
+        assert.strictEqual(await standalone.create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }).then((r) => r.clip_object_id), CLIP, 'createClipClient(client) works directly');
+        seen.length = 0;
         const out = await clipsOf(client).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 });
         assert.deepStrictEqual(out, accepted());
         assert.strictEqual(new URL(seen[0].url).origin + new URL(seen[0].url).pathname, 'https://media.example/v1/clips');
@@ -112,11 +119,61 @@ async function runSuite(mod, label) {
         await assert.rejects(clipsOf(client).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => isErr(e, 'timeline.window_unavailable', 422));
     }
 
-    console.log(`clip sdk (${label}): createClipClient create(ELAPSED/UTC)+status, generated Idempotency-Key, local validation, strict response checks pass`);
+    console.log(`clip sdk (${label}): createClipClient create(ELAPSED/UTC)+status, client.clips, generated Idempotency-Key, local validation, strict response checks pass`);
+}
+
+async function typeCheck() {
+    const ts = require('typescript');
+    const os = require('node:os');
+    const path = require('node:path');
+    const fs = require('node:fs');
+    const ROOT = path.join(__dirname, '..');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-clip-types-'));
+    try {
+        const fixture = path.join(dir, 'fixture.ts');
+        const imp = (name) => path.join(ROOT, 'types', name).split(path.sep).join('/');
+        fs.writeFileSync(fixture, [
+            `import { createClient, OpenVibeClient } from '${imp('core')}';`,
+            `import { createClipClient, ClipClient, ClipResult } from '${imp('clip')}';`,
+            `import * as root from '${imp('index')}';`,
+            `import * as bundle from '${imp('bundle')}';`,
+            `declare const c: OpenVibeClient;`,
+            `const api: ClipClient = createClipClient(c);`,
+            `const direct: ClipClient = c.clips;`,
+            `const r: Promise<ClipResult> = api.create({ object_id: 'med_00000000000000000000000000', from_ms: 0, to_ms: 5 });`,
+            `const s: Promise<ClipResult> = c.clips.status('med_11111111111111111111111111');`,
+            `const t: typeof createClipClient = root.clip.createClipClient;`,
+            `const u: typeof createClipClient = bundle.clip.createClipClient;`,
+            `const created = createClient();`,
+            `const bound: ClipClient = created.clips;`,
+            `// @ts-expect-error ClipCreateRequest needs one window axis`,
+            `api.create({ object_id: 'med_00000000000000000000000000' });`,
+            `void [api, direct, r, s, t, u, bound];`,
+        ].join('\n'));
+        const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+        const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+        assert.deepStrictEqual(diags, [], 'the clip declarations compile through the core, subpath, root and bundle types');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 (async () => {
-    await runSuite(require('../src/core'), 'cjs');
+    const cjs = require('../src/clip');
+    const index = require('../index.js');
+    const browserEntry = require('../browser.js');
+    const subpath = require('openvibe-sdk/clip');
+    assert.strictEqual(subpath.createClipClient, cjs.createClipClient, 'require("openvibe-sdk/clip") shares the CJS client');
+    assert.strictEqual(index.clip.createClipClient, cjs.createClipClient, 'index.js re-exports clip');
+    assert.strictEqual(browserEntry.clip.createClipClient, cjs.createClipClient, 'browser.js re-exports clip');
+    await runSuite({ ...require('../src/core'), clip: index.clip }, 'cjs root');
     const browser = await import('../browser/openvibe-sdk.mjs');
+    assert.strictEqual(typeof browser.clip.createClipClient, 'function', 'the browser bundle re-exports clip');
     await runSuite(browser, 'browser');
+    const esmSubpath = await import('openvibe-sdk/clip');
+    const esmClip = await import('../esm/clip.mjs');
+    const esmRoot = await import('../esm/index.mjs');
+    assert.strictEqual(esmSubpath.createClipClient, cjs.createClipClient, 'import("openvibe-sdk/clip") shares the CJS client');
+    assert.strictEqual(esmClip.createClipClient, cjs.createClipClient, 'esm/clip.mjs shares the CJS client');
+    assert.strictEqual(esmRoot.clip.createClipClient, cjs.createClipClient, 'esm/index.mjs re-exports clip');
+    await typeCheck();
+    console.log('clip types: declarations compile for the core client, subpath, root and browser bundle');
 })().catch((err) => { console.error(err); process.exit(1); });
