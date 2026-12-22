@@ -193,3 +193,44 @@ export interface ServiceOutbox {
 }
 export declare function createServiceOutbox(opts: ServiceOutboxOptions): ServiceOutbox;
 export declare function inboxSchema(table?: string): string;
+
+/** A durable wait (createPgWaits): a parked record that wakes once on a verified event, a time, or the person. */
+export interface EventWait {
+    id: string;
+    owner: string;
+    ref: string | null;
+    kind: 'event' | 'time';
+    until: { topic: string; from: string | null } | { at: string };
+    filter: Record<string, string | number | boolean | Array<string | number | boolean>>;
+    deadline_at: string;
+    on_timeout: 'ask' | 'retry' | 'fail';
+    line: string;
+    status: 'waiting' | 'woken' | 'timed_out' | 'cancelled';
+    woken_by: { by: 'event'; event_id: string; event_type: string; at: string } | { by: 'person' | 'time'; at: string } | null;
+    created_at: string;
+    updated_at: string;
+    finished_at: string | null;
+}
+export interface PgWaits {
+    create(input: {
+        owner: string;
+        ref?: string | null;
+        until: { topic: string; from?: string } | { at: string };
+        filter?: EventWait['filter'] | null;
+        timeoutMs?: number;
+        onTimeout?: 'ask' | 'retry' | 'fail';
+        line: string;
+    }): Promise<EventWait>;
+    /** Offer one event whose delivery was verified; resolves to the waits it woke, each once. */
+    offer(envelope: { event_id: string; event_type: string; timestamp?: string; [k: string]: unknown }): Promise<EventWait[]>;
+    expire(opts?: { limit?: number }): Promise<EventWait[]>;
+    wake(owner: string, id: string): Promise<EventWait | null>;
+    cancel(owner: string, id: string): Promise<EventWait | null>;
+    get(owner: string, id: string): Promise<EventWait | null>;
+    list(owner: string, opts?: { open?: boolean; limit?: number }): Promise<EventWait[]>;
+    topics(): Promise<string[]>;
+    schema(): string;
+    ensureSchema(): Promise<unknown>;
+}
+export declare function createPgWaits(db: import('./db').Db, opts?: { table?: string; now?: () => number; minMs?: number; maxMs?: number; perOwner?: number }): PgWaits;
+export declare function waitsSchema(table?: string): string;
