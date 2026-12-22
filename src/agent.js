@@ -164,6 +164,98 @@ async function fetchTwin(url, options = {}) {
     };
 }
 
+// The companion renderers clip each passage at this many characters, before escaping < and >.
+const PASSAGE_MAX = 1000;
+// A result heading names an absolute URL or a root-relative path, then an optional `(score: n)`.
+const RESULT_HEADING = /^##[ \t]+([A-Za-z][A-Za-z0-9+.-]*:\/\/\S+|\/\S*)(?:[ \t]+\(score:[ \t]*(\d+(?:\.\d+)?)\))?[ \t]*$/;
+const SEPARATOR = /^---[ \t]*$/;
+const WEB_HOST = /^(?:\[[0-9a-f:.]+\]|[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?)$/;
+
+const isBlank = (line) => line === undefined || line.trim() === '';
+
+/** A CommonMark fence opener (up to three spaces, then three or more backticks or tildes), or null. */
+function fenceOpener(line) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!m || (m[1][0] === '`' && m[2].includes('`'))) return null;
+    return { char: m[1][0], size: m[1].length };
+}
+
+/** Only a run of the same character, at least as long, with nothing after it, closes a fence. */
+function closesFence(fence, line) {
+    const m = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+    return Boolean(m && m[1][0] === fence.char && m[1].length >= fence.size);
+}
+
+/** The shortest passage the renderer could have been given for these lines (it writes < and > as entities). */
+function sourceLength(lines) {
+    return lines.join('\n').replace(/&lt;|&gt;/g, '<').length;
+}
+
+/** A heading's target as a web URL, or null when it is a placeholder or not http(s). */
+function resultUrl(head, origin) {
+    let url;
+    try { url = new URL(head, origin); } catch { return null; }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    return WEB_HOST.test(url.hostname) ? url : null;
+}
+
+/**
+ * Parse a /.well-known/search Markdown answer. The companion renderers (OpenVibe.Shared, OpenVibe.Network and
+ * OpenVibe.Search) write, after the `# Search results` header, one block per result:
+ *
+ *     ## <URL or /path>[ (score: n)]
+ *     <blank>  [**title**  <blank>]  [passage  <blank>]
+ *     ---
+ *     <blank>
+ *
+ * Passages are free text, clipped at 1,000 characters, and may carry their own headings, URL headings, separators
+ * and fences. So a result heading counts only where the layout puts one (the first heading line after the header,
+ * then only straight after a `---` separator and a blank line, followed by a blank line). A fence opened in a passage
+ * hides a heading only when the same fence closes within the 1,000 characters that passage could hold; a fence the
+ * clip cut open ends with its passage. A heading whose target is not a web URL (a documentation placeholder such as
+ * https://<host>/docs) still ends the result before it, but is dropped instead of thrown.
+ */
+function parseSearchMarkdown(text, origin) {
+    const lines = String(text).split(/\r\n|\r|\n/);
+    const atHeading = (i, first) => RESULT_HEADING.test(lines[i]) && isBlank(lines[i + 1])
+        && (first ? i === 0 || isBlank(lines[i - 1]) : i >= 2 && isBlank(lines[i - 1]) && SEPARATOR.test(lines[i - 2]));
+    const passageStartOf = (i) => {
+        let j = i + 1;
+        while (j < lines.length && isBlank(lines[j])) j++;
+        if (/^\*\*.*\*\*$/.test(lines[j] || '') && isBlank(lines[j + 1])) for (j++; j < lines.length && isBlank(lines[j]); j++);
+        return j;
+    };
+    const closedWithinPassage = (fence, from, at) => {
+        for (let j = at + 1; j < lines.length; j++) {
+            if (closesFence(fence, lines[j])) return sourceLength(lines.slice(from, j + 1)) <= PASSAGE_MAX;
+        }
+        return false;
+    };
+    const starts = [];
+    let fence = null;
+    let passageStart = 0;
+    for (let i = 0; i < lines.length; i++) {
+        if (atHeading(i, starts.length === 0) && !(fence && closedWithinPassage(fence, passageStart, i))) {
+            starts.push(i);
+            fence = null;
+            passageStart = passageStartOf(i);
+            continue;
+        }
+        if (!starts.length) continue;
+        if (fence) { if (closesFence(fence, lines[i])) fence = null; } else fence = fenceOpener(lines[i]);
+    }
+    const results = [];
+    starts.forEach((start, k) => {
+        const [, head, score] = RESULT_HEADING.exec(lines[start]);
+        const url = resultUrl(head, origin);
+        if (!url) return;
+        const end = k + 1 < starts.length ? starts[k + 1] : lines.length;
+        const passage = lines.slice(start + 1, end).join('\n').replace(/\n---\s*$/, '').trim();
+        results.push({ path: url.pathname + url.search, url: url.href, score: score != null ? Number(score) : null, passage });
+    });
+    return results;
+}
+
 async function searchSite(host, q, options = {}) {
     const origin = originOf(host);
     const fetchImpl = fetchImplOf(options);
@@ -181,26 +273,7 @@ async function searchSite(host, q, options = {}) {
     }
     if (!res.ok) throw OpenVibeError.fromResponse({ status: res.status, body: await readBodySafe(res), method: 'GET', url });
     if (isNotMarkdown(res.headers.get('content-type'))) throw badResponse(`agent: ${origin} answered ${res.headers.get('content-type')}, not Markdown search results`, res.status, url);
-    const text = await readTextOrThrow(res, url);
-    // Result headings carry the result URL — absolute (`## https://site/guide (score: 0.95)`) in
-    // the companion renderers, root-relative in others. Only those start a new result: an
-    // ordinary `## Heading` inside a passage, or one inside a fenced example, stays in the passage.
-    const HEADING = /^##\s+(https?:\/\/\S+|\/\S*)(?:\s+\(score:\s*([0-9.]+)\))?[ \t]*$/;
-    const lines = text.split('\n');
-    const hits = [];
-    let inFence = false;
-    lines.forEach((line, index) => {
-        if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
-        if (inFence) return;
-        const m = HEADING.exec(line);
-        if (m) hits.push({ index, head: m[1], score: m[2] });
-    });
-    const results = hits.map((h, i) => {
-        const end = i + 1 < hits.length ? hits[i + 1].index : lines.length;
-        const passage = lines.slice(h.index + 1, end).join('\n').replace(/\n---\s*$/, '').trim();
-        const url = new URL(h.head, origin);
-        return { path: url.pathname + url.search, url: url.href, score: h.score != null ? Number(h.score) : null, passage };
-    });
+    const results = parseSearchMarkdown(await readTextOrThrow(res, url), origin);
     return { host: origin, query, indexed: true, results, retryAfter: null };
 }
 

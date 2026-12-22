@@ -8,6 +8,23 @@ const { discover, fetchTwin, searchSite } = require('../src/agent');
 
 const MANIFEST = { id: 'guide', name: 'Guide', home: 'https://guide.example/', openapi: 'https://guide.example/openapi.json', docs: 'https://guide.example/docs', mcp: { url: 'https://guide.example/mcp' } };
 const CATALOG = { linkset: [{ anchor: 'https://guide.example/', 'service-desc': [{ href: 'https://guide.example/openapi.json', type: 'application/vnd.oai.openapi+json' }], search: [{ href: '/.well-known/search' }], self: [{ href: 'https://guide.example/' }] }] };
+// The result loop the three companion renderers share (OpenVibe.Shared agent-layer searchMarkdown,
+// OpenVibe.Network search-facade and OpenVibe.Search agent-search): heading, title, clipped passage, separator.
+function companionSearchMarkdown(query, results) {
+    const lines = [`# Search results for: "${query.replace(/"/g, '\\"')}"`, ''];
+    for (const r of results) {
+        const n = r.score === null || r.score === undefined || r.score === '' ? NaN : Number(r.score);
+        const score = Number.isFinite(n) ? ` (score: ${Math.max(0, n).toFixed(2)})` : '';
+        const title = String(r.title || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+        const passage = String(r.snippet || r.summary || '').replace(/\r\n?/g, '\n').trim().slice(0, 1000).replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        lines.push(`## ${r.url}${score}`, '');
+        if (title) lines.push(`**${title.replace(/[*_`\[\]]/g, '\\$&')}**`, '');
+        if (passage) lines.push(passage, '');
+        lines.push('---', '');
+    }
+    return lines.join('\n');
+}
+
 const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupdated: "2026-12-20"\nsignal: search=yes, ai-input=yes, ai-train=yes\ntokens: 42\n---\n\n# Guide\n\nHello from the twin.\n`;
 
 (async () => {
@@ -159,6 +176,41 @@ const TWIN = `---\ntitle: "Guide"\ncanonical: "https://guide.example/guide"\nupd
             await assert.rejects(() => searchSite(`http://${portalHost}`, 'json'), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.bad_response', 'JSON search answers are not accepted as Markdown');
             await assert.rejects(() => searchSite(`http://${portalHost}`, 'truncated'), (err) => err.name === 'OpenVibeError' && err.code === 'sdk.network_error', 'an interrupted search body is a typed network error');
         } finally { await new Promise((resolve) => portal.close(resolve)); }
+        // What the three companion renderers (Shared, Network and Search /.well-known/search) emit:
+        // their passages are free text, clipped at 1,000 characters, and may carry their own
+        // headings, URL headings and fences. Only the renderer's own result headings are hits.
+        const companion = companionSearchMarkdown('robots', [
+            { url: 'https://guide.example/abs', score: 0.9, title: 'Abs', snippet: 'Intro.\n\n## https://example.com/changelog\n\nAn ordinary URL heading.\n\n### /nested (score: 1)\n\n## /also-ordinary\n\nStill the same passage.' },
+            { url: '/rel', snippet: 'Relative.' },
+            { url: '/balanced', score: 0.8, snippet: 'A balanced fence:\n```md\n---\n\n## /fake-in-balanced (score: 1)\n\nexample\n```\nAfter it.' },
+            { url: '/mixed', score: 0.7, snippet: 'Mixed and shorter markers:\n````md\n```\n## /fake-shorter (score: 1)\n~~~\n## /fake-mixed\n````\nAfter it.' },
+            { url: '/clipped', score: 0.5, snippet: '```js\n' + 'x'.repeat(2000) },
+            { url: '/after-clip', score: 0.4, snippet: 'Example:\n```\ncode\n```\nend.' },
+            { url: 'https://<host>/docs/guide', score: 0.3, snippet: 'A documentation placeholder, not a URL.' },
+            { url: '/last', score: 0.1, snippet: 'Last.' },
+        ]);
+        const markdownFetch = (body) => async () => new Response(body, { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } });
+        const EXPECTED = ['/abs', '/rel', '/balanced', '/mixed', '/clipped', '/after-clip', '/last'];
+        for (const [label, body] of [['LF', companion], ['CRLF', companion.replace(/\n/g, '\r\n')]]) {
+            const out = await searchSite('https://guide.example', 'robots', { fetch: markdownFetch(body) });
+            assert.deepEqual(out.results.map((r) => r.path), EXPECTED, `${label}: only the renderer's own headings are hits; got ${JSON.stringify(out.results.map((r) => r.path))}`);
+            const [abs, rel, balanced, mixed, clipped, afterClip, last] = out.results;
+            assert.equal(abs.url, 'https://guide.example/abs', `${label}: an absolute heading keeps its URL`);
+            assert.equal(abs.score, 0.9);
+            assert.ok(abs.passage.includes('## https://example.com/changelog') && abs.passage.includes('### /nested (score: 1)') && abs.passage.includes('## /also-ordinary') && abs.passage.endsWith('Still the same passage.'), `${label}: ordinary and nested headings stay in the passage: ${abs.passage}`);
+            assert.equal(rel.url, 'https://guide.example/rel', `${label}: a relative heading resolves against the origin`);
+            assert.equal(rel.score, null);
+            assert.ok(balanced.passage.includes('## /fake-in-balanced (score: 1)') && balanced.passage.endsWith('After it.'), `${label}: a balanced fence keeps its separator and heading: ${balanced.passage}`);
+            assert.ok(mixed.passage.includes('## /fake-shorter (score: 1)') && mixed.passage.includes('## /fake-mixed') && mixed.passage.endsWith('After it.'), `${label}: mixed and shorter fence markers are not hits: ${mixed.passage}`);
+            assert.equal(clipped.passage, '```js\n' + 'x'.repeat(994), `${label}: the clipped passage is all of the clip and no more`);
+            assert.equal(afterClip.score, 0.4, `${label}: a fence clipped at the limit does not hide the next hit`);
+            assert.equal(afterClip.passage, 'Example:\n```\ncode\n```\nend.', `${label}: the placeholder heading is not folded into its neighbour`);
+            assert.equal(last.score, 0.1, `${label}: a sibling after an invalid heading survives`);
+            assert.equal(last.passage, 'Last.');
+        }
+        const onlyInvalid = await searchSite('https://guide.example', 'robots', { fetch: markdownFetch(companionSearchMarkdown('robots', [{ url: 'https://{host}/x', snippet: 'p' }, { url: 'ftp://guide.example/file', snippet: 'q' }])) });
+        assert.deepEqual(onlyInvalid.results, [], 'placeholder and non-web headings are dropped, never thrown as a raw TypeError');
+
         console.log('sdk agent: discover/fetchTwin/searchSite round-trip on a fixture host passed');
     } finally { await new Promise((resolve) => server.close(resolve)); }
 })().catch((err) => { console.error(err); process.exitCode = 1; });
