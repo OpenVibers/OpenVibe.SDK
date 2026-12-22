@@ -11,7 +11,7 @@
   },
   "openvibe-sdk/events": {
     "frozen": ["appSource", "createAppEvents", "createEventsClient", "parseDelivery", "projectKey", "signDeliveryHeaders", "signDeliveryV2", "verifyDeliveryV2"],
-    "platform": ["createPgInbox", "createPgOutbox", "createServiceOutbox", "inboxSchema", "outboxSchema"],
+    "platform": ["createPgInbox", "createPgOutbox", "createPgWaits", "createServiceOutbox", "inboxSchema", "outboxSchema", "waitsSchema"],
     "leaving": ["signDelivery", "verifyDelivery"]
   },
   "openvibe-sdk/db": {
