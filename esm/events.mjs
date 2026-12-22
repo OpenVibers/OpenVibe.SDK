@@ -4,6 +4,6 @@ import cjs from '../src/events.js';
 export const {
     createEventsClient, verifyDelivery, signDelivery, parseDelivery, createPgOutbox, createPgInbox,
     outboxSchema, inboxSchema, projectKey, appSource, createAppEvents, verifyDeliveryV2,
-    signDeliveryV2, signDeliveryHeaders, createServiceOutbox,
+    signDeliveryV2, signDeliveryHeaders, createServiceOutbox, createPgWaits, waitsSchema,
 } = cjs;
 export default cjs;
