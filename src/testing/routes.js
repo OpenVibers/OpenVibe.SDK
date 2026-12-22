@@ -384,7 +384,9 @@ function secretMapFor(secrets, identity) {
     const values = Object.values(secrets);
     if (values.some((v) => isObject(v))) {
         const found = secrets[identity];
-        return isObject(found) ? found : {};
+        const globals = {};
+        for (const [k, v] of Object.entries(secrets)) if (!isObject(v)) globals[k] = v;
+        return isObject(found) ? { ...globals, ...found } : globals;
     }
     return secrets;
 }
@@ -524,11 +526,11 @@ function httpRequest(base, { method, path, headers, body, timeoutMs, streamLimit
                 status = res.statusCode;
                 responseHeaders = res.headers || {};
                 rawHeaders = res.rawHeaders || [];
-                if (timer) { clearTimeout(timer); timer = null; }
                 const contentType = String(res.headers && res.headers['content-type'] || '').toLowerCase();
                 const isStream = contentType.includes('text/event-stream');
 
                 if (isStream) {
+                    if (timer) { clearTimeout(timer); timer = null; }
                     let streamDone = false;
                     const stopStream = (outcome, extra = {}) => {
                         if (streamDone || finished) return;

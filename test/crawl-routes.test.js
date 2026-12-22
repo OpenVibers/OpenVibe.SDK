@@ -31,6 +31,12 @@ function fixtureApp(state) {
     });
     app.get('/refuse-socket', (req) => { req.socket.destroy(); });
     app.get('/hang', (req, res) => { state.hung++; /* never answers */ return res; });
+    app.get('/headers-hang', (req, res) => {
+        state.headerHung++;
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.write('partial');
+        return res;   // headers + part of body, then never ends
+    });
     app.get('/broken', (req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': '100' });
         res.write('partial');
@@ -75,7 +81,7 @@ function fixtureApp(state) {
 
 run([
     ['one fixture app with every trap: complete inventory, every cell asked, leak found by name only', async () => {
-        const state = { targetHits: 0, hung: 0, writeOrigins: [], writeBodies: [] };
+        const state = { targetHits: 0, hung: 0, headerHung: 0, writeOrigins: [], writeBodies: [] };
         const app = fixtureApp(state);
         const report = await crawlRoutes(app, {
             identities: {
@@ -133,6 +139,11 @@ run([
         assert.equal(cell('GET', '/refuse-socket').asked, true);
         assert.equal(cell('GET', '/hang').outcome, 'timed_out');
         assert.equal(cell('GET', '/hang').asked, true);
+        const headersHang = cell('GET', '/headers-hang');
+        assert.equal(headersHang.outcome, 'timed_out', 'headers plus partial body still time out');
+        assert.equal(headersHang.status, 200, 'the timed-out cell keeps the response status');
+        assert.match(headersHang.error || '', /timed out/, 'the cell error names the deadline');
+        assert.equal(state.headerHung, 2, 'the headers-then-hang route was asked once per identity');
         assert.equal(state.hung, 2, 'the hanging route was really asked once per identity');
         assert.equal(cell('GET', '/broken').outcome, 'unreadable');
         assert.equal(cell('GET', '/broken').status, 200);
