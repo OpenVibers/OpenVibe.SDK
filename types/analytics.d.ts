@@ -64,6 +64,10 @@ export interface AnalyticsOptions<Req extends AnalyticsRequest, Res extends Anal
     site?: string;
     visitorKey?: string | Uint8Array;
     getServiceToken?: () => string | Promise<string>;
+    /** Drops the token `getServiceToken` caches. Called when ingest answers 401; the batch is then sent once more with a new one. */
+    invalidateServiceToken?: () => void;
+    /** The longest `stop()` may take, in ms (at most 30000). Nothing is sent after it. Without it, `stop()` waits for the last batch. */
+    stopMs?: number;
     describeRequest?: (req: Req, res: Res | null) => AnalyticsRequestDescription | null | undefined;
     identify?: (req: Req, res: Res | null) => AnalyticsIdentity | null | undefined;
     clientIp?: (req: Req) => string | null | undefined;
@@ -100,7 +104,7 @@ export function collect<Req extends AnalyticsRequest = AnalyticsRequest, Res ext
 ): AnalyticsMiddleware<Req, Res>;
 
 export interface ServiceAnalyticsOptions<Req extends AnalyticsRequest, Res extends AnalyticsResponse>
-    extends Omit<AnalyticsOptions<Req, Res>, 'describeRequest' | 'getServiceToken'> {
+    extends Omit<AnalyticsOptions<Req, Res>, 'describeRequest' | 'getServiceToken' | 'invalidateServiceToken'> {
     /** The service's name in the log. */
     service?: string;
     /** The service's public address; its host is the event's `site` unless `site` is given. */

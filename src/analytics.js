@@ -238,10 +238,15 @@ function collect(options = {}) {
     const intervalMs = limit(options.flushIntervalMs ?? 1000, 1, 60000, 'flushIntervalMs');
     const timeoutMs = limit(options.timeoutMs ?? 3000, 1, 30000, 'timeoutMs');
     const maxSessions = limit(options.maxSessions ?? 10000, 1, 100000, 'maxSessions');
+    const stopMs = options.stopMs === undefined ? null : limit(options.stopMs, 1, 30000, 'stopMs');
+    const invalidateToken = options.invalidateServiceToken;
+    if (invalidateToken !== undefined && typeof invalidateToken !== 'function') throw invalid('invalidateServiceToken');
     const fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     let tokenPending = false, fetchPending = false;
     const client = createClient({
         autoDiscover: false, retries: 0, timeoutMs, deadlineMs: timeoutMs,
+        // Ingest answered 401: the cached token was revoked. The client drops it and sends this batch once more with a new one.
+        ...(invalidateToken ? { invalidateToken: async () => { invalidateToken(); } } : {}),
         async getToken() {
             if (tokenPending) throw invalid('service token (previous lookup still pending)');
             tokenPending = true;
@@ -254,6 +259,7 @@ function collect(options = {}) {
         fetch(url, init) {
             if (fetchPending) throw invalid('ingest transport (previous send still pending)');
             if (init.signal.aborted) throw init.signal.reason;
+            if (late) throw invalid('ingest send (stopped)');
             fetchPending = true;
             const work = (async () => {
                 try {
@@ -274,6 +280,7 @@ function collect(options = {}) {
     let inFlight = null;
     let sending = 0;
     let stopped = false;
+    let late = false;   // the shutdown deadline has passed: no send starts any more, whatever was waiting for a token
     let stopPromise;
     let immediate;
     let retryNotBefore = 0;
@@ -322,14 +329,26 @@ function collect(options = {}) {
         stopped = true;
         clearInterval(timer);
         clearImmediate(immediate);
-        stopPromise = (async () => {
-            await inFlight;
-            await flush(true);
+        const end = () => {
             dropped += queue.length;
             queue.length = 0;
             sessions.clear();
             dailyKey = undefined;
+        };
+        const work = (async () => {
+            await inFlight;
+            if (late) return;
+            await flush(true);
+            if (!late) end();
+            late = true;
         })();
+        if (stopMs === null) return (stopPromise = work);
+        // Past the deadline nothing new is sent. A batch already on its way stays "buffered" until it is answered, then counts as
+        // delivered or dropped: captured is always delivered + dropped + buffered.
+        stopPromise = new Promise((resolve) => {
+            const timeout = setTimeout(() => { late = true; end(); resolve(); }, stopMs);
+            work.then(() => { clearTimeout(timeout); resolve(); });
+        });
         return stopPromise;
     }
 
@@ -434,22 +453,51 @@ const FIXED = /^(?:api|v\d{1,2}|auth|oauth|internal|admin|docs|help|hooks|webhoo
 // Files every site has at one address; usually served by middleware, which leaves no route behind.
 const FILES = /^\/(?:openapi\.json|llms(?:-full)?\.txt|robots\.txt|sitemap(?:-index)?\.xml|(?:feed|atom|rss)\.(?:xml|json)|favicon\.ico|site\.webmanifest|manifest\.json|index\.html\.md)$/;
 
-/** "/:id(\\d+)" → "/:id", "/:page?" → "/:page": the name says it, the pattern is not a label. */
-function plainTemplate(path) {
-    let out = '', depth = 0;
-    for (const c of path) {
-        if (c === '(') depth++;
-        else if (c === ')') depth--;
-        else if (!depth && c !== '?') out += c;
+/** Where the "(" at `i` ends; -1 when it never does. */
+function closing(path, i) {
+    for (let depth = 0; i < path.length; i++) {
+        if (path[i] === '\\') i++;
+        else if (path[i] === '(') depth++;
+        else if (path[i] === ')' && --depth === 0) return i;
     }
-    return out;
+    return -1;
+}
+
+/**
+ * An Express 4 path as { label, matches }: "/:id(\\d+)" is labelled "/:id" (the pattern is not a label) and matches as Express
+ * does: constraints, optional parameters, suffixes ("/:slug.txt"), "*", any case, an optional trailing slash.
+ */
+const compiled = new Map();
+function template(path) {
+    const known = compiled.get(path);
+    if (known) return known;
+    let label = '', source = '';
+    for (let i = 0; i < path.length; i++) {
+        const c = path[i];
+        const name = c === ':' ? /^:\w+/.exec(path.slice(i))?.[0] : null;
+        if (name || c === '(') {
+            i += name ? name.length - 1 : 0;
+            const from = name ? i + 1 : i;
+            const end = path[from] === '(' ? closing(path, from) : -1;
+            const inner = end > 0 ? path.slice(from, end + 1) : '(?:[^/]+?)';
+            if (end > 0) i = end;
+            label += name || '';
+            if (path[i + 1] === '?') {
+                i++;
+                source = source.endsWith('\\/') ? `${source.slice(0, -2)}(?:\\/${inner})?` : `${source}${inner}?`;
+            } else source += inner;
+        } else if (c === '*') { label += '*'; source += '.*'; }
+        else if (c === '?') source += '?';
+        else { label += c; source += c.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'); }
+    }
+    let pattern = null;
+    try { pattern = new RegExp(`^${source.replace(/\\\/$/, '')}\\/?$`, 'i'); } catch { /* not one we can read: it labels nothing */ }
+    const made = { label, matches: (value) => !!pattern && pattern.test(value) };
+    if (compiled.size < 5000) compiled.set(path, made);
+    return made;
 }
 
 const segments = (path) => path.split('/').filter(Boolean);
-const fits = (template, path) => {
-    const t = segments(template), p = segments(path);
-    return t.length === p.length && t.every((part, i) => part.startsWith(':') || part.toLowerCase() === p[i].toLowerCase());
-};
 
 /**
  * The full template a request matched, its mount prefix included: "/api/v1/items/:id". `mounts` are the prefixes the app mounts
@@ -463,13 +511,12 @@ function routeOf(req, mounts = []) {
     if (own == null) return FILES.test(path) ? path : null;
     if (Array.isArray(own)) {
         const rest = path.slice(base.length) || '/';
-        const names = own.filter((one) => typeof one === 'string').map(plainTemplate);
-        own = names.find((one) => fits(one, rest)) ?? null;
+        own = own.find((one) => typeof one === 'string' && template(one).matches(rest)) ?? null;
     }
     if (typeof own !== 'string') return null;
-    const declared = mounts.find((one) => fits(one, base));
-    const prefix = declared ? segments(declared) : segments(base).map((part) => (FIXED.test(part) ? part.toLowerCase() : ':mount'));
-    return `/${[...prefix, ...segments(plainTemplate(own))].join('/')}`;
+    const declared = base ? mounts.find((one) => template(one).matches(base)) : undefined;
+    const prefix = declared ? segments(template(declared).label) : segments(base).map((part) => (FIXED.test(part) ? part.toLowerCase() : ':mount'));
+    return `/${[...prefix, ...segments(template(own).label)].join('/')}`;
 }
 
 /** The visitor's address only when the app's own `trust proxy` accepted one. The socket's peer is our nginx, the same for everybody. */
@@ -494,16 +541,15 @@ function forService(options = {}) {
     if (!ingestUrl || drill) return null;
     const off = (why) => { log.warn(`[${service || 'analytics'}] request analytics is off: ${why}`); return null; };
     if (!networkUrl || !clientId || !clientSecret) return off(`no ${!networkUrl ? 'Network address' : 'service credentials'} to send with`);
-    const deadline = limit(stopMs, 1, 5000, 'stopMs');
-    let traffic;
+    limit(stopMs, 1, 5000, 'stopMs');
     try {
         const { serviceAuth } = require('openvibe-contracts');
         const tokens = serviceAuth.createTokenClient({
             tokenUrl: `${String(networkUrl).replace(/\/+$/, '')}/oauth/token`, clientId, clientSecret,
             audience: 'openvibe.network', scope: 'network.analytics.ingest', ...(fetchImpl ? { fetchImpl } : {}),
         });
-        traffic = collect({
-            ...rest, ingestUrl, clientIp, visitorKey: options.visitorKey ?? env.ANALYTICS_VISITOR_KEY ?? '',
+        return collect({
+            ...rest, ingestUrl, clientIp, stopMs, invalidateServiceToken: () => tokens.invalidate(), visitorKey: options.visitorKey ?? env.ANALYTICS_VISITOR_KEY ?? '',
             site: options.site ?? new URL(baseUrl).hostname, ...(fetchImpl ? { fetch: fetchImpl } : {}),
             describeRequest: (req, res) => ({ route: routeOf(req, mounts), ...readTrusted(describe, req, res) }),
             getServiceToken: async () => /^Bearer (\S+)$/.exec((await tokens.authHeaders()).Authorization || '')?.[1],
@@ -511,14 +557,6 @@ function forService(options = {}) {
     } catch (err) {
         return off(err.message);
     }
-    const finish = traffic.stop;
-    let stopping;
-    // A slow ingest never holds the database's close: what is not sent by then is dropped.
-    traffic.stop = () => (stopping ??= new Promise((resolve) => {
-        const timer = setTimeout(resolve, deadline);
-        finish().then(noop, noop).then(() => { clearTimeout(timer); resolve(); });
-    }));
-    return traffic;
 }
 
 module.exports = { collect, forService };

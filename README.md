@@ -539,7 +539,8 @@ It is null, with nothing mounted, when `ANALYTICS_INGEST_URL` is unset or in a r
 credentials or the visitor key are missing. Visitors are told apart only by an address the app's own `trust proxy` accepted; a
 direct request has none. Labels are the full matched template with its mount prefix (`/api/v1/items/:id`), aliases resolve to the
 one that matched, and a prefix segment that could be a name is written `:mount` until the app declares it in `mounts`. `describe`
-labels what no route served. Everything below is `collect`, which it is built on.
+labels what no route served. A token ingest refuses (401) is dropped and the batch sent once more with a new one. Everything below
+is `collect`, which it is built on.
 
 This is traffic and usage analytics, separate from the aggregate operational telemetry above. Mount it
 before routes (and before response compression if counting compressed body bytes):

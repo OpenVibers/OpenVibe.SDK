@@ -34,6 +34,8 @@ function setup(options = {}, ingest = () => new Response(null, { status: 202 }))
     return { traffic, events, tokens, warned };
 }
 
+const until = async (ready) => { while (!ready()) await new Promise((r) => { setImmediate(r); }); };
+
 /** One request as Express leaves it when the response ends: the prefix as requested, the route as written. */
 function visit(traffic, url, { base = '', route, ip = '203.0.113.10', headers = {} } = {}) {
     const req = {
@@ -58,6 +60,14 @@ run([
             ['/devblog', { route: ['/docs', '/devblog'] }, '/devblog'],
             ['/api/v1/tips/9', { base: '/api/v1', route: ['/tip/:id', '/tips/:id'] }, '/api/v1/tips/:id'],
             ['/list/2', { route: '/list/:page?' }, '/list/:page'],
+            ['/list', { route: ['/browse/:page?', '/list/:page?'] }, '/list/:page'],
+            ['/api/v1/list/', { base: '/api/v1', route: ['/browse/:page?', '/list/:page?'] }, '/api/v1/list/:page'],
+            ['/notes/a.txt', { route: ['/notes/:slug.json', '/notes/:slug.txt'] }, '/notes/:slug.txt'],
+            ['/notes/a.json', { route: ['/notes/:slug.txt', '/notes/:slug.json'] }, '/notes/:slug.json'],
+            ['/n/42', { route: ['/n/:word([a-z]+)', '/n/:num(\\d+)'] }, '/n/:num'],
+            ['/files/a/b', { route: ['/file/*', '/files/*'] }, '/files/*'],
+            ['/gone', { route: ['/here', /never/] }, null],
+            ['/u/alex/clips/9', { base: '/u/alex', route: ['/pics/:id', '/clips/:id?'] }, '/u/:name/clips/:id'],
             ['/x', { route: /x/ }, null],
             ['/nope/secret?token=raw', {}, null],
             ['/openapi.json', {}, '/openapi.json'],
@@ -109,13 +119,65 @@ run([
             assert.equal(tokens.length, 0);
         }
     }],
-    ['a stalled ingest cannot hold the shutdown', async () => {
-        const { traffic } = setup({ stopMs: 120 }, () => new Promise(() => {}));
+    ['a stalled ingest cannot hold the shutdown, and nothing is sent after it', async () => {
+        const sent = [];
+        const { traffic } = setup({ stopMs: 120, batchSize: 1, timeoutMs: 3000 },
+            () => new Promise((resolve) => { sent.push(() => resolve(new Response(null, { status: 202 }))); }));
         visit(traffic, '/', { route: '/' });
+        const sending = traffic.flush();
+        visit(traffic, '/', { route: '/' });
+        visit(traffic, '/', { route: '/' });
+        await until(() => sent.length === 1);
         const from = performance.now();
         const first = traffic.stop();
         assert.equal(traffic.stop(), first);
         await first;
         assert.ok(performance.now() - from < 900, `took ${Math.round(performance.now() - from)} ms`);
+        // the two that waited are dropped; the one on its way is still open, then counts as what became of it
+        assert.deepEqual(traffic.stats(), { captured: 3, delivered: 0, dropped: 2, failedBatches: 0, buffered: 1 });
+        sent[0]();
+        await sending;
+        assert.equal(sent.length, 1);
+        assert.deepEqual(traffic.stats(), { captured: 3, delivered: 1, dropped: 2, failedBatches: 0, buffered: 0 });
+        visit(traffic, '/', { route: '/' });
+        assert.equal(traffic.stats().captured, 3);
+    }],
+    ['a token that arrives after the deadline starts no send', async () => {
+        let give, asked = 0, posts = 0;
+        const { traffic } = setup({
+            stopMs: 60,
+            async fetch(url) {
+                if (!String(url).endsWith('/oauth/token')) { posts++; return new Response(null, { status: 202 }); }
+                asked++;
+                return new Promise((resolve) => {
+                    give = () => resolve(new Response(JSON.stringify({ access_token: 'late', expires_in: 300 }), { status: 200 }));
+                });
+            },
+        });
+        visit(traffic, '/', { route: '/' });
+        const sending = traffic.flush();
+        await until(() => asked === 1);
+        await traffic.stop();
+        give();
+        await sending;
+        assert.equal(posts, 0);
+        const s = traffic.stats();
+        assert.equal(s.captured, s.delivered + s.dropped + s.buffered);
+        assert.equal(s.dropped, 1);
+    }],
+    ['a token ingest refuses is replaced, for this batch and the next', async () => {
+        const used = [];
+        let issued = 0;
+        const { traffic } = setup({
+            async fetch(url, init) {
+                if (String(url).endsWith('/oauth/token')) return new Response(JSON.stringify({ access_token: `svc-${++issued}`, expires_in: 3600 }), { status: 200 });
+                used.push(new Headers(init.headers).get('authorization'));
+                return new Response(null, { status: used.at(-1) === 'Bearer svc-1' && used.length > 1 ? 401 : 202 });
+            },
+        });
+        for (let i = 0; i < 3; i++) { visit(traffic, '/', { route: '/' }); await traffic.flush(); }
+        await traffic.stop();
+        assert.deepEqual(used, ['Bearer svc-1', 'Bearer svc-1', 'Bearer svc-2', 'Bearer svc-2']);
+        assert.deepEqual(traffic.stats(), { captured: 3, delivered: 3, dropped: 0, failedBatches: 0, buffered: 0 });
     }],
 ]);
