@@ -386,25 +386,6 @@ function createNetworkSender({ networkInternalUrl, clientId, clientSecret, fetch
     };
 }
 
-/**
- * The boot-time half: make sure every topic in `topics` (default the two account topics) has an enabled Events
- * subscription at this service's loopback `endpoint`, retried with backoff in the background. Off (null) when the
- * Events URL, the delivery secret or the client secret is unset, and refused (null, with a warning) when the endpoint
- * could never be delivered to. The token is this service's own, audience openvibe.events, scope
- * events.subscription.manage; Events lists and changes only the calling service's own rows.
- *
- * Per topic: an enabled row at the endpoint is left alone (a restart creates nothing); a disabled one is enabled
- * again (Events refuses a second row for the same topic and endpoint, so a disabled one would otherwise stay dead);
- * otherwise one is created. A 409 counts only once the row it names is confirmed enabled. Then this service's other
- * enabled rows for the topic at an address that can never be delivered to (a public /internal/ path) are disabled.
- * Every change is logged with the subscription id.
- *
- *   const subs = startSubscriptions({ eventsUrl, endpoint: `http://127.0.0.1:${port}/internal/events`, secret,
- *       networkInternalUrl, clientId, clientSecret });
- *   // graceful stop: subs && subs.stop()
- *
- * `done` resolves true once every topic is subscribed, false when the retries ran out or stop() came first.
- */
 /** The path as nginx matches it: percent-decoded, repeated slashes merged, any case. */
 function isInternalPath(pathname) {
     let p = String(pathname || '');
@@ -412,7 +393,10 @@ function isInternalPath(pathname) {
     return /^\/internal(\/|$)/i.test(p.replace(/\/{2,}/g, '/'));
 }
 
-/** Why `endpoint` can never receive a delivery, or null. The host allow-list is Events' own to apply. */
+/**
+ * Why `endpoint` can never receive a delivery, or null. The host allow-list is Events' own to apply. The reasons are
+ * fixed text: none of them repeats any part of the endpoint.
+ */
 function endpointProblem(endpoint) {
     let u;
     try { u = new URL(String(endpoint)); } catch { return 'is not a URL'; }
@@ -420,8 +404,20 @@ function endpointProblem(endpoint) {
     if (u.username || u.password) return 'carries credentials, which Events refuses';
     const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     const loopback = host === 'localhost' || host === '::1' || /^127\./.test(host);
-    if (!loopback && isInternalPath(u.pathname)) return 'is an /internal/ path on a public address (nginx answers 404 there); use the service\'s loopback address, e.g. http://127.0.0.1:<port>/internal/events';
+    if (!loopback && isInternalPath(u.pathname)) return 'has an /internal/ path on a public address (nginx answers 404 there); use the service\'s loopback address, e.g. http://127.0.0.1:<port>/internal/events';
     return null;
+}
+
+/**
+ * An endpoint as a log line names it: its origin only. The user, password, path, query and fragment may carry a token,
+ * so none of them is ever written, and a value that is not an http(s) URL is not echoed at all.
+ */
+function endpointForLog(endpoint) {
+    try {
+        const u = new URL(String(endpoint));
+        if (u.protocol === 'http:' || u.protocol === 'https:') return `${u.protocol}//${u.host}`;
+    } catch { /* not a URL */ }
+    return '[endpoint withheld]';
 }
 
 /** The URL as Events stores it (URL.toString()), so a row matches however the setting was written. */
@@ -429,9 +425,34 @@ function sameEndpoint(a, b) {
     try { return new URL(String(a)).toString() === new URL(String(b)).toString(); } catch { return a === b; }
 }
 
-/** Only a subscription that delivers counts (12-10: a disabled one left a topic unsubscribed for good). */
-const isLive = (s) => Boolean(s) && s.enabled !== false && s.enabled !== 0 && s.state !== 'disabled' && s.status !== 'disabled';
+/** Thrown inside an attempt once stop() was called, so no further request is made. */
+class SubscriptionsStopped extends Error {}
 
+/**
+ * The boot-time half: make sure every topic in `topics` (default the two account topics) has an enabled Events
+ * subscription at this service's loopback `endpoint`, retried with backoff in the background. Off (null) when the
+ * Events URL, the delivery secret or the client secret is unset, and refused (null, with a warning) when the endpoint
+ * could never be delivered to. The token is this service's own, audience openvibe.events, scope
+ * events.subscription.manage; Events lists and changes only the calling service's own rows.
+ *
+ * A topic counts only on a receipt from Events: a row with an id, that topic, this endpoint (as Events stores it) and
+ * `enabled: true`, from the listing, the create's answer, or the row a 409 names. An empty or other success is not a
+ * receipt: the rows are listed again rather than another one created. Per topic:
+ * - an enabled row at the endpoint is left alone (a restart creates nothing);
+ * - a disabled row at the endpoint was disabled on purpose (Events disables a service's subscription only when asked):
+ *   it stays paused, nothing is created next to it, and the topic is reported and not retried;
+ * - otherwise one is created.
+ * Only once a topic is confirmed are this service's other enabled rows for it at an address that can never be
+ * delivered to (a public /internal/ path) disabled. Every change is logged with the subscription id; an endpoint is
+ * logged as its origin only. stop() ends the work before its next request.
+ *
+ *   const subs = startSubscriptions({ eventsUrl, endpoint: `http://127.0.0.1:${port}/internal/events`, secret,
+ *       networkInternalUrl, clientId, clientSecret });
+ *   // graceful stop: subs && subs.stop()
+ *
+ * `done` resolves true once every topic is subscribed, false when a topic's row is paused, the retries ran out or
+ * stop() came first.
+ */
 function startSubscriptions({
     eventsUrl, endpoint, secret, topics = TOPICS, networkInternalUrl, clientId, clientSecret,
     fetch: fetchImpl = globalThis.fetch, log = console, delays = [0, 10_000, 60_000, 5 * 60_000, 15 * 60_000],
@@ -440,78 +461,109 @@ function startSubscriptions({
     // 12-10: Bench and Cam pointed at https://<site>/internal/events and missed every account export since October.
     const problem = endpointProblem(endpoint);
     if (problem) {
-        log.warn(`[Events] not subscribing: ${endpoint} ${problem}`);
+        log.warn(`[Events] not subscribing ${endpointForLog(endpoint)}: the endpoint ${problem}`);
         return null;
     }
+    const wanted = [...new Set(topics)];
+    const at = endpointForLog(endpoint);
+    let stopped = false;
     const base = String(eventsUrl).replace(/\/+$/, '');
     const tokens = createServiceTokenClient({ tokenUrl: `${String(networkInternalUrl).replace(/\/+$/, '')}/oauth/token`, clientId, clientSecret, audience: 'openvibe.events', scope: 'events.subscription.manage', fetch: fetchImpl });
     const call = async (method, path, body) => {
+        if (stopped) throw new SubscriptionsStopped('stopped');
+        const headers = { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(await tokens.authHeaders()) };
+        if (stopped) throw new SubscriptionsStopped('stopped');
         const res = await fetchImpl(`${base}${path}`, {
-            method,
-            headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(await tokens.authHeaders()) },
-            body: body ? JSON.stringify(body) : undefined,
-            signal: AbortSignal.timeout(15000),
+            method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000),
         });
         if (res.status === 401) tokens.invalidate();
-        return { status: res.status, ok: res.ok, body: await res.json().catch(() => ({})) };
+        const parsed = await res.json().catch(() => null);
+        if (stopped) throw new SubscriptionsStopped('stopped');
+        return { status: res.status, ok: res.ok, body: parsed && typeof parsed === 'object' ? parsed : {} };
     };
     const subPath = (id) => `/api/v1/subscriptions/${encodeURIComponent(id)}`;
-    const enable = async (sub, topic) => {
-        const r = await call('POST', `${subPath(sub.id)}/enable`);
-        if (!r.ok || !isLive(r.body)) throw new Error(`enabling ${sub.id} (${topic}): ${r.status} ${r.body.code || ''}`.trim());
-        log.warn(`[Events] subscription ${sub.id} was disabled; enabled again (${topic} → ${endpoint})`);
+    const list = async () => {
+        const listed = await call('GET', '/api/v1/subscriptions');
+        if (!listed.ok || !Array.isArray(listed.body.subscriptions)) throw new Error(`listing subscriptions: ${listed.status}`);
+        return listed.body.subscriptions.filter((s) => s && typeof s === 'object');
+    };
+    const isRow = (s, topic) => typeof s.id === 'string' && s.id !== '' && s.topic_pattern === topic && sameEndpoint(s.endpoint, endpoint);
+    /** 'live' (a receipt: enabled), 'paused' (disabled on purpose), 'unknown' (a row that says neither), or 'missing'. */
+    const state = (topic, rows) => {
+        const here = rows.filter((s) => isRow(s, topic));
+        if (here.some((s) => s.enabled === true)) return { is: 'live', row: here.find((s) => s.enabled === true) };
+        if (here.some((s) => s.enabled === false)) return { is: 'paused', row: here.find((s) => s.enabled === false) };
+        return { is: here.length ? 'unknown' : 'missing', row: here[0] };
+    };
+    const paused = (topic, row) => {
+        log.warn(`[Events] subscription ${row.id} (${topic} → ${at}) is disabled; left paused, nothing created next to it. Enable it in Events to resume deliveries.`);
+        return 'paused';
     };
     const ensure = async (topic, rows) => {
-        const here = rows.filter((s) => s.topic_pattern === topic && sameEndpoint(s.endpoint, endpoint));
-        if (here.some(isLive)) return;
-        if (here.length) return enable(here[0], topic);
+        const now = state(topic, rows);
+        if (now.is === 'live') return 'live';
+        if (now.is === 'paused') return paused(topic, now.row);
+        if (now.is === 'unknown') throw new Error(`${topic}: Events listed ${now.row.id} without saying whether it is enabled`);
         const r = await call('POST', '/api/v1/subscriptions', { topic_pattern: topic, endpoint, secret });
-        if (r.ok) { log.log(`[Events] subscription created: ${r.body.id} (${topic} → ${endpoint})`); return undefined; }
-        // A racing duplicate is done only when the row it names is ours and enabled; a full quota is not done.
-        if (r.status !== 409 || r.body.code !== 'events.subscription_exists' || !r.body.subscription_id) {
-            throw new Error(`subscribing to ${topic}: ${r.status} ${r.body.code || ''}`.trim());
+        if (r.ok && isRow(r.body, topic) && r.body.enabled === true) {
+            log.log(`[Events] subscription created: ${r.body.id} (${topic} → ${at})`);
+            return 'live';
         }
-        const got = await call('GET', subPath(r.body.subscription_id));
-        if (!got.ok) throw new Error(`reading ${r.body.subscription_id} (${topic}): ${got.status}`);
-        if (!isLive(got.body)) return enable(got.body, topic);
-        return undefined;
+        if (r.ok) {
+            // A success without a receipt: whatever it made is found by listing, never by creating a second row.
+            const again = state(topic, await list());
+            if (again.is === 'live') { log.log(`[Events] subscription created: ${again.row.id} (${topic} → ${at})`); return 'live'; }
+            if (again.is === 'paused') return paused(topic, again.row);
+            throw new Error(`subscribing to ${topic}: Events answered ${r.status} with no enabled subscription to show for it`);
+        }
+        // A racing duplicate is done only when the row it names is ours and enabled; a full quota is not done.
+        const named = r.body.subscription_id;
+        if (r.status !== 409 || r.body.code !== 'events.subscription_exists' || typeof named !== 'string' || !named) {
+            throw new Error(`subscribing to ${topic}: ${r.status} ${typeof r.body.code === 'string' ? r.body.code : ''}`.trim());
+        }
+        const got = await call('GET', subPath(named));
+        if (got.ok && got.body.id === named && isRow(got.body, topic)) {
+            if (got.body.enabled === true) return 'live';
+            if (got.body.enabled === false) return paused(topic, got.body);
+        }
+        throw new Error(`reading ${named} (${topic}): ${got.status}, not confirmed enabled`);
     };
     const retireStale = async (topic, rows) => {
         for (const s of rows) {
-            if (s.topic_pattern !== topic || sameEndpoint(s.endpoint, endpoint) || !isLive(s)) continue;
+            if (s.topic_pattern !== topic || sameEndpoint(s.endpoint, endpoint) || s.enabled !== true || typeof s.id !== 'string') continue;
             const why = endpointProblem(s.endpoint);
             if (!why) continue; // another address of this service's that can deliver is its owner's choice
             const r = await call('POST', `${subPath(s.id)}/disable`);
-            if (r.ok) log.warn(`[Events] subscription ${s.id} disabled: ${s.endpoint} ${why} (${topic} now → ${endpoint})`);
-            else log.warn(`[Events] could not disable ${s.id} at ${s.endpoint}: ${r.status} ${r.body.code || ''}`.trim());
+            if (r.ok && r.body.id === s.id && r.body.enabled === false) log.warn(`[Events] subscription ${s.id} disabled: its endpoint at ${endpointForLog(s.endpoint)} ${why} (${topic} now → ${at})`);
+            else log.warn(`[Events] could not disable ${s.id} at ${endpointForLog(s.endpoint)}: ${r.status} ${typeof r.body.code === 'string' ? r.body.code : ''}`.trim());
         }
     };
+    /** Resolves true when every topic is live, false when one is paused (not retried); throws to be retried. */
     const attempt = async () => {
-        const listed = await call('GET', '/api/v1/subscriptions');
-        if (!listed.ok) throw new Error(`listing subscriptions: ${listed.status}`);
-        const rows = Array.isArray(listed.body.subscriptions) ? listed.body.subscriptions : [];
-        for (const topic of topics) {
-            await ensure(topic, rows);
+        const rows = await list();
+        let all = true;
+        for (const topic of wanted) {
+            if (await ensure(topic, rows) !== 'live') { all = false; continue; }
             await retireStale(topic, rows);
         }
+        return all;
     };
     let i = 0;
     let timer = null;
-    let stopped = false;
     let settle;
     const done = new Promise((resolve) => { settle = resolve; });
     const schedule = (ms) => { timer = setTimeout(run, ms); if (timer.unref) timer.unref(); };
     function run() {
         timer = null;
         if (stopped) return;
-        attempt().then(() => settle(true), (err) => {
+        attempt().then((all) => settle(all), (err) => {
             if (stopped) return;
             if (++i < delays.length) schedule(delays[i]);
             else { log.warn(`[Events] subscriptions not created: ${err.message}`); settle(false); }
         });
     }
     schedule(delays[0] || 0);
-    return { topics: [...topics], endpoint, done, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; settle(false); } };
+    return { topics: wanted, endpoint, done, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; settle(false); } };
 }
 
 module.exports = { createAccountData, createNetworkSender, startSubscriptions, uncovered, ACCOUNT_DATA_SCHEMA, TOPICS };
