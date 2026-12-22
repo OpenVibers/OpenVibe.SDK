@@ -202,29 +202,55 @@ export interface EventWait {
     kind: 'event' | 'time';
     until: { topic: string; from: string | null } | { at: string };
     filter: Record<string, string | number | boolean | Array<string | number | boolean>>;
+    /** The one deadline: at or after it only the deadline ends the wait (an event wait times out, a time wait wakes). */
     deadline_at: string;
-    on_timeout: 'ask' | 'retry' | 'fail';
+    /** What a timed-out event wait asks for next; null for a time wait, which its deadline wakes. */
+    on_timeout: 'ask' | 'retry' | 'fail' | null;
     line: string;
     status: 'waiting' | 'woken' | 'timed_out' | 'cancelled';
     woken_by: { by: 'event'; event_id: string; event_type: string; at: string } | { by: 'person' | 'time'; at: string } | null;
     created_at: string;
     updated_at: string;
     finished_at: string | null;
+    /** How many times the ended wait was handed on (1, more after a redelivery); 0 while waiting. */
+    deliveries: number;
+    /** When handing on the ended wait was acknowledged (ack, or onEnd's own transaction); null until then. */
+    acked_at: string | null;
+}
+/** RFC 3339 with its offset, e.g. 2026-12-22T10:00:00Z; a time without an offset is refused. */
+export type WaitDateTime = string;
+interface WaitInputBase {
+    owner: string;
+    ref?: string | null;
+    line: string;
+}
+/** An event wait: a topic, and a whole number of milliseconds within minMs..maxMs (no stretching, no cutting). */
+export interface EventWaitInput extends WaitInputBase {
+    until: { topic: string; from?: WaitDateTime | null; at?: never };
+    filter?: EventWait['filter'] | null;
+    timeoutMs?: number;
+    onTimeout?: 'ask' | 'retry' | 'fail';
+}
+/** A time wait: until.at is its deadline; it takes no timeout, timeout choice or filter. */
+export interface TimeWaitInput extends WaitInputBase {
+    until: { at: WaitDateTime; topic?: never; from?: never };
+    filter?: never;
+    timeoutMs?: never;
+    onTimeout?: never;
 }
 export interface PgWaits {
-    create(input: {
-        owner: string;
-        ref?: string | null;
-        until: { topic: string; from?: string } | { at: string };
-        filter?: EventWait['filter'] | null;
-        timeoutMs?: number;
-        onTimeout?: 'ask' | 'retry' | 'fail';
-        line: string;
-    }): Promise<EventWait>;
+    create(input: EventWaitInput | TimeWaitInput): Promise<EventWait>;
     /** Offer one event whose delivery was verified; resolves to the waits it woke, each once. */
-    offer(envelope: { event_id: string; event_type: string; timestamp?: string; [k: string]: unknown }): Promise<EventWait[]>;
+    offer(envelope: { event_id: string; event_type: string; timestamp: WaitDateTime; [k: string]: unknown }): Promise<EventWait[]>;
+    /** Deadlines due, each ended once. limit is a whole number 1..1000. */
     expire(opts?: { limit?: number }): Promise<EventWait[]>;
+    /** Ended waits never acknowledged whose lease lapsed, each to one process. limit is a whole number 1..1000. */
+    redeliver(opts?: { limit?: number }): Promise<EventWait[]>;
+    /** Handing on the ended wait is done: true the first time, false after. */
+    ack(id: string): Promise<boolean>;
+    /** Wake now; past the deadline, the wait ends as the deadline says and that is returned. */
     wake(owner: string, id: string): Promise<EventWait | null>;
+    /** Stop waiting; past the deadline, the wait ends as the deadline says and that is returned. */
     cancel(owner: string, id: string): Promise<EventWait | null>;
     get(owner: string, id: string): Promise<EventWait | null>;
     list(owner: string, opts?: { open?: boolean; limit?: number }): Promise<EventWait[]>;
@@ -232,5 +258,17 @@ export interface PgWaits {
     schema(): string;
     ensureSchema(): Promise<unknown>;
 }
-export declare function createPgWaits(db: import('./db').Db, opts?: { table?: string; now?: () => number; minMs?: number; maxMs?: number; perOwner?: number }): PgWaits;
+export interface PgWaitsOptions {
+    table?: string;
+    /** Whole epoch milliseconds. */
+    now?: () => number;
+    minMs?: number;
+    maxMs?: number;
+    perOwner?: number;
+    /** How long the process that ended a wait holds it before redeliver may hand it on (default 5 minutes). */
+    leaseMs?: number;
+    /** The continuation, run in the transition's own transaction; the wait is acknowledged with it. */
+    onEnd?: ((wait: EventWait, t: import('./db').Tx) => Promise<unknown> | unknown) | null;
+}
+export declare function createPgWaits(db: import('./db').Db, opts?: PgWaitsOptions): PgWaits;
 export declare function waitsSchema(table?: string): string;
