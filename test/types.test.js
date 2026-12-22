@@ -44,6 +44,40 @@ run([
         assert.deepEqual(missing, []);
     }],
 
+    ['connections types cover Network account IDs, nullable state and credential state', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'connections.ts');
+            const imp = path.join(ROOT, 'types', 'connections').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { ConnectionsClient } from '${imp}';`,
+                `declare const connections: ConnectionsClient;`,
+                `async function credentialState() {`,
+                `  const { connections: [view] } = await connections.list();`,
+                `  const state: 'present' | 'cleared' | 'unreadable' | undefined = view.secret_state;`,
+                `  const unreadable: boolean | undefined = view.secret_unreadable;`,
+                `  return { state, unreadable };`,
+                `}`,
+                `connections.create({ platform: 'robotstreamer', account_id: 123, secret: 'fixture', state: null });`,
+                `connections.update(7, { state: null });`,
+                `const site = connections.forPerson('usr_01JAB2C3D4E5F6G7H8J9K0MNPQ');`,
+                `site.list();`,
+                `// @ts-expect-error delegated connections cannot manage grants`,
+                `site.grants.list();`,
+                `// @ts-expect-error delegation always requires a subject`,
+                `connections.forPerson();`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], {
+                strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS,
+                target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs,
+            });
+            const diagnostics = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diagnostics, []);
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['notifications declarations match the runtime (keyed mute service, MCP context)', async () => {
         const ts = require('typescript');
         const os = require('node:os');
@@ -172,6 +206,48 @@ run([
             const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
             const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
             assert.deepEqual(diags, [], 'the data-rights declarations match the runtime group types');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
+    ['timeline ranges declarations compile: ranges() projects the snapshot and hands back nothing else', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'timeline').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { TimelineClient, TimelineGap, TimelineRange, TimelineRangesResult, TimelineSnapshot } from '${imp}';`,
+                `declare const c: TimelineClient;`,
+                `const p = c.ranges();`,
+                `const out: Promise<TimelineRangesResult> = p;`,
+                `const withOpts = c.ranges({ signal: new AbortController().signal });`,
+                `async () => {`,
+                `  const r = await c.ranges();`,
+                `  const ranges: TimelineRange[] = r.ranges;`,
+                `  const gaps: TimelineGap[] = r.gaps;`,
+                `  const edgeMs: number | null = r.live_edge_ms;`,
+                `  const edgeAt: string | null = r.live_edge_at;`,
+                `  const started: string | null = r.started_at;`,
+                `  // @ts-expect-error the ranges projection does not hand back markers`,
+                `  const markers = r.markers;`,
+                `  // @ts-expect-error the ranges projection does not hand back chapters`,
+                `  const chapters = r.chapters;`,
+                `  // @ts-expect-error the ranges projection does not hand back the hls playlist`,
+                `  const hls = r.hls;`,
+                `  // @ts-expect-error a ranges projection is not a full snapshot`,
+                `  const snap: TimelineSnapshot = r;`,
+                `  // @ts-expect-error live_edge_ms is a number or null, never a string`,
+                `  const badEdge: string = r.live_edge_ms;`,
+                `  void [ranges, gaps, edgeMs, edgeAt, started, markers, chapters, hls, snap, badEdge];`,
+                `};`,
+                `// @ts-expect-error ranges takes opts, not a bare string`,
+                `c.ranges('soon');`,
+                `void [p, out, withOpts];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the timeline ranges declarations compile as the runtime behaves');
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
