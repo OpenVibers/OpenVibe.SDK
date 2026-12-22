@@ -56,7 +56,7 @@ export interface UncoveredOptions {
 /** The tables with a person column (subject, owner, created_by, user_id, person) that nothing covers, sorted. */
 export function uncovered(db: any, opts?: UncoveredOptions): Promise<string[]>;
 export interface Subscriptions { topics: string[]; endpoint: string; done: Promise<boolean>; stop(): void }
-/** Create any missing Events subscription for `topics` (default TOPICS) at boot; null when a setting is missing. */
+/** Make sure each of `topics` (default TOPICS) has an enabled Events subscription at `endpoint`: created, or this service's own disabled row enabled again; its own rows at a public /internal/ address are disabled. Null when a setting is missing or the endpoint can never be delivered to. */
 export function startSubscriptions(opts: {
     eventsUrl: string; endpoint: string; secret: string; topics?: readonly string[];
     networkInternalUrl: string; clientId: string; clientSecret: string;

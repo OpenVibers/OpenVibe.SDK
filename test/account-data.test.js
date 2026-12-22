@@ -274,19 +274,98 @@ run([
             const stopped = startSubscriptions({ ...opts, delays: [60_000] });
             stopped.stop();
             assert.equal(await stopped.done, false, 'stop() before the first attempt');
-            // 12-10: a disabled subscription delivers nothing, so its topic is subscribed again.
-            subs[0].enabled = false;
-            const revived = startSubscriptions(opts);
-            assert.equal(await revived.done, true);
-            assert.equal(subs.length, 3, 'the disabled topic is created again, the live one is not');
-            assert.equal(subs[2].topic_pattern, subs[0].topic_pattern);
             // 12-10: an /internal/ path on a public address never receives anything (nginx answers 404 there).
             const warned = [];
             const publicInternal = startSubscriptions({ ...opts, endpoint: 'https://openvibe.cam/internal/events', log: { log() {}, warn: (m) => warned.push(m) } });
             assert.equal(publicInternal, null, 'refused: a public /internal/ address');
             assert.match(warned[0], /is an \/internal\/ path on a public address/);
+            for (const bad of ['https://openvibe.cam/Internal/events', 'https://openvibe.cam//internal/events', 'https://openvibe.cam/%69nternal/events', 'ftp://127.0.0.1/events', 'http://a:b@127.0.0.1:4970/events', 'not a url']) {
+                assert.equal(startSubscriptions({ ...opts, endpoint: bad }), null, `refused before calling Events: ${bad}`);
+            }
             assert.ok(startSubscriptions({ ...opts, endpoint: 'http://localhost:4970/internal/events', delays: [60_000] }).stop() === undefined, 'localhost is loopback');
             assert.notEqual(startSubscriptions({ ...opts, endpoint: 'https://hooks.example.test/openvibe', delays: [60_000] }), null, 'a public address that is not /internal/ is the owner\'s choice');
+        } finally {
+            await stub.close();
+        }
+    }],
+    ['startSubscriptions: a disabled own row is enabled again, a 409 counts only once confirmed, a stale public /internal/ row is disabled', async () => {
+        // A stand-in Events that behaves like OpenVibe.Events: rows stored at URL.toString(), 409 for a second row with
+        // the same topic and endpoint (enabled or not), a quota, enable/disable, and only the caller's own rows.
+        const ENDPOINT = 'http://127.0.0.1:4970/internal/events';
+        let rows = [];
+        let quota = 10;
+        let hideFromList = false;
+        const stub = await stubServer(async (req, res, body) => {
+            res.setHeader('Content-Type', 'application/json');
+            if (req.url === '/oauth/token') return res.end(JSON.stringify({ access_token: 'evtok', expires_in: 300 }));
+            const send = (status, obj) => { res.statusCode = status; res.end(JSON.stringify(obj)); };
+            if (req.method === 'GET' && req.url === '/api/v1/subscriptions') return send(200, { subscriptions: hideFromList ? [] : rows });
+            const m = req.url.match(/^\/api\/v1\/subscriptions\/([^/]+)(?:\/(enable|disable))?$/);
+            if (m) {
+                const sub = rows.find((r) => r.id === m[1]);
+                if (!sub) return send(404, { code: 'events.not_found' });
+                if (m[2]) sub.enabled = m[2] === 'enable';
+                return send(200, sub);
+            }
+            const b = JSON.parse(body.toString());
+            const endpoint = new URL(b.endpoint).toString();
+            const dup = rows.find((r) => r.topic_pattern === b.topic_pattern && r.endpoint === endpoint);
+            if (dup) return send(409, { code: 'events.subscription_exists', subscription_id: dup.id });
+            if (rows.length >= quota) return send(409, { code: 'events.subscription_limit' });
+            const sub = { id: `sub_${rows.length + 1}`, topic_pattern: b.topic_pattern, endpoint, enabled: true };
+            rows.push(sub);
+            return send(201, sub);
+        });
+        const said = [];
+        const log = { log: (m) => said.push(m), warn: (m) => said.push(m) };
+        const opts = { eventsUrl: stub.url, networkInternalUrl: stub.url, endpoint: ENDPOINT, secret: SECRET, clientId: 'bench', clientSecret: 'secret', log, delays: [0] };
+        const posts = () => stub.requests.filter((r) => r.method === 'POST' && r.url === '/api/v1/subscriptions').length;
+        try {
+            // A disabled row at this endpoint: Events refuses a second one, so it is enabled again and nothing is created.
+            rows = [
+                { id: 'sub_a', topic_pattern: TOPICS[0], endpoint: ENDPOINT, enabled: false },
+                { id: 'sub_b', topic_pattern: TOPICS[1], endpoint: ENDPOINT, enabled: true },
+            ];
+            assert.equal(await startSubscriptions(opts).done, true);
+            assert.equal(rows[0].enabled, true, 'the disabled own row is enabled again');
+            assert.equal(rows.length, 2, 'nothing new is created');
+            assert.ok(said.some((m) => /sub_a was disabled; enabled again/.test(m)), 'the repair is logged with its id');
+
+            // A 409 for a row the listing did not show (a race): done only after that row is read and enabled.
+            rows = [{ id: 'sub_c', topic_pattern: TOPICS[0], endpoint: ENDPOINT, enabled: false }, { id: 'sub_d', topic_pattern: TOPICS[1], endpoint: ENDPOINT, enabled: true }];
+            hideFromList = true;
+            assert.equal(await startSubscriptions(opts).done, true);
+            assert.equal(rows[0].enabled, true, 'the row the 409 named is enabled');
+            hideFromList = false;
+
+            // The quota's 409 is not a subscription: not done.
+            rows = [];
+            quota = 0;
+            said.length = 0;
+            assert.equal(await startSubscriptions(opts).done, false, 'a full quota is reported, not counted as done');
+            assert.ok(said.some((m) => /events\.subscription_limit/.test(m)));
+            quota = 10;
+
+            // The 12-10 case: own enabled rows at the public /internal/ address. The loopback rows are made, then the
+            // stale ones are disabled; a row at another address that can deliver is left alone.
+            rows = [
+                { id: 'sub_old1', topic_pattern: TOPICS[0], endpoint: 'https://bench.openvibe.services/internal/events', enabled: true },
+                { id: 'sub_old2', topic_pattern: TOPICS[1], endpoint: 'https://bench.openvibe.services/INTERNAL/events', enabled: true },
+                { id: 'sub_other', topic_pattern: TOPICS[1], endpoint: 'https://bench.openvibe.services/hooks/events', enabled: true },
+            ];
+            said.length = 0;
+            assert.equal(await startSubscriptions(opts).done, true);
+            const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+            assert.equal(by.sub_old1.enabled, false, 'stale public /internal/ row disabled');
+            assert.equal(by.sub_old2.enabled, false, 'matched the way nginx matches it');
+            assert.equal(by.sub_other.enabled, true, 'an address that can deliver is the owner\'s choice');
+            assert.deepEqual(rows.filter((r) => r.endpoint === ENDPOINT && r.enabled).map((r) => r.topic_pattern).sort(), [...TOPICS].sort());
+            assert.ok(said.some((m) => /sub_old1 disabled: .*nginx answers 404/.test(m)), 'the disable says why');
+
+            // The setting written differently from how Events stores it still matches: a restart creates nothing.
+            const before = posts();
+            assert.equal(await startSubscriptions({ ...opts, endpoint: 'HTTP://127.0.0.1:4970/internal/./events' }).done, true);
+            assert.equal(posts(), before, 'no POST for a row already there under its stored form');
         } finally {
             await stub.close();
         }
