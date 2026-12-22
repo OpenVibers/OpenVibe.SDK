@@ -222,6 +222,33 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['timeline signals declarations compile: the abort signal is the second argument, as on every other method', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'timeline').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { TimelineClient, TimelineSignalsResult } from '${imp}';`,
+                `declare const c: TimelineClient;`,
+                `const signal = new AbortController().signal;`,
+                `const bare: Promise<TimelineSignalsResult> = c.signals();`,
+                `const q = c.signals({ kinds: ['speech'], from: 0, to: 60000, bucket_ms: 5000 });`,
+                `const aborted = c.signals({}, { signal });`,
+                `const both = c.signals({ kinds: ['markers'] }, { signal });`,
+                `// @ts-expect-error the abort signal is not a query option (the runtime refuses it there)`,
+                `c.signals({ signal });`,
+                `// @ts-expect-error unknown kinds are refused`,
+                `c.signals({ kinds: ['vision'] });`,
+                `void [bare, q, aborted, both];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the timeline signals declarations compile as the runtime behaves');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['copied contract types match openvibe-contracts', async () => {
         const candidates = [
             path.join(ROOT, 'node_modules/openvibe-contracts/generated/typescript/index.d.ts'),

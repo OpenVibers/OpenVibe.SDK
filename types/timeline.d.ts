@@ -104,6 +104,13 @@ export interface TimelineSignalTrack {
     values: TimelineSignalBucket[];
 }
 
+export interface TimelineSignalsQuery {
+    kinds?: TimelineSignalKind[];
+    from?: number;
+    to?: number;
+    bucket_ms?: number;
+}
+
 export interface TimelineSignalsResult {
     object_id: string;
     revision: number;
@@ -121,7 +128,8 @@ export interface TimelineClient {
     hls(opts?: { signal?: AbortSignal }): Promise<string>;
     storyboard(opts?: { signal?: AbortSignal }): Promise<string>;
     markers: TimelineMarkersClient;
-    signals(opts?: { kinds?: TimelineSignalKind[]; from?: number; to?: number; bucket_ms?: number; signal?: AbortSignal }): Promise<TimelineSignalsResult>;
+    /** Not served yet: held until the signals route is defined in OpenVibe.Contracts and served by Media. */
+    signals(query?: TimelineSignalsQuery, opts?: { signal?: AbortSignal }): Promise<TimelineSignalsResult>;
 }
 
 export declare function createTimelineClient(client: OpenVibeClient, sourceId: string): TimelineClient;

@@ -161,12 +161,21 @@ const SIGNAL_KINDS = new Set(['speech', 'sound', 'markers']);
 function validSignalTrack(track, data) {
     if (!exact(track, ['kind', 'available', 'values'], ['reason'])) return false;
     if (!SIGNAL_KINDS.has(track.kind) || typeof track.available !== 'boolean') return false;
-    if (!track.available && (typeof track.reason !== 'string' || !track.reason)) return false;
-    return Array.isArray(track.values) && track.values.length <= 600 && track.values.every((b) => exact(b, ['from_ms', 'to_ms', 'value'])
-        && isOffset(b.from_ms) && isOffset(b.to_ms) && b.from_ms < b.to_ms
-        && b.from_ms >= data.from_ms && b.to_ms <= data.to_ms
-        && typeof b.value === 'number' && Number.isFinite(b.value) && b.value >= 0
-        && (track.kind !== 'speech' || b.value <= 1));
+    if (track.available ? Object.hasOwn(track, 'reason') : (typeof track.reason !== 'string' || !track.reason)) return false;
+    if (!Array.isArray(track.values) || track.values.length > 600) return false;
+    // Buckets come in order, never overlap, start on the bucket grid of the window and span at
+    // most one bucket (the last one may be cut short by the window end).
+    let previousEnd = data.from_ms;
+    return track.values.every((b) => {
+        const ok = exact(b, ['from_ms', 'to_ms', 'value'])
+            && isOffset(b.from_ms) && isOffset(b.to_ms) && b.from_ms < b.to_ms
+            && b.from_ms >= previousEnd && b.to_ms <= data.to_ms
+            && (b.from_ms - data.from_ms) % data.bucket_ms === 0 && b.to_ms - b.from_ms <= data.bucket_ms
+            && typeof b.value === 'number' && Number.isFinite(b.value) && b.value >= 0
+            && (track.kind !== 'speech' || b.value <= 1);
+        if (ok) previousEnd = b.to_ms;
+        return ok;
+    });
 }
 function validSignals(data, object) {
     if (!exact(data, ['object_id', 'revision', 'from_ms', 'to_ms', 'bucket_ms', 'tracks'])) return false;
@@ -180,6 +189,10 @@ function validSignals(data, object) {
 function signalsQuery(opts) {
     if (opts == null) opts = {};
     if (!record(opts)) throw new TypeError('signals needs an options object');
+    // The abort signal goes in the second argument, as on every other method; a stray key here
+    // (signal included) is refused instead of silently dropped.
+    const stray = Object.keys(opts).find((key) => !['kinds', 'from', 'to', 'bucket_ms'].includes(key));
+    if (stray !== undefined) throw new TypeError(stray === 'signal' ? 'signals takes { signal } as its second argument' : `signals does not take ${stray}`);
     const query = {};
     if (opts.kinds !== undefined) {
         const kinds = opts.kinds;
