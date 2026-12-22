@@ -11,7 +11,7 @@ export interface AccountDataTable {
     file?: string | null;
     /** The exported columns (default: all). A hard ceiling: never empty, and never widened when none exists in the schema. */
     columns?: string[];
-    /** The export order column (default created_at, else the first column); when the schema lacks it, the default order. */
+    /** The export order column (default created_at, else the primary key, else the first column ORDER BY accepts); when the schema lacks it or cannot sort it (json, xml, an array), the default order. The key breaks ties; a table with nothing sortable is 'incompatible'. */
     order?: string;
     /** 'delete' (default), { anonymize: { column: value } } (subject column NULL, row kept) or { keep: why }. */
     erase?: 'delete' | { anonymize: Record<string, unknown> } | { keep: string };
@@ -31,7 +31,7 @@ export type NetworkSend = (path: string, body: unknown) => Promise<Response>;
 export interface AccountData {
     apply(event: { event_type: string; source?: string; event_id?: string; payload?: unknown }, opts: { send: NetworkSend }): Promise<AccountDataOutcome>;
     exportPart(subject: string): Promise<ExportPart>;
-    /** The part and a status per export file; 'incompatible' files are left out, never widened. */
+    /** The part and a status per export file; 'incompatible' files (no subject column, no listed column, nothing sortable) are left out, never widened. */
     exportReport(subject: string): Promise<{ part: ExportPart; tables: Record<string, ExportFileStatus> }>;
     erase(subjects: string[]): Promise<EraseCounts>;
     ensureSchema(): Promise<void>;

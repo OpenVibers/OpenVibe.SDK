@@ -153,6 +153,103 @@ run([
         await db.close();
     }],
 
+    ['with no usable order or created_at the export orders by a sortable column (never json), the key breaks ties, and an unsortable table alone is left out', async () => {
+        // An older schema: the approved details JSON comes first and label TEXT second, no created_at and no order configured.
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE toys_legacy (details JSON, label TEXT, owner TEXT, internal_note TEXT);
+            CREATE TABLE toys_sorted (details JSON, owner TEXT, label TEXT, internal_note TEXT);
+            CREATE TABLE toys_keyed (id TEXT PRIMARY KEY, details JSON, owner TEXT, label TEXT, created_at TIMESTAMPTZ);
+            CREATE TABLE toys_opaque (details JSON, owner TEXT, internal_note TEXT)`);
+        await db.exec(`INSERT INTO toys_legacy VALUES ('{"size": 1}', 'a ball', '${A}', 'staff only'), ('{"size": 2}', 'b ball', '${A}', 'staff only');
+            INSERT INTO toys_sorted VALUES ('{"size": 1}', '${A}', 'a ball', 'staff only'), ('{"size": 2}', '${A}', 'b ball', 'staff only');
+            INSERT INTO toys_keyed VALUES ('k1', '{"size": 1}', '${A}', 'first', '2026-10-01T00:00:00Z'), ('k2', '{"size": 2}', '${A}', 'second', '2026-10-01T00:00:00Z'),
+                ('k0', '{"size": 0}', '${A}', 'older', '2026-09-01T00:00:00Z');
+            INSERT INTO toys_opaque VALUES ('{"size": 3}', '${A}', 'staff only')`);
+        // toys_opaque's columns are all reported unsortable, as an owner column of a type ORDER BY cannot use would be.
+        const opaque = {
+            ...db,
+            many: async (sql, params) => {
+                const rows = await db.many(sql, params);
+                return /information_schema\.columns/.test(sql) && params && params[0] === 'toys_opaque' ? rows.map((r) => ({ ...r, data_type: 'json' })) : rows;
+            },
+        };
+        const warned = [];
+        const accountData = createAccountData({
+            db: opaque, service: 'toys', log: { log() {}, warn: (m) => warned.push(m) }, rowLimit: 1,
+            tables: [
+                { table: 'toys_legacy', subject: 'owner', columns: ['details', 'label'] },
+                { table: 'toys_sorted', subject: 'owner', columns: ['details', 'label'], order: 'details' },
+                { table: 'toys_keyed', subject: 'owner', columns: ['id', 'label'] },
+                { table: 'toys_opaque', subject: 'owner', columns: ['details'] },
+            ],
+        });
+        const { part, tables } = await accountData.exportReport(A);
+        const file = (name) => (part.files.find((f) => f.name === name) || {}).content;
+        assert.deepEqual(file('toys_legacy.json'), [{ details: { size: 2 }, label: 'b ball' }], 'ordered by label, never by the json column');
+        assert.deepEqual(file('toys_sorted.json'), [{ details: { size: 2 }, label: 'b ball' }], 'a configured json order falls back too');
+        assert.deepEqual(file('toys_keyed.json'), [{ id: 'k2', label: 'second' }], 'equal created_at: the key breaks the tie');
+        assert.equal(file('toys_opaque.json'), undefined, 'nothing sortable: left out, not the whole export failing');
+        assert.deepEqual(tables, {
+            'toys_legacy.json': 'exported', 'toys_sorted.json': 'exported', 'toys_keyed.json': 'exported', 'toys_opaque.json': 'incompatible',
+            'telemetry.json': 'absent',
+        });
+        assert.deepEqual(part.truncated, ['toys_legacy.json', 'toys_sorted.json', 'toys_keyed.json']);
+        assert.ok(!JSON.stringify(part).includes('staff only'), 'the ceiling holds under the fallback order');
+        assert.ok(warned.some((m) => /toys_sorted\.json ordered by label: the installed toys_sorted cannot sort the order column details/.test(m)));
+        assert.ok(warned.some((m) => /toys_opaque\.json left out of the export: .*no column it can be ordered by/.test(m)));
+
+        // The same through apply(): the part goes out with the approved data and the statuses are kept.
+        await db.exec(ACCOUNT_DATA_SCHEMA);
+        const { stub, calls, send } = await network();
+        assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
+        assert.deepEqual(calls[0].body.files.map((f) => f.name), ['toys_legacy.json', 'toys_sorted.json', 'toys_keyed.json']);
+        assert.equal((await db.value('SELECT outcome FROM account_data_events WHERE id = $1', [EXP])).tables['toys_opaque.json'], 'incompatible');
+        await stub.close();
+        await db.close();
+    }],
+
+    ['the columns ceiling, the file statuses and a custom reader\'s truncation and validation work together', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE toys (id TEXT PRIMARY KEY, owner TEXT, label TEXT, internal_note TEXT, created_at TIMESTAMPTZ);
+            CREATE TABLE toys_other (id TEXT, owner TEXT, internal_note TEXT)`);
+        await db.exec(`INSERT INTO toys VALUES ('t1', '${A}', 'old ball', 'staff only', '2026-10-01T00:00:00Z'), ('t2', '${A}', 'new ball', 'staff only', '2026-10-02T00:00:00Z');
+            INSERT INTO toys_other VALUES ('o1', '${A}', 'staff only')`);
+        let shape = 'flag';
+        const seen = [];
+        const accountData = createAccountData({
+            db, service: 'toys', log: quiet, rowLimit: 1,
+            tables: [
+                { table: 'toys', subject: 'owner', columns: ['label'] },
+                { table: 'toys_other', subject: 'owner', columns: ['label'] },
+            ],
+            extraExport: async (q, subject, opts) => {
+                seen.push(opts && opts.rowLimit);
+                if (shape === 'bad') return { file: [] };
+                return [{ name: 'boxes.json', content: [{ box: 1 }], truncated: true }];
+            },
+        });
+        await accountData.ensureSchema();
+        const { part, tables } = await accountData.exportReport(A);
+        assert.deepEqual(seen, [1], 'the reader gets the row limit');
+        assert.deepEqual(part.files, [{ name: 'toys.json', content: [{ label: 'new ball' }] }, { name: 'boxes.json', content: [{ box: 1 }] }], 'flag stripped, approved fields only');
+        assert.deepEqual(part.truncated, ['toys.json', 'boxes.json'], 'both cuts named');
+        assert.deepEqual(tables, { 'toys.json': 'exported', 'toys_other.json': 'incompatible', 'telemetry.json': 'absent' }, 'statuses cover the table map');
+        assert.ok(!JSON.stringify(part).includes('staff only'));
+
+        const { stub, calls, send } = await network();
+        shape = 'bad';
+        await assert.rejects(accountData.apply(exportEvent, { send }), /extraExport returned unknown key "file"/);
+        assert.equal(calls.length, 0, 'a malformed reader result sends nothing');
+        assert.equal(await db.maybe('SELECT id FROM account_data_events WHERE id = $1', [EXP]), null, 'and records nothing, so Events redelivers');
+        shape = 'flag';
+        assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
+        assert.deepEqual(calls[0].body.truncated, ['toys.json', 'boxes.json']);
+        const outcome = await db.value('SELECT outcome FROM account_data_events WHERE id = $1', [EXP]);
+        assert.deepEqual(outcome, { result: 'exported', files: 2, tables: { 'toys.json': 'exported', 'toys_other.json': 'incompatible', 'telemetry.json': 'absent' } });
+        await stub.close();
+        await db.close();
+    }],
+
     ['schema information is read afresh: an additive migration reaches the next export, still under the columns ceiling', async () => {
         const db = createDb({ pglite: true });
         await db.exec(`CREATE TABLE toys (id TEXT, owner TEXT, label TEXT);

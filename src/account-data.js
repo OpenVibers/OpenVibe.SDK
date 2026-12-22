@@ -31,8 +31,10 @@
  *            installed schema lacks is left out, and when none of them exists (an older or newer schema, N−1) the
  *            file is left out with the status 'incompatible', never widened to the whole row. An empty list is
  *            refused when the map is made; leaving `columns` out is the only way to export every column.
- *   order    the export order column (default: created_at when the table has it, else the first column); when the
- *            installed schema lacks it, the export uses the default order rather than failing
+ *   order    the export order column (default: created_at when the table has it, else the primary key, else the first
+ *            column ORDER BY accepts); when the installed schema lacks it or cannot sort it (json, xml, an array), the
+ *            export uses the default order rather than failing. The primary key breaks ties, so the cut is stable. A
+ *            table with no column that can be sorted is left out with the status 'incompatible'.
  *   erase    'delete' (default)
  *            | { anonymize: { <column>: <value>, … } }  the row stays, the subject column becomes NULL and the listed
  *              columns take the values (e.g. { body: '[deleted]' }): for rows other people's rows hang under
@@ -54,7 +56,7 @@
  *
  * exportReport(subject) → { part, tables } is exportPart() with a status per export file: 'exported', 'empty' (no rows
  * for the person), 'absent' (the table is not made yet, a legitimate not-yet-shipped table) or 'incompatible' (the
- * subject column or every listed column is missing, so nothing is sent). apply() keeps those statuses with the export
+ * subject column or every listed column is missing, or no column can be sorted, so nothing is sent for that file). apply() keeps those statuses with the export
  * in account_data_events; the part itself stays network.account-export-part@1 as it was.
  *
  * Telemetry is handled once here, for every service: when the telemetry table (telemetry_samples) exists and the
@@ -77,6 +79,13 @@ const DELETION_RE = /^del_[0-9A-HJKMNP-TV-Z]{26}$/;
 const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 const FILE_RE = /^[a-z0-9][a-z0-9_.-]{0,62}\.json$/;
 const MAX_FILES = 64;
+// The information_schema data types ORDER BY accepts. json, xml, the geometric types, arrays and user-defined types are
+// not listed: an export never orders by them.
+const SORTABLE_TYPES = new Set([
+    'text', 'character varying', 'character', 'name', 'smallint', 'integer', 'bigint', 'numeric', 'real', 'double precision',
+    'boolean', 'date', 'timestamp with time zone', 'timestamp without time zone', 'time with time zone',
+    'time without time zone', 'interval', 'uuid', 'bytea', 'jsonb', 'inet', 'cidr', 'macaddr', 'money', 'oid',
+]);
 
 /** The telemetry table openvibe-sdk/telemetry writes, and the sample fields a person may read (not `subject`). */
 const TELEMETRY_TABLE = 'telemetry_samples';
@@ -178,10 +187,34 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
      * The table's columns in schema order, or null when the table does not exist (yet): a table a migration has not made
      * is skipped. Read afresh for every export and erase, never cached: an additive migration while the service runs
      * must reach the next export (the columns list still caps what is sent), and a dropped column must not be selected.
+     * `sortable` holds the columns PostgreSQL can ORDER BY (json, xml, geometry, arrays and user-defined types are left
+     * out, since ORDER BY on json fails with 42883), `key` the primary-key columns in key order.
      */
     async function columnsOf(q, table) {
-        const rows = await q.many('SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position', [table]);
-        return rows.length ? rows.map((r) => r.column_name) : null;
+        const rows = await q.many(`SELECT c.column_name, c.data_type,
+                (SELECT k.ordinal_position FROM information_schema.table_constraints tc
+                    JOIN information_schema.key_column_usage k ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
+                    WHERE tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY'
+                        AND k.table_schema = c.table_schema AND k.table_name = c.table_name AND k.column_name = c.column_name) AS key_position
+            FROM information_schema.columns c WHERE c.table_schema = current_schema() AND c.table_name = $1 ORDER BY c.ordinal_position`, [table]);
+        if (!rows.length) return null;
+        const cols = rows.map((r) => r.column_name);
+        cols.sortable = new Set(rows.filter((r) => SORTABLE_TYPES.has(r.data_type)).map((r) => r.column_name));
+        cols.key = rows.filter((r) => r.key_position != null).sort((a, b) => Number(a.key_position) - Number(b.key_position)).map((r) => r.column_name);
+        return cols;
+    }
+
+    /**
+     * The export order: the configured column, else created_at, else the primary key, else the first other column that
+     * can be sorted, else the subject column; each only when the installed schema has it with a type ORDER BY accepts.
+     * Sortable primary-key columns follow as tie-breakers, so the cut at rowLimit is the same on every read. Null when
+     * nothing in the table can be sorted.
+     */
+    function orderOf(e, cols) {
+        const ok = (c) => c && cols.sortable.has(c);
+        const first = [e.order, 'created_at', ...cols.key, ...cols.filter((c) => c !== e.subject), e.subject].find(ok);
+        if (!first) return null;
+        return [first, ...cols.key.filter((c) => ok(c) && c !== first)];
     }
 
     const formsOf = (entry, subjects) => [...new Set(subjects.flatMap((s) => [].concat(entry.value(s))).filter((v) => v != null).map(String))];
@@ -204,13 +237,18 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
                 log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} lacks ${list.length ? 'the subject column' : 'every listed column'}`);
                 continue;
             }
-            // A configured order column the installed schema lacks (an older or newer schema) falls back to the default
-            // order, so the approved fields still go out instead of the whole export failing on the SELECT.
-            const fallback = cols.includes('created_at') ? 'created_at' : cols[0];
-            if (e.order && !cols.includes(e.order)) log.warn(`[AccountData] ${service}: ${e.file} ordered by ${fallback}: the installed ${e.table} lacks the order column ${e.order}`);
-            const order = e.order && cols.includes(e.order) ? e.order : fallback;
+            // A configured order column the installed schema lacks or cannot sort (an older or newer schema) falls back to
+            // created_at, the key or another sortable column, so the approved fields still go out instead of the whole export
+            // failing on the SELECT; a table with nothing sortable is left out as incompatible and the other files still go.
+            const order = orderOf(e, cols);
+            if (!order) {
+                tables[e.file] = 'incompatible';
+                log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} has no column it can be ordered by`);
+                continue;
+            }
+            if (e.order && order[0] !== e.order) log.warn(`[AccountData] ${service}: ${e.file} ordered by ${order[0]}: the installed ${e.table} ${cols.includes(e.order) ? 'cannot sort' : 'lacks'} the order column ${e.order}`);
             const select = e.columns ? list.map((c) => `"${c}"`).join(', ') : '*';   // no list: the whole row, as before
-            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) ORDER BY "${order}" DESC LIMIT ${Number(rowLimit) + 1}`, [formsOf(e, [subject])]);
+            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) ORDER BY ${order.map((c) => `"${c}" DESC`).join(', ')} LIMIT ${Number(rowLimit) + 1}`, [formsOf(e, [subject])]);
             tables[e.file] = rows.length ? 'exported' : 'empty';
             if (!rows.length) continue;
             if (rows.length > rowLimit) truncated.push(e.file);
