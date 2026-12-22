@@ -38,7 +38,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
     assert.ok(seen[0].url.includes(`at=${T0 + 2500}`), `Date form: ${seen[0].url}`);
     seen.length = 0;
     assert.deepStrictEqual(await timeline.at(ISO(T0 + 2500)), inRange);
-    assert.ok(seen[0].url.includes(`at=${encodeURIComponent(ISO(T0 + 2500))}`), `RFC 3339 form: ${seen[0].url}`);
+    assert.ok(seen[0].url.includes(`at=${T0 + 2500}`), `RFC 3339 form: ${seen[0].url}`);
 
     // An instant in the hole between groups: nulls with in_gap, never a guessed position.
     reply = () => json(inGap);
