@@ -868,6 +868,11 @@
     "browser-bundle": "node scripts/browser-bundle.js",
     "surface": "node scripts/surface.js"
   },
+  "pinBump": {
+    "openvibe-contracts": [
+      "scripts/copy-contract-types.js"
+    ]
+  },
   "engines": {
     "node": ">=20"
   },
@@ -889,7 +894,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",
     "iovalkey": "^0.4.0",
-    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.484.0.tar.gz",
+    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.487.0.tar.gz",
     "pg": "^8.23.0",
     "typescript": "^5.9.3"
   },
