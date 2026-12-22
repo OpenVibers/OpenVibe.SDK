@@ -44,6 +44,40 @@ run([
         assert.deepEqual(missing, []);
     }],
 
+    ['connections types cover Network account IDs, nullable state and credential state', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'connections.ts');
+            const imp = path.join(ROOT, 'types', 'connections').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { ConnectionsClient } from '${imp}';`,
+                `declare const connections: ConnectionsClient;`,
+                `async function credentialState() {`,
+                `  const { connections: [view] } = await connections.list();`,
+                `  const state: 'present' | 'cleared' | 'unreadable' | undefined = view.secret_state;`,
+                `  const unreadable: boolean | undefined = view.secret_unreadable;`,
+                `  return { state, unreadable };`,
+                `}`,
+                `connections.create({ platform: 'robotstreamer', account_id: 123, secret: 'fixture', state: null });`,
+                `connections.update(7, { state: null });`,
+                `const site = connections.forPerson('usr_01JAB2C3D4E5F6G7H8J9K0MNPQ');`,
+                `site.list();`,
+                `// @ts-expect-error delegated connections cannot manage grants`,
+                `site.grants.list();`,
+                `// @ts-expect-error delegation always requires a subject`,
+                `connections.forPerson();`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], {
+                strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS,
+                target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs,
+            });
+            const diagnostics = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diagnostics, []);
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['notifications declarations match the runtime (keyed mute service, MCP context)', async () => {
         const ts = require('typescript');
         const os = require('node:os');
@@ -146,6 +180,48 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['timeline ranges declarations compile: ranges() projects the snapshot and hands back nothing else', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'timeline').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { TimelineClient, TimelineGap, TimelineRange, TimelineRangesResult, TimelineSnapshot } from '${imp}';`,
+                `declare const c: TimelineClient;`,
+                `const p = c.ranges();`,
+                `const out: Promise<TimelineRangesResult> = p;`,
+                `const withOpts = c.ranges({ signal: new AbortController().signal });`,
+                `async () => {`,
+                `  const r = await c.ranges();`,
+                `  const ranges: TimelineRange[] = r.ranges;`,
+                `  const gaps: TimelineGap[] = r.gaps;`,
+                `  const edgeMs: number | null = r.live_edge_ms;`,
+                `  const edgeAt: string | null = r.live_edge_at;`,
+                `  const started: string | null = r.started_at;`,
+                `  // @ts-expect-error the ranges projection does not hand back markers`,
+                `  const markers = r.markers;`,
+                `  // @ts-expect-error the ranges projection does not hand back chapters`,
+                `  const chapters = r.chapters;`,
+                `  // @ts-expect-error the ranges projection does not hand back the hls playlist`,
+                `  const hls = r.hls;`,
+                `  // @ts-expect-error a ranges projection is not a full snapshot`,
+                `  const snap: TimelineSnapshot = r;`,
+                `  // @ts-expect-error live_edge_ms is a number or null, never a string`,
+                `  const badEdge: string = r.live_edge_ms;`,
+                `  void [ranges, gaps, edgeMs, edgeAt, started, markers, chapters, hls, snap, badEdge];`,
+                `};`,
+                `// @ts-expect-error ranges takes opts, not a bare string`,
+                `c.ranges('soon');`,
+                `void [p, out, withOpts];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the timeline ranges declarations compile as the runtime behaves');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['copied contract types match openvibe-contracts', async () => {
         const candidates = [
             path.join(ROOT, 'node_modules/openvibe-contracts/generated/typescript/index.d.ts'),
@@ -161,7 +237,22 @@ run([
             const id = b.match(/^\/\*\* ([a-z]+\.[a-z-]+)@/)[1];
             const at = theirs.indexOf(`/** ${id}@`);
             assert.ok(at >= 0, `${id} exists in Contracts`);
-            assert.ok(theirs.includes(b), `${id} is identical to Contracts (re-copy types/contracts.d.ts after a Contracts release)`);
+            assert.ok(theirs.includes(b), `${id} is identical to Contracts (run node scripts/copy-contract-types.js after a Contracts release)`);
         }
+    }],
+
+    ['a Contracts pin re-copies the types it changed and leaves the rest', async () => {
+        const { recopy } = require('../scripts/copy-contract-types');
+        const a1 = '/** a.one@1 */\nexport interface AOne {\n  x: string;\n}';
+        const a2 = a1.replace('x: string;', 'x: string;\n  /** costs $1 & more */\n  y?: number;');
+        const b = '/** b.two@1 */\nexport interface BTwo {\n  z: boolean;\n}';
+        const c = '/** c.new@1 */\nexport interface CNew {}';
+        const r = recopy(['// head', a1, b].join('\n\n') + '\n', ['// theirs', b, a2, c].join('\n\n') + '\n');
+        assert.deepEqual(r.changed, ['a.one']);
+        assert.equal(r.text, ['// head', a2, b].join('\n\n') + '\n', 'the changed block is replaced in place, a contract we do not copy is not added');
+        assert.deepEqual(recopy(r.text, ['// theirs', b, a2, c].join('\n\n') + '\n').changed, [], 'a second run changes nothing');
+        assert.throws(() => recopy(r.text, b), /a\.one is not in openvibe-contracts/);
+        const declared = require('../package.json').pinBump['openvibe-contracts'];
+        assert.ok(declared.every((f) => fs.existsSync(path.join(ROOT, f))), 'the pin bot finds the script');
     }],
 ]);
