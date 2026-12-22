@@ -69,6 +69,7 @@ module.exports = {
     coupons: require('./src/coupons'),
     deals: require('./src/deals'),
     shoes: require('./src/shoes'),
+    find: require('./src/find'),
     trade: require('./src/trade'),
     space: require('./src/space'),
     host: require('./src/host'),

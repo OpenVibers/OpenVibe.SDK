@@ -21,6 +21,8 @@
  *   for await (const { event, data } of exchange.search('louvre opening hours', { depth: 'standard', output: 'answer', stream: true })) { ... }
  * Leaving the loop early (break, return, a throw) ends the search on the server: it stops and is charged only what ran.
  * exchange.search.stop(id) ends a running search by its id (the stream's `started` event, or the search_id given).
+ * exchange.find({ url, image, q, profile }) answers what a thing is and its facts, each with its pages (OpenVibe Find);
+ * exchange.find.profiles() lists the profiles. openvibe-sdk/find reads the answer and fakes it in tests.
  *
  * The seller side registers an offer in one of two forms. With `machineId`, it reports a Link machine's offer to the
  * Network's user-owned AI offers (POST /internal/ai/offers/report, the capability network.resource.report). With
@@ -52,6 +54,7 @@
  */
 
 const crypto = require('node:crypto');
+const { checkFindInput } = require('./find');
 
 /** The Exchange's own origin. */
 const EXCHANGE_BASE_URL = 'https://api.openvibe.exchange';
@@ -611,6 +614,10 @@ function createExchangeClient({
         if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw new TypeError('search.stop: id is the search id (the stream\'s started event, or the search_id you gave)');
         return jsonCall('POST', '/v1/search/stop', { json: { id }, signal });
     };
+    // OpenVibe Find (POST /v1/find): what a link, a photo or words are about, each fact with its pages. Charged what ran
+    // within its hold, so it is never retried; openvibe-sdk/find reads the answer and has a fake for tests.
+    const find = async (input, { signal } = {}) => jsonCall('POST', '/v1/find', { json: checkFindInput(input), signal });
+    find.profiles = ({ signal } = {}) => jsonCall('GET', '/v1/find/profiles', { signal });
     return {
         keys: {
             list: ({ signal } = {}) => jsonCall('GET', '/api/v1/exchange/keys', { signal }),
@@ -624,6 +631,7 @@ function createExchangeClient({
             stop: (id, { signal } = {}) => { if (!id) throw new TypeError('deployments.stop: id is required'); return jsonCall('POST', '/api/v1/exchange/deployments/' + encodeURIComponent(id) + '/stop', { signal }); },
         },
         search,
+        find,
         images: (q, opts = {}) => { const { signal, ...query } = opts; return jsonCall('POST', '/v1/search/images', { json: { ...query, q }, signal }); },
         /**
          * A picture (the OpenAI shape, /v1/images/generations). A `task` names the job, so its model order, most a picture,

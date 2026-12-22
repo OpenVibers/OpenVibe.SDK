@@ -1,0 +1,145 @@
+'use strict';
+/**
+ * openvibe-sdk/find: OpenVibe Find's answer, read the same way on every site, and a fake for tests. Browser-safe.
+ *
+ * OpenVibe.AI's POST /v1/find (the owner, 12-21: one finder for Exchange search, Shoes, Deals and the other sites) takes
+ * a link, a photo, words or a mix and answers what the thing is, its facts, and the pages that say each one. The call
+ * itself is exchange.find(input) (openvibe-sdk/exchange, with an Exchange key); this module holds what a site needs
+ * around it, with no network:
+ *
+ *   const answer = await exchange.find({ url: 'https://…', profile: 'shoe_release' });
+ *   if (!recognised(answer)) show(answer.gaps);                 // "Nothing in the photo could be named." — never a guess
+ *   const boot = answer.things[0];
+ *   confirmedValue(boot, 'pairs');                              // 150: the maker's page or two separate sites say so
+ *   disagreements(boot);                                        // [{ field: 'pairs', value: 150, others: [{ value: 30, … }] }]
+ *   factText(factOf(boot, 'price').value);                      // "JPY 39,600"
+ *
+ * A fact's status is `confirmed` (the maker's own site, or `agree` separate sites), `reported` (fewer), or `disputed`
+ * (two values with the same standing). `others` keeps every value the pages differ on: a site shows them, it never
+ * picks one. `sources` are numbers into answer.sources.
+ *
+ * createFindFake() answers like exchange.find with fixtures and no network: the Sonic x Timberland boot (150 pairs
+ * confirmed, one page saying 30), and "nothing recognised" for any photo or words it has no fixture for. It keeps no
+ * photo: `calls` records that one was given, never its bytes.
+ */
+
+/** The profiles OpenVibe.AI knows today (GET /v1/find/profiles has their fields). The server decides; a new one works here unchanged. */
+const FIND_PROFILES = Object.freeze(['any', 'shoe_release', 'product', 'deal', 'ai_model', 'software_release', 'event', 'media_release']);
+const FIND_STATUSES = Object.freeze(['confirmed', 'reported', 'disputed']);
+
+const isObj = (x) => x != null && typeof x === 'object' && !Array.isArray(x);
+const filled = (s) => typeof s === 'string' && s.trim() !== '';
+
+/**
+ * Checks a find request before it is sent: a url, an image or q (or a mix), an image as exactly one of { url } or
+ * { data_url }, q up to 500 characters. Everything else is the server's to check. → the input; throws a TypeError.
+ */
+function checkFindInput(input) {
+    if (!isObj(input)) throw new TypeError('find: pass { url, image, q, profile, … }');
+    const { url, image, q, profile } = input;
+    if (url != null && !filled(url)) throw new TypeError('find: url is a non-empty string');
+    if (q != null && (!filled(q) || q.length > 500)) throw new TypeError('find: q is 1–500 characters');
+    if (image != null) {
+        if (!isObj(image)) throw new TypeError('find: image is { url } or { data_url }');
+        const keys = Object.keys(image);
+        if (keys.length !== 1 || !['url', 'data_url'].includes(keys[0]) || !filled(image[keys[0]])) throw new TypeError('find: image is { url } or { data_url }, one of them');
+    }
+    if (url == null && image == null && q == null) throw new TypeError('find: give a url, an image or q');
+    if (profile != null && !filled(profile)) throw new TypeError('find: profile is a profile id, like shoe_release');
+    if ('stream' in input) throw new TypeError('find: there is no stream; the whole answer comes at once');
+    return input;
+}
+
+/** True when the answer names at least one thing. An answer that names nothing says why in `gaps`. */
+const recognised = (answer) => isObj(answer) && Array.isArray(answer.things) && answer.things.length > 0;
+
+/** One field's fact on a thing, or null. */
+function factOf(thing, field) {
+    if (!isObj(thing) || !Array.isArray(thing.facts)) return null;
+    return thing.facts.find((f) => f && f.field === field) || null;
+}
+
+/** A field's value only when it is confirmed, else null: what a site may show without "reported". */
+function confirmedValue(thing, field) {
+    const f = factOf(thing, field);
+    return f && f.status === 'confirmed' ? f.value : null;
+}
+
+/** The facts the pages differ on, each with every other value and its pages. */
+function disagreements(thing) {
+    if (!isObj(thing) || !Array.isArray(thing.facts)) return [];
+    return thing.facts.filter((f) => f && Array.isArray(f.others) && f.others.length)
+        .map((f) => ({ field: f.field, value: f.value, status: f.status, others: f.others.map((o) => ({ ...o })) }));
+}
+
+/** A fact's value as short text: a price is "JPY 39,600", a number has its separators, text stays as it is. */
+function factText(value, locale = 'en') {
+    if (value == null) return '';
+    if (isObj(value) && typeof value.amount === 'number') {
+        const amount = value.amount.toLocaleString(locale, { maximumFractionDigits: 2 });
+        return value.currency ? `${value.currency} ${amount}` : amount;
+    }
+    if (typeof value === 'number') return value.toLocaleString(locale);
+    return String(value);
+}
+
+/** The first test from real pages (plan-find-1221): the maker and a news page say 150 pairs, Sole Retriever says 30. */
+const SONIC_TIMBERLAND = Object.freeze({
+    things: [{
+        name: 'Sonic the Hedgehog 35th Anniversary x Timberland 6-Inch Boot', kind: 'shoe', maker: 'Timberland', confidence: 'high',
+        facts: [
+            { field: 'brand', value: 'Timberland', status: 'confirmed', sources: [1, 2, 3], official: true },
+            { field: 'with', value: 'Sonic the Hedgehog', status: 'confirmed', sources: [1, 2, 3], official: true },
+            { field: 'price', value: { amount: 39600, currency: 'JPY' }, status: 'confirmed', sources: [1, 2], official: true },
+            { field: 'pairs', value: 150, status: 'confirmed', sources: [1, 2], official: true, others: [{ value: 30, status: 'reported', sources: [3] }] },
+            { field: 'release', value: '2026-12-23', status: 'confirmed', sources: [1, 2], official: true },
+            { field: 'raffle_opens', value: '2026-12-21T10:00:00+09:00', status: 'confirmed', sources: [1], official: true },
+            { field: 'raffle_closes', value: '2026-12-23T09:59:00+09:00', status: 'confirmed', sources: [1], official: true },
+            { field: 'who_can_enter', value: 'People living in Japan', status: 'confirmed', sources: [1], official: true },
+        ],
+        matches: [],
+    }],
+    sources: [
+        { n: 1, url: 'https://www.timberland.co.jp/', title: 'Timberland Japan', published: '2026-12-18' },
+        { n: 2, url: 'https://news.example/sonic-timberland', title: 'Sonic x Timberland boot, 150 pairs', published: '2026-12-19' },
+        { n: 3, url: 'https://www.soleretriever.com/', title: 'Sole Retriever', published: '2026-12-19' },
+    ],
+    gaps: [],
+});
+
+const FIND_FIXTURES = Object.freeze({ sonicTimberland: SONIC_TIMBERLAND });
+const NOTHING_IN_PHOTO = 'Nothing in the photo could be named.';
+const NOTHING_SAID = 'No page said enough about it.';
+
+/**
+ * A fake exchange.find for tests: { find(input), profiles(), calls }. `answers` maps a word to an answer; the first
+ * word found in the request's q or url answers (default: 'timberland' and 'sonic' → the boot). Anything else names
+ * nothing, with the reason in `gaps`. Each answer is a fresh copy with a receipt that says it is fake.
+ */
+function createFindFake({ answers = { timberland: SONIC_TIMBERLAND, sonic: SONIC_TIMBERLAND } } = {}) {
+    if (!isObj(answers)) throw new TypeError('createFindFake: answers maps a word to an answer');
+    const calls = [];
+    const words = Object.keys(answers).map((w) => [w.toLowerCase(), answers[w]]);
+    return {
+        calls,
+        async find(input) {
+            checkFindInput(input);
+            const { image, ...rest } = input;
+            calls.push({ ...rest, ...(image ? { image: { given: true } } : {}) });
+            const profile = input.profile || 'any';
+            const hay = `${input.q || ''} ${input.url || ''}`.toLowerCase();
+            const hit = words.find(([w]) => hay.includes(w));
+            const receipt = { engine: 'find', profile, cost_usd: 0, fake: true };
+            if (hit) return { ...JSON.parse(JSON.stringify(hit[1])), receipt };
+            return { things: [], ...(image ? { seen: { recognised: false } } : {}), sources: [], gaps: [image ? NOTHING_IN_PHOTO : NOTHING_SAID], receipt };
+        },
+        async profiles() {
+            return { data: FIND_PROFILES.map((id) => ({ id })), types: ['text', 'code', 'number', 'money', 'date', 'url'] };
+        },
+    };
+}
+
+module.exports = {
+    FIND_PROFILES, FIND_STATUSES, FIND_FIXTURES,
+    checkFindInput, recognised, factOf, confirmedValue, disagreements, factText, createFindFake,
+};

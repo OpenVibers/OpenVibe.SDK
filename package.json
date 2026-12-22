@@ -463,6 +463,12 @@
       "import": "./esm/timeline.mjs",
       "default": "./src/timeline.js"
     },
+    "./find": {
+      "types": "./types/find.d.ts",
+      "browser": "./src/find.js",
+      "import": "./esm/find.mjs",
+      "default": "./src/find.js"
+    },
     "./menu": {
       "types": "./types/menu.d.ts",
       "browser": null,

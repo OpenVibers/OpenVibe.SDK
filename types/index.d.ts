@@ -55,6 +55,7 @@ export * as wiki from './wiki';
 export * as coupons from './coupons';
 export * as deals from './deals';
 export * as shoes from './shoes';
+export * as find from './find';
 export * as trade from './trade';
 export * as space from './space';
 export * as host from './host';

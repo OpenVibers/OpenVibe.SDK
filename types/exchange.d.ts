@@ -409,6 +409,8 @@ export type ExchangeClient = {
         stop(id: string, opts?: { signal?: AbortSignal }): Promise<unknown>;
     };
     search: ((q: string, opts?: ExchangeSearchOptions & { stream: true }) => Promise<AsyncIterable<ExchangeSearchEvent>>) & ((q: string, opts?: ExchangeSearchOptions & { stream?: false }) => Promise<ExchangeSearchResult>) & { icons(q: string, opts?: ExchangeSearchOptions): Promise<ExchangeSearchResult>; stop(id: string, options?: { signal?: AbortSignal }): Promise<{ id: string; stopped: true }> };
+    /** OpenVibe Find: what a link, a photo or words are about, each fact with its pages. Never retried; it is charged what ran. */
+    find: ((input: import('./find').FindRequest, opts?: { signal?: AbortSignal }) => Promise<import('./find').FindAnswer>) & { profiles(opts?: { signal?: AbortSignal }): Promise<import('./find').FindProfiles> };
     images(q: string, opts?: ExchangeSearchOptions): Promise<ExchangeSearchResult>;
     fetch(url: string, opts?: { signal?: AbortSignal }): Promise<{ url: string; text: string; receipt: ExchangeSearchResult['receipt'] }>;
 
