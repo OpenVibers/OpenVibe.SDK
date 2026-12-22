@@ -868,6 +868,11 @@
     "browser-bundle": "node scripts/browser-bundle.js",
     "surface": "node scripts/surface.js"
   },
+  "pinBump": {
+    "openvibe-contracts": [
+      "scripts/copy-contract-types.js"
+    ]
+  },
   "engines": {
     "node": ">=20"
   },
