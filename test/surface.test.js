@@ -26,7 +26,7 @@ run([
         const expected = {
             'openvibe-sdk/core': ['CONTRACTS_RANGE', 'DEFAULT_NETWORK', 'OpenVibeError', 'SDK_VERSION', 'compareVersions', 'contextFromHeaders', 'createClient', 'isActingSubjectId', 'isOpenVibeError', 'newEventId', 'newIdempotencyKey', 'offsetPager', 'paginate', 'parseTraceparent', 'satisfiesRange', 'startSpan', 'ulid'],
             'openvibe-sdk/auth': ['TOKEN_VALID_AFTER', 'base64url', 'buildAuthorizeUrl', 'createJwksClient', 'createNetworkKeys', 'createPgRevocationStore', 'createPkcePair', 'createServiceTokenClient', 'createState', 'decodeUnverified', 'exchangeCode', 'jwksClient', 'jwksStatus', 'readCallback', 'refreshUserToken', 'revocationSchema', 'startAuthorization', 'unverifiedClaims', 'verifyAppToken', 'verifyServiceToken', 'verifyUserToken'],
-            'openvibe-sdk/events': ['appSource', 'createAppEvents', 'createEventsClient', 'createPgInbox', 'createPgOutbox', 'createServiceOutbox', 'inboxSchema', 'outboxSchema', 'parseDelivery', 'projectKey', 'signDelivery', 'signDeliveryHeaders', 'signDeliveryV2', 'verifyDelivery', 'verifyDeliveryV2'],
+            'openvibe-sdk/events': ['appSource', 'createAppEvents', 'createEventsClient', 'createPgInbox', 'createPgOutbox', 'createPgWaits', 'createServiceOutbox', 'inboxSchema', 'outboxSchema', 'parseDelivery', 'projectKey', 'signDelivery', 'signDeliveryHeaders', 'signDeliveryV2', 'verifyDelivery', 'verifyDeliveryV2', 'waitsSchema'],
             'openvibe-sdk/db': ['DbError', 'ISOLATION', 'PARSERS', 'createDb', 'sql'],
             'openvibe-sdk/media': ['DEFAULT_PUBLIC_ORIGIN', 'createMediaClient', 'createObjectsClient', 'mediaUrls'],
         };

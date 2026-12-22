@@ -237,7 +237,22 @@ run([
             const id = b.match(/^\/\*\* ([a-z]+\.[a-z-]+)@/)[1];
             const at = theirs.indexOf(`/** ${id}@`);
             assert.ok(at >= 0, `${id} exists in Contracts`);
-            assert.ok(theirs.includes(b), `${id} is identical to Contracts (re-copy types/contracts.d.ts after a Contracts release)`);
+            assert.ok(theirs.includes(b), `${id} is identical to Contracts (run node scripts/copy-contract-types.js after a Contracts release)`);
         }
+    }],
+
+    ['a Contracts pin re-copies the types it changed and leaves the rest', async () => {
+        const { recopy } = require('../scripts/copy-contract-types');
+        const a1 = '/** a.one@1 */\nexport interface AOne {\n  x: string;\n}';
+        const a2 = a1.replace('x: string;', 'x: string;\n  /** costs $1 & more */\n  y?: number;');
+        const b = '/** b.two@1 */\nexport interface BTwo {\n  z: boolean;\n}';
+        const c = '/** c.new@1 */\nexport interface CNew {}';
+        const r = recopy(['// head', a1, b].join('\n\n') + '\n', ['// theirs', b, a2, c].join('\n\n') + '\n');
+        assert.deepEqual(r.changed, ['a.one']);
+        assert.equal(r.text, ['// head', a2, b].join('\n\n') + '\n', 'the changed block is replaced in place, a contract we do not copy is not added');
+        assert.deepEqual(recopy(r.text, ['// theirs', b, a2, c].join('\n\n') + '\n').changed, [], 'a second run changes nothing');
+        assert.throws(() => recopy(r.text, b), /a\.one is not in openvibe-contracts/);
+        const declared = require('../package.json').pinBump['openvibe-contracts'];
+        assert.ok(declared.every((f) => fs.existsSync(path.join(ROOT, f))), 'the pin bot finds the script');
     }],
 ]);
