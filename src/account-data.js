@@ -31,7 +31,8 @@
  *            installed schema lacks is left out, and when none of them exists (an older or newer schema, N−1) the
  *            file is left out with the status 'incompatible', never widened to the whole row. An empty list is
  *            refused when the map is made; leaving `columns` out is the only way to export every column.
- *   order    the export order column (default: created_at when the table has it, else the first column)
+ *   order    the export order column (default: created_at when the table has it, else the first column); when the
+ *            installed schema lacks it, the export uses the default order rather than failing
  *   erase    'delete' (default)
  *            | { anonymize: { <column>: <value>, … } }  the row stays, the subject column becomes NULL and the listed
  *              columns take the values (e.g. { body: '[deleted]' }): for rows other people's rows hang under
@@ -134,15 +135,14 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             order: 'at', erase: { anonymize: {} }, value: (s) => s, kind: TELEMETRY_TABLE,
         });
     }
-    const columnCache = new Map();
-
-    /** The table's columns, or null when the table does not exist (yet): a table a migration has not made is skipped. */
+    /**
+     * The table's columns in schema order, or null when the table does not exist (yet): a table a migration has not made
+     * is skipped. Read afresh for every export and erase, never cached: an additive migration while the service runs
+     * must reach the next export (the columns list still caps what is sent), and a dropped column must not be selected.
+     */
     async function columnsOf(q, table) {
-        if (columnCache.has(table)) return columnCache.get(table);
-        const rows = await q.many('SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1', [table]);
-        const cols = rows.length ? rows.map((r) => r.column_name) : null;
-        if (cols) columnCache.set(table, cols);
-        return cols;
+        const rows = await q.many('SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position', [table]);
+        return rows.length ? rows.map((r) => r.column_name) : null;
     }
 
     const formsOf = (entry, subjects) => [...new Set(subjects.flatMap((s) => [].concat(entry.value(s))).filter((v) => v != null).map(String))];
@@ -165,7 +165,11 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
                 log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} lacks ${list.length ? 'the subject column' : 'every listed column'}`);
                 continue;
             }
-            const order = e.order || (cols.includes('created_at') ? 'created_at' : cols[0]);
+            // A configured order column the installed schema lacks (an older or newer schema) falls back to the default
+            // order, so the approved fields still go out instead of the whole export failing on the SELECT.
+            const fallback = cols.includes('created_at') ? 'created_at' : cols[0];
+            if (e.order && !cols.includes(e.order)) log.warn(`[AccountData] ${service}: ${e.file} ordered by ${fallback}: the installed ${e.table} lacks the order column ${e.order}`);
+            const order = e.order && cols.includes(e.order) ? e.order : fallback;
             const select = e.columns ? list.map((c) => `"${c}"`).join(', ') : '*';   // no list: the whole row, as before
             const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) ORDER BY "${order}" DESC LIMIT ${Number(rowLimit) + 1}`, [formsOf(e, [subject])]);
             tables[e.file] = rows.length ? 'exported' : 'empty';

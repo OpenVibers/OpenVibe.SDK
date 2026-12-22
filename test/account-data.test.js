@@ -132,6 +132,45 @@ run([
         await db.close();
     }],
 
+    ['a configured order column the installed schema lacks falls back to the default order; the export still goes out', async () => {
+        // Approved-only fixture: an older schema without the configured sort column, and telemetry without `at`.
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE toys_old (id TEXT, owner TEXT, label TEXT, internal_note TEXT, created_at TIMESTAMPTZ);
+            CREATE TABLE telemetry_samples (subject TEXT, service TEXT, operation TEXT, internal_note TEXT)`);
+        await db.exec(`INSERT INTO toys_old VALUES ('t1', '${A}', 'old ball', 'staff only', '2026-10-01T00:00:00Z'), ('t2', '${A}', 'new ball', 'staff only', '2026-10-02T00:00:00Z');
+            INSERT INTO telemetry_samples VALUES ('${A}', 'toys', 'list', 'staff only')`);
+        const warned = [];
+        const accountData = createAccountData({
+            db, service: 'toys', log: { log() {}, warn: (m) => warned.push(m) },
+            tables: [{ table: 'toys_old', subject: 'owner', columns: ['label'], order: 'sorted_at' }],
+        });
+        const { part, tables } = await accountData.exportReport(A);
+        assert.deepEqual(part.files.find((f) => f.name === 'toys_old.json').content, [{ label: 'new ball' }, { label: 'old ball' }], 'approved fields, created_at order');
+        assert.deepEqual(part.files.find((f) => f.name === 'telemetry.json').content, [{ service: 'toys', operation: 'list' }], 'telemetry without `at` still exports its approved fields');
+        assert.deepEqual(tables, { 'toys_old.json': 'exported', 'telemetry.json': 'exported' });
+        assert.ok(!JSON.stringify(part).includes('staff only'), 'the ceiling holds under the fallback order');
+        assert.ok(warned.some((m) => /toys_old\.json ordered by created_at/.test(m)));
+        await db.close();
+    }],
+
+    ['schema information is read afresh: an additive migration reaches the next export, still under the columns ceiling', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE toys (id TEXT, owner TEXT, label TEXT);
+            INSERT INTO toys VALUES ('t1', '${A}', 'red ball')`);
+        const accountData = createAccountData({ db, service: 'toys', log: quiet, tables: [{ table: 'toys', subject: 'owner', columns: ['label', 'colour'] }] });
+        const before = await accountData.exportPart(A);
+        assert.deepEqual(before.files[0].content, [{ label: 'red ball' }]);
+        // The migration adds one approved field and one internal-only field while the service runs.
+        await db.exec(`ALTER TABLE toys ADD COLUMN colour TEXT; ALTER TABLE toys ADD COLUMN internal_note TEXT;
+            UPDATE toys SET colour = 'red', internal_note = 'staff only'`);
+        const after = await accountData.exportPart(A);
+        assert.deepEqual(after.files[0].content, [{ label: 'red ball', colour: 'red' }], 'the new approved field, nothing else');
+        // A column dropped by a later migration is not selected from a stale list either.
+        await db.exec('ALTER TABLE toys DROP COLUMN colour');
+        assert.deepEqual((await accountData.exportPart(A)).files[0].content, [{ label: 'red ball' }]);
+        await db.close();
+    }],
+
     ['an export is pushed once with the service token; a redelivery is unchanged; a closed export is closed; a refusal is retried', async () => {
         const { db, accountData } = await setup();
         const { stub, calls, send } = await network();

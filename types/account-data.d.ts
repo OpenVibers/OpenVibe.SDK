@@ -11,7 +11,7 @@ export interface AccountDataTable {
     file?: string | null;
     /** The exported columns (default: all). A hard ceiling: never empty, and never widened when none exists in the schema. */
     columns?: string[];
-    /** The export order column (default created_at, else the first column). */
+    /** The export order column (default created_at, else the first column); when the schema lacks it, the default order. */
     order?: string;
     /** 'delete' (default), { anonymize: { column: value } } (subject column NULL, row kept) or { keep: why }. */
     erase?: 'delete' | { anonymize: Record<string, unknown> } | { keep: string };
