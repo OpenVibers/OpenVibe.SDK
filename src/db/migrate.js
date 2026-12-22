@@ -10,8 +10,8 @@
  *   -- no-transaction                             (for CREATE INDEX CONCURRENTLY and the like)
  *
  * Each migration runs once, in a transaction unless it says otherwise, and is recorded in `ov_migrations`
- * with its checksum; editing an applied file is refused. Runs are serialised by an advisory lock, so several
- * processes starting together apply each migration once. A contract migration is refused until the expand it
+ * with its checksum; editing an applied file is refused. Runs are serialised by an advisory lock (polled, see
+ * takeLock), so several processes starting together apply each migration once. A contract migration is refused until the expand it
  * names has been applied for `windowDays` (default 7, the N-1 window of ADR-016), so a rollback to the previous
  * release still finds what it expects; a held contract holds every later migration too (order is kept). A fresh
  * database (no row in ov_migrations when the run starts: a new install, a test database, a restore drill into an
@@ -26,6 +26,24 @@ const path = require('path');
 
 const FILE_RE = /^(\d{4,})_([a-z0-9_-]+)\.sql$/;
 const LOCK_KEY = 71_335_035;   // one advisory lock id for every service's migrations (ADR-035)
+const LOCK_POLL_MS = 100;
+
+/**
+ * Waits for the migrations lock by asking for it again and again, never inside pg_advisory_lock: a session waiting there
+ * holds a snapshot, and CREATE INDEX CONCURRENTLY in the session that has the lock waits for every older snapshot in the
+ * database. The two wait for each other, PostgreSQL ends one of them with "deadlock detected", and an index build ended
+ * that way leaves an invalid index behind (12-22: nine test files at once in Run's CI; two processes booting together
+ * could do the same to a service).
+ */
+async function takeLock(session, log) {
+    const t0 = Date.now();
+    for (let said = false; ; ) {
+        const [row] = await session.many('SELECT pg_try_advisory_lock($1) AS ok', [LOCK_KEY]);
+        if (row.ok) return;
+        if (!said && Date.now() - t0 > 10_000) { said = true; if (log.log) log.log('[db] migrations: waiting for another process that is applying them'); }
+        await new Promise((r) => setTimeout(r, LOCK_POLL_MS * (0.5 + Math.random())));
+    }
+}
 
 function parse(dir) {
     if (!fs.existsSync(dir)) return [];
@@ -112,7 +130,7 @@ async function migrate({ db, dir, windowDays = 7, dryRun = false, now = () => Da
         many: async (text, values) => (await adapter.run(conn, text, values || [])).rows,
     };
     try {
-        await session.query('SELECT pg_advisory_lock($1)', [LOCK_KEY]);
+        await takeLock(session, log);
         try { await run(session); } finally { await session.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]).catch(() => {}); }
     } finally { adapter.release(conn); }
     return out;

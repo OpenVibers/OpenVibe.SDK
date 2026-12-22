@@ -246,6 +246,7 @@
         "createEventsClient",
         "createPgInbox",
         "createPgOutbox",
+        "createPgWaits",
         "createServiceOutbox",
         "inboxSchema",
         "outboxSchema",
@@ -255,7 +256,8 @@
         "signDeliveryHeaders",
         "signDeliveryV2",
         "verifyDelivery",
-        "verifyDeliveryV2"
+        "verifyDeliveryV2",
+        "waitsSchema"
       ]
     },
     "feed": {
@@ -903,6 +905,9 @@
   "openvibe-sdk/analytics": {
     "collect": "function"
   },
+  "openvibe-sdk/analytics-query": {
+    "createAnalyticsQueryClient": "function"
+  },
   "openvibe-sdk/app-signin": {
     "createAppSignIn": "function",
     "normalizeScope": "function"
@@ -1304,6 +1309,7 @@
     "createEventsClient": "function",
     "createPgInbox": "function",
     "createPgOutbox": "function",
+    "createPgWaits": "function",
     "createServiceOutbox": "function",
     "inboxSchema": "function",
     "outboxSchema": "function",
@@ -1313,7 +1319,8 @@
     "signDeliveryHeaders": "function",
     "signDeliveryV2": "function",
     "verifyDelivery": "function",
-    "verifyDeliveryV2": "function"
+    "verifyDeliveryV2": "function",
+    "waitsSchema": "function"
   },
   "openvibe-sdk/exchange": {
     "DEFAULT_PATHS": {
