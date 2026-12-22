@@ -69,6 +69,32 @@ async function runSuite(mod, label) {
         assert.strictEqual(sseen[0].init.headers.get('authorization'), 'Bearer owner-token');
     }
 
+    // UTC bounds are compared as instants: Media answers full milliseconds (`.000Z`) for a request
+    // sent with no fraction or a 1-2 digit fraction, and that 202 is the accepted clip, not bad_response.
+    {
+        for (const [from, to] of [
+            ['2026-12-19T10:00:00Z', '2026-12-19T10:00:05Z'],
+            ['2026-12-19T10:00:00.5Z', '2026-12-19T10:00:05.25Z'],
+        ]) {
+            const normalized = { object_id: OBJECT, from: new Date(from).toISOString(), to: new Date(to).toISOString(),
+                clip_object_id: CLIP, actual: null, clip: clipView() };
+            assert.notStrictEqual(normalized.from, from, 'the reply text differs from the request text');
+            const { client, seen } = makeClient(() => json(normalized, 202));
+            assert.deepStrictEqual(await clipsOf(client).create({ object_id: OBJECT, from, to }), normalized, `${from}..${to} accepted`);
+            assert.deepStrictEqual(JSON.parse(seen[0].init.body), { object_id: OBJECT, from, to }, 'the request is sent as the caller wrote it');
+        }
+        // A different instant is still refused.
+        const shifted = { object_id: OBJECT, from: '2026-12-19T10:00:00.000Z', to: '2026-12-19T10:00:05.001Z', clip_object_id: CLIP, actual: null, clip: clipView() };
+        const { client } = makeClient(() => json(shifted, 202));
+        await assert.rejects(clipsOf(client).create({ object_id: OBJECT, from: '2026-12-19T10:00:00Z', to: '2026-12-19T10:00:05Z' }), (e) => isErr(e, 'sdk.bad_response'));
+        // A ready UTC status with normalized bounds and actual inside the window reads back.
+        const utcReady = { object_id: OBJECT, from: '2026-12-19T10:00:00.000Z', to: '2026-12-19T10:00:05.000Z', clip_object_id: CLIP,
+            actual: { from: '2026-12-19T10:00:00.100Z', to: '2026-12-19T10:00:05.000Z' },
+            clip: clipView({ status: 'ready', playback_url: 'https://media.example/c/12' }) };
+        const { client: rc } = makeClient(() => json(utcReady));
+        assert.deepStrictEqual(await clipsOf(rc).status(CLIP), utcReady);
+    }
+
     // Local validation refuses bad windows and keys before any network call.
     {
         const { client, seen } = makeClient(() => json(accepted(), 202));
@@ -101,6 +127,12 @@ async function runSuite(mod, label) {
             accepted({ clip: clipView({ status: 'weird' }) }),
             accepted({ clip: null }),
             accepted({ clip_object_id: 'bad' }),
+            // Fields of the other window axis are refused, not ignored.
+            accepted({ from: '2026-12-19T10:00:00.000Z', to: '2026-12-19T10:00:05.000Z' }),
+            accepted({ from: '2026-12-19T10:00:00.000Z' }),
+            // A processing clip has no actual bounds and no playback URL.
+            accepted({ clip: clipView({ playback_url: 'https://media.example/c/12' }) }),
+            accepted({ actual: { from_ms: 0, to_ms: 5000 } }),
         ]) {
             const { client } = makeClient(() => json(bad, 202));
             await assert.rejects(clipsOf(client).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => isErr(e, 'sdk.bad_response'), JSON.stringify(bad));
@@ -109,6 +141,39 @@ async function runSuite(mod, label) {
         await assert.rejects(clipsOf(wrongStatus).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => isErr(e, 'sdk.bad_response'));
         const { client: mismatched } = makeClient(() => json(ready({ clip_object_id: 'med_22222222222222222222222222' })));
         await assert.rejects(clipsOf(mismatched).status(CLIP), (e) => isErr(e, 'sdk.bad_response'));
+        const readyClip = (over) => clipView({ status: 'ready', playback_url: 'https://media.example/c/12', ...over });
+        for (const bad of [
+            // Mixed axes: a status reply is one window, never read by whichever fields happen to be seen.
+            ready({ from: '2026-12-19T10:00:00.000Z', to: '2026-12-19T10:00:05.000Z' }),
+            ready({ to: '2026-12-19T10:00:05.000Z' }),
+            { object_id: OBJECT, from: '2026-12-19T10:00:00.000Z', to: '2026-12-19T10:00:05.000Z', to_ms: 5000, clip_object_id: CLIP, actual: null, clip: clipView() },
+            // actual outside the requested window.
+            ready({ actual: { from_ms: 0, to_ms: 6000 } }),
+            { object_id: OBJECT, from_ms: 1000, to_ms: 5000, clip_object_id: CLIP, actual: { from_ms: 500, to_ms: 5000 }, clip: readyClip() },
+            { object_id: OBJECT, from: '2026-12-19T10:00:00.000Z', to: '2026-12-19T10:00:05.000Z', clip_object_id: CLIP,
+                actual: { from: '2026-12-19T10:00:00.000Z', to: '2026-12-19T10:00:05.001Z' }, clip: readyClip() },
+            // actual, playback_url and status must fit together.
+            ready({ clip: readyClip({ status: 'processing' }) }),
+            ready({ clip: readyClip({ status: 'failed' }) }),
+            ready({ actual: null }),
+            ready({ clip: readyClip({ playback_url: '' }) }),
+            ready({ clip: readyClip({ playback_url: 'javascript:alert(1)' }) }),
+            ready({ clip: readyClip({ playback_url: 'http://media.example/c/12' }) }),
+            ready({ clip: readyClip({ playback_url: 'https://user:pw@media.example/c/12' }) }),
+            ready({ actual: null, clip: clipView({ status: 'processing', playback_url: 'https://media.example/c/12' }) }),
+            ready({ clip: clipView({ status: 'failed' }) }),
+        ]) {
+            const { client } = makeClient(() => json(bad));
+            await assert.rejects(clipsOf(client).status(CLIP), (e) => isErr(e, 'sdk.bad_response'), JSON.stringify(bad));
+        }
+        for (const ok of [
+            ready({ actual: null, clip: clipView({ status: 'failed' }) }),
+            ready({ actual: null, clip: clipView() }),
+            ready({ clip: readyClip({ playback_url: 'http://localhost:8080/c/12' }) }),
+        ]) {
+            const { client } = makeClient(() => json(ok));
+            assert.deepStrictEqual(await clipsOf(client).status(CLIP), ok, JSON.stringify(ok));
+        }
         const { client: html } = makeClient(() => new Response('<html>', { status: 202, headers: { 'content-type': 'text/html' } }));
         await assert.rejects(clipsOf(html).create({ object_id: OBJECT, from_ms: 0, to_ms: 5000 }), (e) => isErr(e, 'sdk.bad_response'));
     }
@@ -156,7 +221,18 @@ async function typeCheck() {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+// The README's clip row says browser calls wait for Media's CORS preflight (OpenVibe.Media#762), as the frames row does.
+function readmeNote() {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const row = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8').split('\n').find((l) => l.startsWith('| `openvibe-sdk/clip` |'));
+    assert.ok(row, 'README lists openvibe-sdk/clip');
+    assert.match(row, /CORS preflight/, 'the clip row notes the missing browser CORS preflight');
+    assert.match(row, /OpenVibe\.Media#762/, 'the clip row names the Media change it waits for');
+}
+
 (async () => {
+    readmeNote();
     const cjs = require('../src/clip');
     const index = require('../index.js');
     const browserEntry = require('../browser.js');
