@@ -329,7 +329,7 @@ run([
             CREATE TABLE orders (id TEXT, user_id TEXT);
             CREATE TABLE members (id TEXT, person TEXT);
             CREATE TABLE mixed (id TEXT, owner TEXT, subject TEXT);
-            CREATE TABLE scan_tasks (id TEXT, subject TEXT REFERENCES plans(id));
+            CREATE TABLE scan_tasks (id TEXT, subject TEXT REFERENCES plans(id) ON DELETE CASCADE);
             CREATE TABLE account_data_events (id TEXT, subject TEXT);
             CREATE TABLE posts (id TEXT, author TEXT);
             CREATE TABLE plain (id TEXT)`);
@@ -358,11 +358,11 @@ run([
             CREATE TABLE links (id TEXT, created_by TEXT, updated_by TEXT, note TEXT);
             CREATE TABLE consents (id TEXT, subject_id TEXT, scope TEXT);
             CREATE TABLE scan_tasks (id TEXT PRIMARY KEY, owner TEXT);
-            CREATE TABLE scan_results (id TEXT PRIMARY KEY, subject TEXT REFERENCES scan_tasks(id), score INT);
-            CREATE TABLE scan_notes (id TEXT, subject TEXT REFERENCES scan_results(id));
+            CREATE TABLE scan_results (id TEXT PRIMARY KEY, subject TEXT REFERENCES scan_tasks(id) ON DELETE CASCADE, score INT);
+            CREATE TABLE scan_notes (id TEXT, subject TEXT REFERENCES scan_results(id) ON DELETE CASCADE);
             CREATE TABLE orphans (id TEXT, subject TEXT);
             CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT);
-            CREATE TABLE job_runs (id TEXT, subject TEXT REFERENCES jobs(id));
+            CREATE TABLE job_runs (id TEXT, subject TEXT REFERENCES jobs(id) ON DELETE CASCADE);
             CREATE TABLE settings (id TEXT, title TEXT, colour TEXT)`);
         const owned = [
             { table: 'plans', subject: 'owner' },
@@ -464,6 +464,66 @@ run([
         await assert.rejects(uncovered(db, { tables: accountData.tables, taskKeyed: ['handled_here'] }),
             /taskKeyed "handled_here" needs \{ table, key, parent \}.*moves to tables: \['handled_here'\].*exempt with the reason/);
         assert.deepEqual(await uncovered(db, { tables: [...accountData.tables, 'handled_here'] }), [], 'the migrated caller');
+        await db.close();
+    }],
+
+    ['two-role descriptors backward-compatible names: an entry with its own file or file: null keeps the other on <table>.json, in both orders', async () => {
+        const db = createDb({ pglite: true });
+        const names = (tables) => createAccountData({ db, service: 'trade', log: quiet, tables }).tables.map((t) => `${t.subject}:${t.file}`);
+        const both = (tables, expected, why) => {
+            assert.deepEqual(names(tables), expected, `${why} (as written)`);
+            assert.deepEqual(names(tables.slice().reverse()), expected.slice().reverse(), `${why} (reversed)`);
+        };
+        const buyer = { table: 'trades', subject: 'buyer_id' };
+        // Accepted before, with the default entry exporting to trades.json: it still does, whatever the order.
+        both([buyer, { table: 'trades', subject: 'seller_id', file: null }], ['buyer_id:trades.json', 'seller_id:null'],
+            'one default and one left out of the export');
+        both([buyer, { table: 'trades', subject: 'seller_id', file: 'sold.json' }], ['buyer_id:trades.json', 'seller_id:sold.json'],
+            'one default and one named file');
+        both([{ ...buyer, file: '' }, { table: 'trades', subject: 'seller_id', file: null }], ['buyer_id:trades.json', 'seller_id:null'],
+            'an empty file is the default, as before');
+        both([buyer, { table: 'trades', subject: 'seller_id', file: null }, { table: 'trades', subject: 'broker_id', file: 'brokered.json' }],
+            ['buyer_id:trades.json', 'seller_id:null', 'broker_id:brokered.json'], 'one default among three entries');
+        // Two or more defaults (refused before) take a file per role; the named and left-out entries keep theirs.
+        both([buyer, { table: 'trades', subject: 'seller_id' }, { table: 'trades', subject: 'broker_id', file: null }],
+            ['buyer_id:trades.buyer_id.json', 'seller_id:trades.seller_id.json', 'broker_id:null'], 'two defaults and one left out');
+        both([buyer, { table: 'trades', subject: 'seller_id' }, { table: 'trades', subject: 'broker_id', file: 'brokered.json' }],
+            ['buyer_id:trades.buyer_id.json', 'seller_id:trades.seller_id.json', 'broker_id:brokered.json'], 'two defaults and one named');
+        // Refused before, refused now, in both orders: a named file that is the default of another entry.
+        for (const tables of [[buyer, { table: 'trades', subject: 'seller_id', file: 'trades.json' }], [{ table: 'trades', subject: 'seller_id', file: 'trades.json' }, buyer]]) {
+            assert.throws(() => names(tables), /two tables export to trades\.json/);
+        }
+        await db.close();
+    }],
+
+    ['uncovered() proves a task child goes with its parent: only an ON DELETE CASCADE link holds, and the erase removes the children', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE scan_tasks (id TEXT PRIMARY KEY, owner TEXT, created_at TIMESTAMPTZ DEFAULT now());
+            CREATE TABLE scan_results (id TEXT PRIMARY KEY, subject TEXT REFERENCES scan_tasks(id) ON DELETE CASCADE, score INT);
+            CREATE TABLE scan_notes (id TEXT, subject TEXT REFERENCES scan_results(id) ON DELETE CASCADE);
+            CREATE TABLE kept_results (id TEXT, subject TEXT REFERENCES scan_tasks(id));
+            CREATE TABLE restricted_results (id TEXT, subject TEXT REFERENCES scan_tasks(id) ON DELETE RESTRICT);
+            CREATE TABLE detached_results (id TEXT, subject TEXT REFERENCES scan_tasks(id) ON DELETE SET NULL)`);
+        const tables = [{ table: 'scan_tasks', subject: 'owner' }];
+        const cascade = [
+            { table: 'scan_results', key: 'subject', parent: 'scan_tasks' },
+            { table: 'scan_notes', key: 'subject', parent: 'scan_results' },
+        ];
+        const others = { kept_results: 'not claimed here', restricted_results: 'not claimed here', detached_results: 'not claimed here' };
+        assert.deepEqual(await uncovered(db, { tables, taskKeyed: cascade, exempt: others }), [], 'a cascading child and its cascading child');
+        const without = (name) => Object.fromEntries(Object.entries(others).filter(([k]) => k !== name));
+        for (const [table, why] of [['kept_results', 'NO ACTION: the erase fails on its rows'], ['restricted_results', 'RESTRICT: the erase fails on its rows'],
+            ['detached_results', 'SET NULL: its rows stay behind, detached']]) {
+            assert.deepEqual(await uncovered(db, { tables, taskKeyed: [...cascade, { table, key: 'subject', parent: 'scan_tasks' }], exempt: without(table) }), [table], why);
+        }
+        // What the cascade proves, against the real erase: the person's task goes and its results and notes with it.
+        await db.exec(`INSERT INTO scan_tasks (id, owner) VALUES ('t1', '${A}'), ('t2', '${B}');
+            INSERT INTO scan_results (id, subject, score) VALUES ('r1', 't1', 1), ('r2', 't2', 2);
+            INSERT INTO scan_notes (id, subject) VALUES ('n1', 'r1'), ('n2', 'r2')`);
+        const accountData = createAccountData({ db, service: 'scan', log: quiet, tables });
+        assert.deepEqual(await accountData.erase([A]), { erased: { scan_tasks: 1 }, retained: {} });
+        assert.deepEqual((await db.many('SELECT id FROM scan_results ORDER BY id')).map((r) => r.id), ['r2']);
+        assert.deepEqual((await db.many('SELECT id FROM scan_notes ORDER BY id')).map((r) => r.id), ['n2']);
         await db.close();
     }],
 

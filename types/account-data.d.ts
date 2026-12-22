@@ -7,8 +7,9 @@ export interface AccountDataTable {
     subject: string;
     /** usr_… → what the subject column stores (default: the id itself); may return several forms. */
     value?: (subject: string) => string | string[];
-    /** The export file (default '<table>.json', or '<table>.<subject>.json' for each entry of a table listed more than
-     * once, one entry per person role); null leaves the entry out of the export. */
+    /** The export file (default '<table>.json', or '<table>.<subject>.json' for each entry taking the default when two or
+     * more of a table's entries do, one entry per person role; an entry with its own file or null does not count); null
+     * leaves the entry out of the export. */
     file?: string | null;
     /** The exported columns (default: all). */
     columns?: string[];
@@ -51,7 +52,8 @@ export function createAccountData(opts: {
 }): AccountData;
 export function createNetworkSender(opts: { networkInternalUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch; timeoutMs?: number }): NetworkSend;
 /** A task child: its rows go with a task, and `key` holds the task's key. It counts only when the schema has a foreign
- * key from table(key) to `parent` and `parent` is owned (a table map entry, a bare name, or a task child that holds). */
+ * key from table(key) to `parent` declared ON DELETE CASCADE and `parent` is owned (a table map entry, a bare name, or
+ * a task child that holds). */
 export interface TaskKeyedTable { table: string; key: string; parent: string }
 export interface UncoveredOptions {
     /** The service's table map: an entry with `subject` covers that column only; a bare name covers the whole table. */

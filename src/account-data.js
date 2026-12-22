@@ -26,8 +26,8 @@
  *   subject  the column naming the person
  *   value    usr_… → what that column stores (default: the id itself); may return an array of forms
  *   file     the export file name (default '<table>.json', or '<table>.<subject>.json' for each of a table's entries
- *            when it has more than one: a table with two person roles has an entry per role, each its own file); null
- *            leaves the entry out of the export
+ *            when more than one of them takes the default: a table with two person roles has an entry per role, each
+ *            its own file; an entry with its own file or null does not count); null leaves the entry out of the export
  *   columns  the exported columns (default: all). List them when a table holds anything that is not the person's to
  *            read (a token, a secret, someone else's private note).
  *   order    the export order column (default: created_at when the table has it, else the first column)
@@ -58,13 +58,15 @@
  * uncovered(db, { tables, taskKeyed, exempt }) lists the tables in the current schema with a person column (subject,
  * subject_id, owner, owner_id, created_by, updated_by, user_id, person, person_id, author, author_id, account_id) that
  * is not covered by how the table is owned: a table map entry for that column, a bare table name the service's own
- * code handles, a task child whose foreign key leads to an owned table, the telemetry handling above, or an exemption
- * ('table' or 'table.column' → why). A service's test asserts the list is empty, so a new table with a person column,
- * a second person role or a task link the schema does not prove fails CI until it is covered or exempted with a reason.
+ * code handles, a task child whose foreign key leads to an owned table and deletes with it (ON DELETE CASCADE), the
+ * telemetry handling above, or an exemption ('table' or 'table.column' → why). A service's test asserts the list is
+ * empty, so a new table with a person column, a second person role or a task link the schema does not prove fails CI
+ * until it is covered or exempted with a reason.
  * A bare name in taskKeyed is refused (up to 0.236.0 it covered any table by its name alone): a caller taking a newer
  * pin moves each one to { table, key, parent }, to `tables` (the service's own export and erase handle it), or to
- * `exempt` with the reason. Export and erase are unchanged for every table map createAccountData accepted before; a
- * table with an entry per person role, which it refused (both took '<table>.json'), now exports one file per role.
+ * `exempt` with the reason. Export and erase are unchanged for every table map createAccountData accepted before (in
+ * any order of its entries); a table with two or more entries taking the default file, which it refused (they all took
+ * '<table>.json'), now exports one file per role.
  */
 const { parseDelivery } = require('./events');
 const { createServiceTokenClient } = require('./auth/tokens');
@@ -105,16 +107,19 @@ function ident(name, what) {
 
 function normaliseTables(tables) {
     if (!Array.isArray(tables)) throw new TypeError('openvibe-sdk/account-data: tables must be an array');
-    // A table with two person roles (buyer_id and seller_id) has an entry per role, as uncovered() asks; each role's
-    // default file is then '<table>.<subject>.json', so the two never take the same name.
-    const perTable = new Map();
-    for (const t of tables) if (t && typeof t.table === 'string') perTable.set(t.table, (perTable.get(t.table) || 0) + 1);
+    // A table with two person roles (buyer_id and seller_id) has an entry per role, as uncovered() asks. When two or
+    // more of a table's entries take the default file, each of those takes '<table>.<subject>.json', so they never
+    // share a name. Only those entries count: an entry with its own file or file: null is not one, so a table map
+    // accepted before (at most one default per table) keeps '<table>.json' whatever the order of its entries.
+    const implicitOf = (t) => t.file !== null && !t.file; // what `t.file || <default>` always fell back on
+    const defaults = new Map(); // table → how many of its entries take the default file
+    for (const t of tables) if (t && typeof t.table === 'string' && implicitOf(t)) defaults.set(t.table, (defaults.get(t.table) || 0) + 1);
     const files = new Map(); // file → the entry that exports to it
     return tables.map((t) => {
         const table = ident(t && t.table, 'table');
         const subject = ident(t.subject, `${table}: subject column`);
-        const implicit = t.file === undefined || t.file === '';
-        const file = t.file === null ? null : (t.file || (perTable.get(table) > 1 ? `${table}.${subject}.json` : `${table}.json`));
+        const implicit = implicitOf(t);
+        const file = t.file === null ? null : (implicit ? (defaults.get(table) > 1 ? `${table}.${subject}.json` : `${table}.json`) : t.file);
         if (file !== null) {
             if (!FILE_RE.test(file)) {
                 throw new TypeError(`openvibe-sdk/account-data: ${table}: file "${file}" must be a flat name ending in .json${implicit ? ' (the default; give the entry a file)' : ''}`);
@@ -369,8 +374,11 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
  *   - a bare name in `tables` ('t' or { table: 't' } without subject) covers the whole table: the service's own
  *     extraExport/extraErase handles it;
  *   - a task child { table, key, parent } covers its `key` column (a task's key, not a person) only when the schema has
- *     a foreign key from table(key) to `parent`, and `parent` is owned: a table map entry with its subject column, a
- *     bare name, or a task child that is verified the same way. A declared link that does not hold reports the table.
+ *     a foreign key from table(key) to `parent` declared ON DELETE CASCADE, and `parent` is owned: a table map entry
+ *     with its subject column, a bare name, or a task child that is verified the same way. The cascade is what proves
+ *     the child's rows go when the parent's are erased: with NO ACTION or RESTRICT the erase fails on them, with SET
+ *     NULL or SET DEFAULT they stay behind, detached. A child whose rows the service's own erase removes is a bare
+ *     name in `tables` instead. A declared link that does not hold reports the table.
  *     A bare name in `taskKeyed` is refused: it proved nothing (before this version it covered any table by name);
  *   - `exempt` maps 'table' (the whole table) or 'table.column' (one column, e.g. an opaque service role) to the
  *     reason, and every exemption needs one.
@@ -417,12 +425,13 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
         if (!schema.has(r.table)) schema.set(r.table, new Set());
         schema.get(r.table).add(r.column);
     }
+    // Only a link that deletes with its parent (ON DELETE CASCADE) proves the child's lifecycle.
     const foreign = new Set((await db.many(`SELECT cl.relname AS table, a.attname AS column, p.relname AS parent
         FROM pg_constraint con
         JOIN pg_class cl ON cl.oid = con.conrelid
         JOIN pg_class p ON p.oid = con.confrelid
         JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
-        WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
+        WHERE con.contype = 'f' AND con.confdeltype = 'c' AND array_length(con.conkey, 1) = 1
           AND cl.relnamespace = current_schema()::regnamespace AND p.relnamespace = cl.relnamespace`))
         .map((r) => `${r.table}.${r.column}>${r.parent}`));
 
@@ -435,7 +444,7 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
         if (has(o.table, o.subject)) cover(o.table, o.subject);
         else reported.add(o.table); // registered under an owner column the table does not have
     }
-    // A task child holds when its foreign key is real and its parent is owned; a chain resolves the parent first. An
+    // A task child holds when its foreign key is real and cascades, and its parent is owned; a chain resolves the parent first. An
     // exempt table owns nothing, so a child of one never holds.
     const owned = (table) => owners.some((o) => o.table === table && has(table, o.subject))
         || (whole.has(table) && schema.has(table) && !exemptTables.has(table));
