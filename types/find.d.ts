@@ -61,10 +61,25 @@ export interface FindThing {
     matches?: Array<{ site: string; title: string; url: string }>;
 }
 
+/** What OpenVibe.AI's look at the photo says: name, kind, maker and why are null when the photo does not show them. */
+export interface FindSeen {
+    recognised: boolean;
+    name?: string | null;
+    kind?: string | null;
+    maker?: string | null;
+    /** Marks, labels and printed words read in the photo, exactly. */
+    words?: string[];
+    confidence?: 'high' | 'medium' | 'low';
+    /** Why nothing could be named, or null. */
+    why?: string | null;
+    [k: string]: unknown;
+}
+
 export interface FindAnswer {
     /** Empty when nothing was recognised; gaps then says why. */
     things: FindThing[];
-    seen?: { recognised: boolean; name?: string; kind?: string; maker?: string; why?: string; [k: string]: unknown };
+    /** What the photo shows (only when one was given). A field the photo does not support is null, never a guess. */
+    seen?: FindSeen;
     sources: Array<{ n: number; url: string; title?: string; published?: string | null; given?: boolean }>;
     gaps: string[];
     receipt: { engine: 'find'; profile: string; cost_usd: number; fake?: boolean; [k: string]: unknown };
@@ -85,7 +100,7 @@ export function factOf(thing: FindThing | null | undefined, field: string): Find
 export function confirmedValue(thing: FindThing | null | undefined, field: string): FindValue | null;
 /** The facts the pages differ on, each with every other value. */
 export function disagreements(thing: FindThing | null | undefined): Array<{ field: string; value: FindValue; status: FindStatus; others: NonNullable<FindFact['others']> }>;
-/** A value as short text: "JPY 39,600". */
+/** A value as short text: "JPY 39,600", "USD 0.125". Every decimal the value has is kept: an amount is never rounded. */
 export function factText(value: FindValue | null | undefined, locale?: string): string;
 
 export interface FindFake {

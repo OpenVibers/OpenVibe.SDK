@@ -37,6 +37,11 @@ export type ExchangeOptions = {
     networkUrl?: string;
     /** Exchange's public site, where the compute price book lives; default https://openvibe.exchange. */
     siteUrl?: string;
+    /**
+     * The origin that serves OpenVibe Find (POST /v1/find, GET /v1/find/profiles). No default: the Exchange's ingress
+     * does not route /v1/find yet, so exchange.find is off and refuses, sending nothing, until this is given.
+     */
+    findUrl?: string;
     fetchImpl?: typeof fetch;
     /** Per request, default 60000. */
     timeoutMs?: number;
@@ -409,7 +414,7 @@ export type ExchangeClient = {
         stop(id: string, opts?: { signal?: AbortSignal }): Promise<unknown>;
     };
     search: ((q: string, opts?: ExchangeSearchOptions & { stream: true }) => Promise<AsyncIterable<ExchangeSearchEvent>>) & ((q: string, opts?: ExchangeSearchOptions & { stream?: false }) => Promise<ExchangeSearchResult>) & { icons(q: string, opts?: ExchangeSearchOptions): Promise<ExchangeSearchResult>; stop(id: string, options?: { signal?: AbortSignal }): Promise<{ id: string; stopped: true }> };
-    /** OpenVibe Find: what a link, a photo or words are about, each fact with its pages. Never retried; it is charged what ran. */
+    /** OpenVibe Find: what a link, a photo or words are about, each fact with its pages. Never retried; it is charged what ran. Off (a TypeError, nothing sent) unless the client was given findUrl. */
     find: ((input: import('./find').FindRequest, opts?: { signal?: AbortSignal }) => Promise<import('./find').FindAnswer>) & { profiles(opts?: { signal?: AbortSignal }): Promise<import('./find').FindProfiles> };
     images(q: string, opts?: ExchangeSearchOptions): Promise<ExchangeSearchResult>;
     fetch(url: string, opts?: { signal?: AbortSignal }): Promise<{ url: string; text: string; receipt: ExchangeSearchResult['receipt'] }>;

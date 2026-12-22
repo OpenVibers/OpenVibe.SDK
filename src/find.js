@@ -72,14 +72,24 @@ function disagreements(thing) {
         .map((f) => ({ field: f.field, value: f.value, status: f.status, others: f.others.map((o) => ({ ...o })) }));
 }
 
-/** A fact's value as short text: a price is "JPY 39,600", a number has its separators, text stays as it is. */
+/** How many decimals a number has as written (0.125 → 3, 1e-7 → 7), at most 20: what toLocaleString must keep. */
+function decimalsOf(n) {
+    const [mantissa, exp] = String(Math.abs(n)).split('e');
+    const digits = (mantissa.split('.')[1] || '').length - (exp ? Number(exp) : 0);
+    return Math.min(20, Math.max(0, digits));
+}
+
+/** A number with its separators and every decimal it has: a price of USD 0.125 is never shown as 0.13. */
+const plainNumber = (n, locale) => (Number.isFinite(n) ? n.toLocaleString(locale, { maximumFractionDigits: decimalsOf(n) }) : String(n));
+
+/** A fact's value as short text: a price is "JPY 39,600" or "USD 0.125", a number has its separators, text stays as it is. */
 function factText(value, locale = 'en') {
     if (value == null) return '';
     if (isObj(value) && typeof value.amount === 'number') {
-        const amount = value.amount.toLocaleString(locale, { maximumFractionDigits: 2 });
+        const amount = plainNumber(value.amount, locale);
         return value.currency ? `${value.currency} ${amount}` : amount;
     }
-    if (typeof value === 'number') return value.toLocaleString(locale);
+    if (typeof value === 'number') return plainNumber(value, locale);
     return String(value);
 }
 

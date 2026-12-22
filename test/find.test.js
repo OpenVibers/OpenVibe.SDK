@@ -20,18 +20,28 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
         if (status !== 200) return json(status, { detail: 'busy' });
         return json(200, { ...find.FIND_FIXTURES.sonicTimberland, receipt: { engine: 'find', profile: 'shoe_release', cost_usd: 0.012 } });
     };
-    const exchange = createExchangeClient({ developerKey: 'test-key', maxRetries: 3, retryBaseMs: 0, fetchImpl });
     const input = { url: 'https://www.instagram.com/p/example/', q: 'limited to 150 pairs?', profile: 'shoe_release', region: 'JP' };
+
+    // Find is off until it is given an origin: the Exchange's ingress (api.openvibe.exchange) answers 404 for /v1/find
+    // today, so a client made with the defaults refuses and sends nothing, rather than a request that cannot land.
+    const plain = createExchangeClient({ developerKey: 'test-key', maxRetries: 3, retryBaseMs: 0, fetchImpl });
+    await assert.rejects(plain.find(input), (err) => err instanceof TypeError && /findUrl/.test(err.message));
+    await assert.rejects(plain.find.profiles(), (err) => err instanceof TypeError && /findUrl/.test(err.message));
+    assert.equal(calls.length, 0, 'nothing is sent to an ingress that does not serve /v1/find');
+    assert.throws(() => createExchangeClient({ developerKey: 'test-key', findUrl: 'ftp://find.example', fetchImpl }), /findUrl is an http\(s\) origin/);
+
+    const exchange = createExchangeClient({ developerKey: 'test-key', findUrl: 'https://find.example.test/', maxRetries: 3, retryBaseMs: 0, fetchImpl });
     const answer = await exchange.find(input);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].method, 'POST');
-    assert.ok(calls[0].url.endsWith('/v1/find'), calls[0].url);
+    assert.equal(calls[0].url, 'https://find.example.test/v1/find', 'the call goes to the origin given, not the Exchange\'s default');
     assert.deepEqual(calls[0].body, input);
     assert.equal(calls[0].auth, 'Bearer test-key');
     assert.equal(answer.receipt.engine, 'find');
     const profiles = await exchange.find.profiles();
     assert.equal(profiles.data[0].id, 'shoe_release');
     assert.equal(calls[1].method, 'GET');
+    assert.equal(calls[1].url, 'https://find.example.test/v1/find/profiles');
 
     // A busy server is not asked again: a find is charged what ran.
     status = 503;
@@ -55,6 +65,12 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     assert.equal(answer.sources[2].url, 'https://www.soleretriever.com/', 'the page that says 30 stays visible');
     assert.equal(find.factText(find.factOf(boot, 'price').value), 'JPY 39,600');
     assert.equal(find.factText(1500), '1,500');
+    // A price is shown with every decimal it has: USD 0.125 is never 0.13, nor 0.1234 shown as 0.123.
+    assert.equal(find.factText({ amount: 0.125, currency: 'USD' }), 'USD 0.125');
+    assert.equal(find.factText({ amount: 1234.5678, currency: 'EUR' }), 'EUR 1,234.5678');
+    assert.equal(find.factText({ amount: 0.0000001, currency: 'USD' }), 'USD 0.0000001');
+    assert.equal(find.factText({ amount: 12, currency: null }), '12');
+    assert.equal(find.factText(0.1234), '0.1234');
     assert.equal(find.factText(null), '');
     assert.equal(find.factOf(boot, 'style_code'), null);
     assert.equal(find.confirmedValue({ facts: [{ field: 'pairs', value: 30, status: 'reported', sources: [3] }] }, 'pairs'), null, 'a reported value is not confirmed');
@@ -89,6 +105,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     assert.equal(typeof esm.createFindFake, 'function');
     const browser = await import('../browser/openvibe-sdk.mjs');
     assert.equal(browser.find.confirmedValue(browser.find.FIND_FIXTURES.sonicTimberland.things[0], 'pairs'), 150);
+    assert.equal(browser.find.factText({ amount: 0.125, currency: 'USD' }), 'USD 0.125', 'the bundle has the same money text');
 
     console.log('find: ok');
 })().catch((err) => { console.error(err); process.exit(1); });

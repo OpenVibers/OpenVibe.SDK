@@ -222,6 +222,40 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['find declarations compile: a photo nothing could be named in has null fields, and exchange.find takes findUrl', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = (name) => path.join(ROOT, 'types', name).split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { FindAnswer, FindSeen } from '${imp('find')}';`,
+                `import { createExchangeClient } from '${imp('exchange')}';`,
+                `import bundle, * as bundled from '${imp('bundle')}';`,
+                // What OpenVibe.AI's /v1/find sends for a photo of a plain wall (server/search/find.js, AI #989).
+                `const wall: FindAnswer = {`,
+                `  things: [],`,
+                `  seen: { recognised: false, name: null, kind: null, maker: null, words: [], confidence: 'low', why: 'a plain wall' },`,
+                `  sources: [], gaps: ['Nothing in the photo could be named: a plain wall'],`,
+                `  receipt: { engine: 'find', profile: 'shoe_release', cost_usd: 0.004 },`,
+                `};`,
+                `const unreadable: FindSeen = { recognised: false, name: null, kind: null, maker: null, why: null };`,
+                `const name: string | null | undefined = wall.seen && wall.seen.name;`,
+                `// @ts-expect-error recognised is always a boolean`,
+                `const noFlag: FindSeen = { name: null };`,
+                `const exchange = createExchangeClient({ developerKey: 'k', findUrl: 'https://find.example.test' });`,
+                `const asked: Promise<FindAnswer> = exchange.find({ q: 'sonic timberland' });`,
+                `const fromBundle: string = bundle.find.factText({ amount: 0.125, currency: 'USD' });`,
+                `const named: typeof bundle.find = bundled.find;`,
+                `void [wall, unreadable, name, noFlag, asked, fromBundle, named];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs, esModuleInterop: true });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the find declarations take what /v1/find sends');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['copied contract types match openvibe-contracts', async () => {
         const candidates = [
             path.join(ROOT, 'node_modules/openvibe-contracts/generated/typescript/index.d.ts'),

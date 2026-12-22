@@ -22,7 +22,10 @@
  * Leaving the loop early (break, return, a throw) ends the search on the server: it stops and is charged only what ran.
  * exchange.search.stop(id) ends a running search by its id (the stream's `started` event, or the search_id given).
  * exchange.find({ url, image, q, profile }) answers what a thing is and its facts, each with its pages (OpenVibe Find);
- * exchange.find.profiles() lists the profiles. openvibe-sdk/find reads the answer and fakes it in tests.
+ * exchange.find.profiles() lists the profiles. openvibe-sdk/find reads the answer and fakes it in tests. Find is off
+ * until it is given an origin: the Exchange's public ingress does not route /v1/find yet (it answers 404), so
+ * createExchangeClient({ findUrl }) names the origin that serves POST /v1/find; without it exchange.find refuses and
+ * sends nothing.
  *
  * The seller side registers an offer in one of two forms. With `machineId`, it reports a Link machine's offer to the
  * Network's user-owned AI offers (POST /internal/ai/offers/report, the capability network.resource.report). With
@@ -346,6 +349,7 @@ function createExchangeClient({
     baseUrl = EXCHANGE_BASE_URL,
     networkUrl = NETWORK_BASE_URL,
     siteUrl = CATALOG_SEARCH_URL,
+    findUrl = null,
     fetchImpl = globalThis.fetch,
     timeoutMs = 60000,
     maxRetries = 3,
@@ -368,6 +372,8 @@ function createExchangeClient({
     if (!/^https?:\/\/[^/]+/i.test(exchange)) throw new TypeError('createExchangeClient: baseUrl is an http(s) origin');
     if (!/^https?:\/\/[^/]+/i.test(network)) throw new TypeError('createExchangeClient: networkUrl is an http(s) origin');
     if (!/^https?:\/\/[^/]+/i.test(site)) throw new TypeError('createExchangeClient: siteUrl is an http(s) origin');
+    const findOrigin = findUrl == null ? null : trimSlash(findUrl);
+    if (findOrigin != null && !/^https?:\/\/[^/]+/i.test(findOrigin)) throw new TypeError('createExchangeClient: findUrl is an http(s) origin');
     const paths = { ...DEFAULT_PATHS, ...pathOptions };
     const key = developerKey || networkKey;
     const networkBearer = networkKey || developerKey;
@@ -615,9 +621,17 @@ function createExchangeClient({
         return jsonCall('POST', '/v1/search/stop', { json: { id }, signal });
     };
     // OpenVibe Find (POST /v1/find): what a link, a photo or words are about, each fact with its pages. Charged what ran
-    // within its hold, so it is never retried; openvibe-sdk/find reads the answer and has a fake for tests.
-    const find = async (input, { signal } = {}) => jsonCall('POST', '/v1/find', { json: checkFindInput(input), signal });
-    find.profiles = ({ signal } = {}) => jsonCall('GET', '/v1/find/profiles', { signal });
+    // within its hold, so it is never retried; openvibe-sdk/find reads the answer and has a fake for tests. Off unless
+    // findUrl names an origin that serves it: the Exchange's own ingress answers 404 for /v1/find until it routes it.
+    const findServed = () => {
+        if (findOrigin == null) throw new TypeError('exchange.find: OpenVibe Find is off; the Exchange\'s ingress does not serve /v1/find yet, so pass createExchangeClient({ findUrl }) with an origin that does');
+        return findOrigin;
+    };
+    const find = async (input, { signal } = {}) => {
+        const base = findServed();
+        return jsonCall('POST', '/v1/find', { base, json: checkFindInput(input), signal });
+    };
+    find.profiles = async ({ signal } = {}) => jsonCall('GET', '/v1/find/profiles', { base: findServed(), signal });
     return {
         keys: {
             list: ({ signal } = {}) => jsonCall('GET', '/api/v1/exchange/keys', { signal }),
