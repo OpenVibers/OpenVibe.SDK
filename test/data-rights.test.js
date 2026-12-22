@@ -146,3 +146,56 @@ test('hideSmallCounts: pre-aggregated public numbers pass only at or above the f
     assert.deepEqual(r.hideSmallCounts(null), []);
     assert.deepEqual(r.hideSmallCounts([{ group: 'x', n: 3 }, { group: 'y', n: 7 }], { peopleOf: (g) => g.n }).map((g) => g.group), ['y']);
 });
+
+test('publicAggregate: a person is a stable, nonblank ID string; objects, blanks and numbers are refused', () => {
+    const five = ['a', 'b', 'c', 'd'].map((who) => ({ group: 'blog', who }));
+    const opts = { groupOf: (x) => x.group, subjectOf: (x) => x.who };
+    // One opted-out person handed over as several objects: by identity they were five people and the group published.
+    const person = () => ({ id: 'e' });
+    const asObjects = [...five, { group: 'blog', who: person() }, { group: 'blog', who: person() }];
+    assert.throws(() => r.publicAggregate(asObjects, { ...opts, optedOut: [person()] }), /stable, nonblank person ID/,
+        'an object is not a person ID: it would count one person twice and slip past their opt-out');
+    assert.throws(() => r.publicAggregate(asObjects, opts), /stable, nonblank person ID/);
+    for (const bad of ['', '   ', ' e', 'e ', 5, true, Symbol('e')]) {
+        assert.throws(() => r.publicAggregate([{ group: 'blog', who: bad }], opts), /stable, nonblank person ID/, String(typeof bad === 'symbol' ? 'symbol' : JSON.stringify(bad)));
+    }
+    for (const bad of [{ id: 'e' }, '', ' e', 5]) {
+        assert.throws(() => r.publicAggregate(five, { ...opts, optedOut: [bad] }), /optedOut entry must be a stable/,
+            'an opt-out that could never match a subject is a mistake, not a silent publish');
+    }
+    const withE = [...five, { group: 'blog', who: 'e' }, { group: 'blog', who: 'e' }];
+    assert.deepEqual(r.publicAggregate(withE, opts), [{ group: 'blog', people: 5, events: 6 }]);
+    assert.deepEqual(r.publicAggregate(withE, { ...opts, optedOut: ['e'] }), [], 'the same person as an ID string is excluded wherever they appear');
+    assert.deepEqual(r.publicAggregate(withE, { ...opts, optedOut: (who) => who === 'e' }), []);
+    assert.deepEqual(r.publicAggregate([...withE, { group: 'blog', who: undefined }], opts), [{ group: 'blog', people: 5, events: 7 }],
+        'null and undefined stay anonymous rows');
+});
+
+test('docs: public people are counted by the stable account, never by the daily-rotating visitor hash', () => {
+    const doc = fs.readFileSync(path.join(__dirname, '..', 'docs', 'data-rights.md'), 'utf8');
+    const m = /subjectOf: \(e\) => e\.(\w+)/.exec(doc);
+    assert.ok(m, 'the documented example names its subject');
+    // One signed-in person seen on five days: the analytics visitor hash is new each day, the account is not.
+    const events = ['2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20'].map((day, i) => ({
+        time: `${day}T10:00:00Z`, site: 'blog.openvibe.network', visitor: `${i}`.repeat(64), account: 'usr_01JF0000000000000000000000',
+    }));
+    const byField = (field) => r.publicAggregate(events, { groupOf: (e) => e.site, subjectOf: (e) => e[field] });
+    assert.ok(Object.hasOwn(events[0], m[1]), `the documented subject (${m[1]}) is a field analytics events carry, not a guess`);
+    assert.equal(byField('visitor').length, 1, 'by visitor hash, one person over five days passes the floor as five people');
+    assert.deepEqual(byField(m[1]), [], `the documented subject (${m[1]}) keeps one person one person across days`);
+});
+
+test('publicAggregate and hideSmallCounts: NaN and Infinity are refused, never published as null or passed', () => {
+    const people = ['a', 'b', 'c', 'd', 'e'];
+    for (const bad of [NaN, Infinity, -Infinity]) {
+        const rows = people.map((who) => ({ hour: bad, who }));
+        assert.throws(() => r.publicAggregate(rows, { groupOf: (x) => x.hour, subjectOf: (x) => x.who }), /finite number/,
+            `${bad} as a bucket would serialize as null`);
+    }
+    for (const bad of [Infinity, -Infinity, NaN, 'Infinity', 'many', '', undefined, null, {}]) {
+        assert.throws(() => r.hideSmallCounts([{ group: 'a', people: bad }]), /people count must be a finite number/, String(bad));
+    }
+    assert.throws(() => r.hideSmallCounts([{ group: 'a', n: Infinity }], { peopleOf: (g) => g.n }), /finite number/);
+    assert.deepEqual(r.hideSmallCounts([{ group: 'a', people: '7' }, { group: 'b', people: 5n }, { group: 'c', people: '4' }]).map((g) => g.group),
+        ['a', 'b'], 'a COUNT as Postgres returns it (a string or a bigint) is still a count');
+});

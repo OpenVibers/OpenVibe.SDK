@@ -48,12 +48,14 @@ Terms change. `due()` lists entries read more than half a year ago; they keep wo
 
 ## Numbers the public may see
 
-Analytics answers built for the public follow the review's three rules (2026-12-20): aggregates only, small counts hidden, nothing about a person public. `publicAggregate(rows, { groupOf, subjectOf, optedOut })` turns raw event rows into per-group `{ group, people, events }` numbers: people are counted distinctly, opted-out people are excluded before counting (their events publish nowhere), and a group under `MIN_PUBLIC_PEOPLE` (5) distinct people is omitted entirely — never rounded, never shown smaller. The floor can be raised per call (`minPeople`), never lowered. Rows without a subject count as events but never as people. For numbers already aggregated by a query or rollup, `hideSmallCounts(groups, { peopleOf })` applies the same floor.
+Analytics answers built for the public follow the review's three rules (2026-12-20): aggregates only, small counts hidden, nothing about a person public. `publicAggregate(rows, { groupOf, subjectOf, optedOut })` turns raw event rows into per-group `{ group, people, events }` numbers: people are counted distinctly, opted-out people are excluded before counting (their events publish nowhere), and a group under `MIN_PUBLIC_PEOPLE` (5) distinct people is omitted entirely — never rounded, never shown smaller. The floor can be raised per call (`minPeople`), never lowered. Rows without a subject (null or undefined) count as events but never as people. For numbers already aggregated by a query or rollup, `hideSmallCounts(groups, { peopleOf })` applies the same floor; a people count that is missing or not a finite number (NaN, Infinity) throws instead of being compared.
+
+A subject is a stable person ID: a nonblank string without surrounding whitespace, the account (`usr_…`). Anything else throws: an object (one person as two objects would count twice and slip past their opt-out), a blank string, a number. Opt-out entries follow the same rule. The analytics `visitor` hash is not a person: it rotates every day, so one person seen on five days would count as five people, and it never matches an opt-out. Count people by `account`; a number that counts visitors must keep each group inside one day (the day in the bucket). A numeric bucket must be finite: NaN and Infinity throw, as they would publish as `null`.
 
 ```js
 const { publicAggregate } = require('openvibe-sdk/data-rights');
 const rows = publicAggregate(events, {
-    groupOf: (e) => e.site, subjectOf: (e) => e.visitorId, optedOut: optOuts,
+    groupOf: (e) => e.site, subjectOf: (e) => e.account, optedOut: optOutAccounts,
 });
 ```
 

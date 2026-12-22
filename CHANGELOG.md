@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- data-rights: publicAggregate + hideSmallCounts with the MIN_PUBLIC_PEOPLE (5) floor — public numbers are aggregates only, small counts hidden, opt-outs excluded (#393)
+- data-rights: publicAggregate + hideSmallCounts with the MIN_PUBLIC_PEOPLE (5) floor — public numbers are aggregates only, small counts hidden, opt-outs excluded; people are stable nonblank ID strings, NaN/Infinity buckets and counts throw (#393)
 
 ## 0.233.0 — 2026-12-19
 

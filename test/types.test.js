@@ -201,7 +201,14 @@ run([
                 `const all: (string | number | boolean)[] = byKind.map((g) => g.group);`,
                 `// @ts-expect-error an object is not a bucket a public number may be grouped by`,
                 `publicAggregate(rows, { groupOf: (r) => ({ hour: r.hour }), subjectOf: (r) => r.who });`,
-                `void [gs, forced, kept, all];`,
+                `// @ts-expect-error a person is a stable ID string, not an object: one person as two objects would count twice`,
+                `publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => ({ id: r.who }) });`,
+                `// @ts-expect-error a numeric opt-out never matches a person ID string`,
+                `publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => r.who, optedOut: new Set([5]) });`,
+                `const anon = publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: () => null, optedOut: new Set(['usr_x']) });`,
+                `declare const counts: { site: string; people: string }[];`,
+                `const fromPg = hideSmallCounts(counts, { peopleOf: (g) => g.people });`,
+                `void [gs, forced, kept, all, anon, fromPg];`,
             ].join('\n'));
             const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
             const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
