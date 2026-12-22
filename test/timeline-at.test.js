@@ -56,6 +56,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
         { ...inRange, in_gap: true },
         { ...inRange, elapsed_ms: 9000 },
         { ...inRange, object_id: 'med_11111111111111111111111111' },
+        { ...inRange, at: ISO(T0 + 3000) },
         { ...inRange, extra: 1 },
     ]) {
         reply = () => json(badBody);
