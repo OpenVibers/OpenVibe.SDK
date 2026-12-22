@@ -40,7 +40,9 @@
  * transaction. A custom reader cut at its cap says so: it reads rowLimit + 1 rows and marks the file `truncated: true`,
  * or returns { files, truncated: ['<name>', …] }; either way the name joins the part's truncated list, so the README
  * names the cut file. A reader that found exactly rowLimit rows is complete and marks nothing. A truncated name that is
- * not one of the part's files is a bug and throws.
+ * not one of the part's files is a bug and throws. Any other result shape (an object without a files array, an unknown
+ * key, a file without a flat .json name or a content, a marker that is not a boolean or a list of names) throws before
+ * anything is sent, so the event is retried instead of a part without the reader's files being marked delivered.
  *
  * apply() answers 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | 'ignored:<why>', and throws when
  * Network refuses for a reason worth retrying, so Events redelivers. It is idempotent per export and deletion id
@@ -114,6 +116,39 @@ function normaliseTables(tables) {
     });
 }
 
+/**
+ * What extraExport returned, checked before anything is sent: nothing (null/undefined), an array of files, or
+ * { files: [...], truncated?: ['<name>', ...] }. Any other shape, a file that is not { name, content, truncated? }
+ * with a flat .json name and a content, or a truncated marker that is not a boolean or a list of names throws, so the
+ * event is retried rather than a part that silently lacks the reader's files being sent and marked delivered.
+ */
+function readExtra(extra) {
+    const bad = (why) => new TypeError(`openvibe-sdk/account-data: extraExport ${why}`);
+    let list;
+    let cut = [];
+    if (extra == null) list = [];
+    else if (Array.isArray(extra)) list = extra;
+    else if (typeof extra === 'object') {
+        const keys = Object.keys(extra).filter((k) => k !== 'files' && k !== 'truncated');
+        if (keys.length) throw bad(`returned unknown key "${keys[0]}"; expected { files, truncated? }`);
+        if (!Array.isArray(extra.files)) throw bad('returned an object without a files array');
+        if (extra.truncated !== undefined) {
+            if (!Array.isArray(extra.truncated) || !extra.truncated.every((n) => typeof n === 'string')) throw bad('truncated must be a list of file names');
+            cut = extra.truncated.slice();
+        }
+        list = extra.files;
+    } else throw bad('must return nothing, an array of files or { files, truncated? }');
+    list.forEach((f, i) => {
+        if (!f || typeof f !== 'object' || Array.isArray(f)) throw bad(`file ${i} is not an object`);
+        const keys = Object.keys(f).filter((k) => k !== 'name' && k !== 'content' && k !== 'truncated');
+        if (keys.length) throw bad(`file ${i} has unknown key "${keys[0]}"; expected { name, content, truncated? }`);
+        if (typeof f.name !== 'string' || !FILE_RE.test(f.name)) throw bad(`file ${i} name must be a flat name ending in .json`);
+        if (f.content === undefined) throw bad(`file "${f.name}" has no content`);
+        if (f.truncated !== undefined && typeof f.truncated !== 'boolean') throw bad(`file "${f.name}" truncated must be true or false`);
+    });
+    return { list, cut };
+}
+
 function createAccountData({ db, service, tables, extraExport = null, extraErase = null, note = null, rowLimit = 5000, log = console } = {}) {
     if (!db || typeof db.many !== 'function' || typeof db.tx !== 'function') throw new TypeError('openvibe-sdk/account-data: db must be an openvibe-sdk/db handle');
     if (typeof service !== 'string' || !service) throw new TypeError('openvibe-sdk/account-data: service is required');
@@ -159,9 +194,7 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             files.push({ name: e.file, content: rows.slice(0, rowLimit) });
         }
         if (extraExport) {
-            const extra = (await extraExport(db, subject, { rowLimit: Number(rowLimit) })) || [];
-            const list = Array.isArray(extra) ? extra : (Array.isArray(extra.files) ? extra.files : []);
-            const cut = Array.isArray(extra) ? [] : [].concat(extra.truncated || []);
+            const { list, cut } = readExtra(await extraExport(db, subject, { rowLimit: Number(rowLimit) }));
             for (const f of list) {
                 files.push({ name: f.name, content: f.content });
                 if (f.truncated === true) cut.push(f.name);

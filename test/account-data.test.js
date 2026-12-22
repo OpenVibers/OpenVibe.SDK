@@ -165,6 +165,87 @@ run([
         await db.close();
     }],
 
+    ['a custom reader result of the wrong shape fails before anything is sent and is retried; the corrected retry exports; valid shapes still pass', async () => {
+        const db = createDb({ pglite: true });
+        const file = { name: 'notes.json', content: [{ id: 'n1' }] };
+        let result;
+        const accountData = createAccountData({ db, service: 'food', log: quiet, rowLimit: 2, tables: [], extraExport: async () => result });
+        await accountData.ensureSchema();
+        const invalid = [
+            [{}, /without a files array/],
+            [{ files: 'notes.json' }, /without a files array/],
+            [{ file: [file] }, /unknown key "file"/],
+            [{ files: [file], cut: ['notes.json'] }, /unknown key "cut"/],
+            [{ files: [file], truncated: 'notes.json' }, /truncated must be a list of file names/],
+            [{ files: [file], truncated: [1] }, /truncated must be a list of file names/],
+            ['notes.json', /must return nothing/],
+            [42, /must return nothing/],
+            [true, /must return nothing/],
+            [[null], /file 0 is not an object/],
+            [[[file]], /file 0 is not an object/],
+            [[{ name: 'notes.json', rows: [] }], /unknown key "rows"/],
+            [[{ ...file, trunc: true }], /unknown key "trunc"/],
+            [[{ ...file, truncated: 'yes' }], /truncated must be true or false/],
+            [[{ ...file, truncated: 1 }], /truncated must be true or false/],
+            [[{ name: 'notes.json' }], /has no content/],
+            [[{ name: '../notes.json', content: [] }], /flat name ending in .json/],
+            [[{ content: [] }], /flat name ending in .json/],
+            [{ files: [file], truncated: ['missing.json'] }, /truncated "missing.json" is not an export file/],
+        ];
+        const { stub, calls, send } = await network();
+        for (const [shape, error] of invalid) {
+            result = shape;
+            await assert.rejects(accountData.exportPart(A), error, JSON.stringify(shape));
+            await assert.rejects(accountData.apply(exportEvent, { send }), error, `apply: ${JSON.stringify(shape)}`);
+        }
+        assert.equal(calls.length, 0, 'nothing was sent for a bad shape');
+        assert.equal(await db.maybe('SELECT id FROM account_data_events WHERE id = $1', [EXP]), null, 'nor marked delivered');
+
+        // The consumer answers 503 for the bad shape, so Events redelivers.
+        const consumer = accountData.consumer({ secrets: [SECRET], send });
+        const body = Buffer.from(JSON.stringify({ event: exportEvent }));
+        const deliver = () => new Promise((resolve) => {
+            const res = { statusCode: 0, headers: {}, setHeader(k, v) { this.headers[k] = v; }, end(b) { resolve({ status: this.statusCode, body: JSON.parse(b) }); } };
+            consumer({ method: 'POST', headers: signDeliveryHeaders(body, SECRET), body }, res);
+        });
+        result = {};
+        assert.equal((await deliver()).status, 503, 'a bad shape is not acknowledged');
+        assert.equal(calls.length, 0);
+
+        // The corrected reader on the redelivery: the files arrive and only now is the export marked sent.
+        result = { files: [file], truncated: ['notes.json'] };
+        const ok = await deliver();
+        assert.equal(ok.status, 200);
+        assert.equal(ok.body.outcome, 'exported');
+        assert.equal(calls.length, 1);
+        assert.deepEqual(calls[0].body.files, [file]);
+        assert.deepEqual(calls[0].body.truncated, ['notes.json']);
+        assert.equal(await accountData.apply(exportEvent, { send }), 'unchanged');
+        await stub.close();
+
+        const valid = [
+            [undefined, [], []],
+            [null, [], []],
+            [[], [], []],
+            [{ files: [] }, [], []],
+            [{ files: [], truncated: [] }, [], []],
+            [[file], [file], []],
+            [[{ ...file, truncated: false }], [file], []],
+            [[{ ...file, truncated: true }], [file], ['notes.json']],
+            [{ files: [file] }, [file], []],
+            [{ files: [file], truncated: ['notes.json'] }, [file], ['notes.json']],
+            [{ files: [{ ...file, truncated: true }], truncated: ['notes.json'] }, [file], ['notes.json']],
+            [[{ name: 'empty.json', content: null }], [{ name: 'empty.json', content: null }], []],
+        ];
+        for (const [shape, files, truncated] of valid) {
+            result = shape;
+            const part = await accountData.exportPart(A);
+            assert.deepEqual(part.files, files, JSON.stringify(shape));
+            assert.deepEqual(part.truncated, truncated, JSON.stringify(shape));
+        }
+        await db.close();
+    }],
+
     ['a deletion erases the account and its merged aliases once, keeps what it must, confirms with counts, and retries only the confirmation', async () => {
         const { db, accountData } = await setup();
         let fail = true;
