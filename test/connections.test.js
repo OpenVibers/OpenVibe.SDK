@@ -204,6 +204,14 @@ const { createConnectionsClient, STATUSES, NEXT_STEPS } = require('../src/connec
             authorized: 'none', needs_sign_in: 'sign_in_again', error: 'sign_in_again', disabled: 'turn_on',
             unconfigured: 'wait_for_operator', unknown: 'sign_in_again',
         });
+        const fake = { json: async (o) => { if (!o.method || o.method === 'GET') return { connections: [{ id: 7, platform: 'twitch' }] }; return { connection: { id: 7, platform: 'twitch' } }; } };
+        const legacy = createConnectionsClient({ json: fake.json, kind: 'core' });
+        const lres = await legacy.list();
+        assert.deepStrictEqual([lres.connections[0].status, lres.connections[0].next_step], ['unknown', 'sign_in_again']);
+        const cres = await legacy.create({ platform: 'twitch', account_id: 'a', secret: 'x' });
+        assert.deepStrictEqual([cres.connection.status, cres.connection.next_step], ['unknown', 'sign_in_again']);
+        const ures = await legacy.update(7, { label: 'L' });
+        assert.deepStrictEqual([ures.connection.status, ures.connection.next_step], ['unknown', 'sign_in_again']);
         console.log('connections: ok');
     } finally {
         server.close();
