@@ -1,6 +1,7 @@
 import type { Problem } from './contracts';
 import type { FramesClient } from './frames';
 import type { TranscriptClient } from './transcript';
+import type { TimelineClient } from './timeline';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -65,6 +66,8 @@ export interface RequestOptions {
     /** false: never send Authorization. */
     auth?: boolean;
     audience?: string;
+    /** Capability scope passed to the token provider for this call. */
+    scope?: string | string[];
     /** A key makes a mutation retryable; false = never generate one (and never retry the mutation). */
     idempotencyKey?: string | false;
     /** The server dedupes this mutation by itself: retry without a key. */
@@ -114,6 +117,8 @@ export interface OpenVibeClient {
     frames(objectId: string): FramesClient;
     /** Bind the Media transcript, translation and sound-events API to one canonical object. */
     transcript(objectId: string): TranscriptClient;
+    /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
+    timeline(objectId: string): TimelineClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
     discover(opts?: { force?: boolean }): Promise<Discovery>;
     discovery(): Discovery | null;

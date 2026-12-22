@@ -18,12 +18,18 @@ const { newIdempotencyKey, randomHex } = require('./ids');
 const { satisfies } = require('./semver');
 const { createFramesClient } = require('../frames');
 const { createTranscriptClient } = require('../transcript');
+const { createTimelineClient } = require('../timeline');
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
 /** Contract releases this SDK version was built and tested against. */
 const CONTRACTS_RANGE = '>=0.5.0 <1.0.0';
 const IDEMPOTENT = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']);
 const RETRY_STATUS = new Set([408, 425, 429, 502, 503, 504]);
+
+// SDK subclients can constrain the final credentials or track whether a write reached transport.
+const beforeSend = Symbol('beforeSend');
+const coreClients = new WeakSet();
+const isCoreClient = (client) => coreClients.has(client);
 
 const trimSlash = (s) => String(s).replace(/\/+$/, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -164,9 +170,9 @@ function build(cfg, shared, ctx) {
         return u;
     }
 
-    async function tokenFor(service, audience) {
+    async function tokenFor(service, audience, scope) {
         if (cfg.token != null) return cfg.token;
-        if (cfg.getToken) return (await cfg.getToken({ service, audience })) || null;
+        if (cfg.getToken) return (await cfg.getToken({ service, audience, ...(scope !== undefined ? { scope } : {}) })) || null;
         return null;
     }
 
@@ -228,7 +234,7 @@ function build(cfg, shared, ctx) {
     /**
      * request({ service | baseUrl | url, path, method, query, json | form | urlencoded | body,
      *           headers, token, auth, audience, idempotencyKey, idempotent, retries, timeoutMs,
-     *           deadlineMs, signal, traceparent, requestId, responseType, stripHeaders })
+     *           deadlineMs, signal, traceparent, requestId, responseType, stripHeaders, scope })
      *   -> { status, headers, data, requestId, traceId, traceparent, attempts }
      *
      * responseType 'response' (streams, downloads): a 2xx resolves with `data` and `response` set
@@ -249,6 +255,7 @@ function build(cfg, shared, ctx) {
         const deadline = Date.now() + (opts.deadlineMs ?? cfg.deadlineMs);
         const service = opts.service;
         const audience = opts.audience || (service ? audienceOf(service) : undefined);
+        const scope = opts.scope;
         const meta0 = { method, requestId, traceId: span.traceId };
         // Preparation (discovery via buildUrl, then auth per attempt) runs inside the same
         // deadline and caller cancellation as the request proper (10:29).
@@ -272,12 +279,14 @@ function build(cfg, shared, ctx) {
             if (idem) headers.set('Idempotency-Key', idem);
             if (opts.auth !== false && !headers.has('authorization')) {
                 if (opts.token === undefined) throwIfAborted(opts.signal, meta, 'authentication');
-                const t = opts.token !== undefined ? opts.token : await boundedPrep(tokenFor(service, audience), deadline, opts.signal, meta, 'authentication');
+                const t = opts.token !== undefined ? opts.token : await boundedPrep(tokenFor(service, audience, scope), deadline, opts.signal, meta, 'authentication');
                 if (t) headers.set('Authorization', `Bearer ${t}`);
             }
             const body = encodeBody(opts, headers);
             const remaining = deadline - Date.now();
             if (remaining <= 0) throw new OpenVibeError({ ...meta, code: 'sdk.deadline_exceeded', message: `${method} ${url.split('?')[0]}: deadline exceeded after ${attempt} attempt(s)` });
+
+            if (opts[beforeSend]) opts[beforeSend](headers);
 
             let out;
             try {
@@ -294,7 +303,7 @@ function build(cfg, shared, ctx) {
             if (res.status === 401 && !reauthed && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
                 reauthed = true;     // a rejected token was never acted on: refresh it and try once more
                 throwIfAborted(opts.signal, meta, 'token refresh');
-                await boundedPrep(cfg.invalidateToken({ service, audience }), deadline, opts.signal, meta, 'token refresh');
+                await boundedPrep(cfg.invalidateToken({ service, audience, ...(scope !== undefined ? { scope } : {}) }), deadline, opts.signal, meta, 'token refresh');
                 continue;
             }
             const retryable = RETRY_STATUS.has(res.status);
@@ -320,6 +329,8 @@ function build(cfg, shared, ctx) {
         frames: (objectId) => createFramesClient(client, objectId),
         /** Bind the Media transcript, translated captions and audio events API to one canonical object. */
         transcript: (objectId) => createTranscriptClient(client, objectId),
+        /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
+        timeline: (objectId) => createTimelineClient(client, objectId),
         /** request() but resolves to the parsed body only. */
         async json(opts) { return (await request(opts)).data; },
         discover,
@@ -343,6 +354,7 @@ function build(cfg, shared, ctx) {
         },
         options: cfg,
     };
+    coreClients.add(client);
     return client;
 }
 
@@ -406,4 +418,4 @@ async function parseBody(res, responseType) {
     return text;
 }
 
-module.exports = { createClient, CONTRACTS_RANGE, DEFAULT_NETWORK, IDEMPOTENT_METHODS: IDEMPOTENT, RETRY_STATUS };
+module.exports = { createClient, CONTRACTS_RANGE, DEFAULT_NETWORK, IDEMPOTENT_METHODS: IDEMPOTENT, RETRY_STATUS, beforeSend, isCoreClient };

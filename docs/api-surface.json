@@ -186,6 +186,11 @@
         "createComposerClient"
       ]
     },
+    "connections": {
+      "object": [
+        "createConnectionsClient"
+      ]
+    },
     "contextFromHeaders": "function",
     "coupons": {
       "object": [
@@ -563,6 +568,11 @@
         "seasonOn"
       ]
     },
+    "timeline": {
+      "object": [
+        "createTimelineClient"
+      ]
+    },
     "tips": {
       "object": [
         "createTipsClient"
@@ -893,6 +903,9 @@
   "openvibe-sdk/analytics": {
     "collect": "function"
   },
+  "openvibe-sdk/analytics-query": {
+    "createAnalyticsQueryClient": "function"
+  },
   "openvibe-sdk/app-signin": {
     "createAppSignIn": "function",
     "normalizeScope": "function"
@@ -1104,6 +1117,9 @@
   "openvibe-sdk/confirmations": {
     "KIND_RE": "object",
     "createConfirmationsClient": "function"
+  },
+  "openvibe-sdk/connections": {
+    "createConnectionsClient": "function"
   },
   "openvibe-sdk/consent": {
     "DEFAULT_TIMEOUT_MS": "number",
@@ -1976,6 +1992,9 @@
     "onColor": "function",
     "readTheme": "function",
     "seasonOn": "function"
+  },
+  "openvibe-sdk/timeline": {
+    "createTimelineClient": "function"
   },
   "openvibe-sdk/tips": {
     "createTipsClient": "function"
