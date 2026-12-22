@@ -44,6 +44,40 @@ run([
         assert.deepEqual(missing, []);
     }],
 
+    ['connections types cover Network account IDs, nullable state and credential state', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'connections.ts');
+            const imp = path.join(ROOT, 'types', 'connections').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { ConnectionsClient } from '${imp}';`,
+                `declare const connections: ConnectionsClient;`,
+                `async function credentialState() {`,
+                `  const { connections: [view] } = await connections.list();`,
+                `  const state: 'present' | 'cleared' | 'unreadable' | undefined = view.secret_state;`,
+                `  const unreadable: boolean | undefined = view.secret_unreadable;`,
+                `  return { state, unreadable };`,
+                `}`,
+                `connections.create({ platform: 'robotstreamer', account_id: 123, secret: 'fixture', state: null });`,
+                `connections.update(7, { state: null });`,
+                `const site = connections.forPerson('usr_01JAB2C3D4E5F6G7H8J9K0MNPQ');`,
+                `site.list();`,
+                `// @ts-expect-error delegated connections cannot manage grants`,
+                `site.grants.list();`,
+                `// @ts-expect-error delegation always requires a subject`,
+                `connections.forPerson();`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], {
+                strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS,
+                target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs,
+            });
+            const diagnostics = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diagnostics, []);
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['notifications declarations match the runtime (keyed mute service, MCP context)', async () => {
         const ts = require('typescript');
         const os = require('node:os');
