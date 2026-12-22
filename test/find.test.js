@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const { createExchangeClient, ExchangeError } = require('../src/exchange');
 const find = require('../src/find');
 const sdk = require('../index');
+const http = require('node:http');
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -29,6 +30,19 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     await assert.rejects(plain.find.profiles(), (err) => err instanceof TypeError && /findUrl/.test(err.message));
     assert.equal(calls.length, 0, 'nothing is sent to an ingress that does not serve /v1/find');
     assert.throws(() => createExchangeClient({ developerKey: 'test-key', findUrl: 'ftp://find.example', fetchImpl }), /findUrl is an http\(s\) origin/);
+    // findUrl is a bare origin: the client adds /v1/find, so a path would call /v1/v1/find; a query, fragment or
+    // credentials would be sent with every paid request. Each is refused when the client is made.
+    for (const bad of ['https://find.example/v1', 'https://find.example/v1/', 'https://find.example/api', 'https://find.example/?x=1', 'https://find.example/?',
+        'https://find.example#v1', 'https://user:pass@find.example', 'find.example', 'javascript:alert(1)', '']) {
+        assert.throws(() => createExchangeClient({ developerKey: 'test-key', findUrl: bad, fetchImpl }), /findUrl is an http\(s\) origin/, bad);
+    }
+    for (const [given, url] of [['https://find.example', 'https://find.example/v1/find'], ['https://FIND.example:8443//', null], ['http://127.0.0.1:8080/', 'http://127.0.0.1:8080/v1/find']]) {
+        if (url == null) { assert.throws(() => createExchangeClient({ developerKey: 'test-key', findUrl: given, fetchImpl }), /findUrl/, given); continue; }
+        calls.length = 0;
+        await createExchangeClient({ developerKey: 'test-key', findUrl: given, fetchImpl }).find({ q: 'boot' });
+        assert.equal(calls[0].url, url, `one /v1, at the origin given: ${given}`);
+    }
+    calls.length = 0;
 
     const exchange = createExchangeClient({ developerKey: 'test-key', findUrl: 'https://find.example.test/', maxRetries: 3, retryBaseMs: 0, fetchImpl });
     const answer = await exchange.find(input);
@@ -50,6 +64,92 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     assert.equal(calls.length, 1, 'a find is never retried');
     status = 200;
 
+    // A paid find never advises a replay when its outcome is uncertain, and never follows a redirect (which would send
+    // the paid request again, elsewhere). Every case below is one request and an ExchangeError with retryable: false.
+    const paidCalls = [];
+    let reply;
+    const paidFetch = async (url, init) => {
+        paidCalls.push({ url: String(url), method: init.method, redirect: init.redirect });
+        const out = await reply(url, init);
+        // A fetch that follows redirects (the default) sends the request again to Location; 'manual' hands back the 3xx.
+        if (out.status >= 300 && out.status < 400 && init.redirect !== 'manual' && init.redirect !== 'error') {
+            return paidFetch(new URL(out.headers.get('location'), url).toString(), init);
+        }
+        return out;
+    };
+    const paid = createExchangeClient({ developerKey: 'test-key', findUrl: 'https://find.example.test', maxRetries: 3, retryBaseMs: 0, fetchImpl: paidFetch });
+    const okAnswer = () => json(200, { things: [], sources: [], gaps: ['x'], receipt: { engine: 'find', profile: 'any', cost_usd: 0.012 } });
+    const redirectTo = (status, location) => () => new Response(null, { status, headers: { location } });
+    const uncertain = [
+        ['a 500', () => json(500, { detail: 'boom' }), 500],
+        ['a 502 from the gateway', () => json(502, { detail: 'bad gateway' }), 502],
+        ['a 503', () => json(503, { detail: 'busy' }), 503],
+        ['a 504', () => json(504, { detail: 'timeout' }), 504],
+        ['no answer (the network)', () => { throw new TypeError('socket hang up'); }, null],
+        ['a 307 redirect', redirectTo(307, 'https://elsewhere.example/v1/find'), 307],
+        ['a 308 redirect', redirectTo(308, '/v2/find'), 308],
+        ['a 302 redirect', redirectTo(302, 'https://elsewhere.example/'), 302],
+        ['an opaque redirect (a browser)', () => Object.defineProperty(new Response(null, { status: 200 }), 'type', { value: 'opaqueredirect' }), null],
+        ['a success that is not JSON', () => new Response('<html>ok</html>', { status: 200 }), 200],
+        ['a success of JSON null', () => json(200, null), 200],
+        ['a success with no things', () => json(200, { answer: 'a boot' }), 200],
+        ['a success that is a list', () => json(200, [{ things: [] }]), 200],
+    ];
+    for (const [what, answerWith, wantStatus] of uncertain) {
+        paidCalls.length = 0;
+        reply = answerWith;
+        await assert.rejects(paid.find({ q: 'sonic timberland boot' }), (err) => {
+            assert.ok(err instanceof ExchangeError, `${what}: an ExchangeError, not ${err && err.name}`);
+            assert.equal(err.retryable, false, `${what}: a paid find with an uncertain outcome is not retryable`);
+            assert.equal(err.status, wantStatus, what);
+            return true;
+        }, what);
+        assert.equal(paidCalls.length, 1, `${what}: sent once, never again and never to a redirect's Location`);
+        assert.equal(paidCalls[0].redirect, 'manual', `${what}: the paid request does not follow redirects`);
+    }
+    // An abort is uncertain too: the request may have landed.
+    reply = (url, init) => new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+    const ac = new AbortController();
+    const aborted = paid.find({ q: 'boot' }, { signal: ac.signal });
+    ac.abort();
+    await assert.rejects(aborted, (err) => err instanceof ExchangeError && err.retryable === false);
+    // A 429 or a 401 is a refusal before anything ran: it says retryable (later, by the caller), and is still sent once.
+    for (const code of [429, 401]) {
+        paidCalls.length = 0;
+        reply = () => json(code, { detail: 'no' });
+        await assert.rejects(paid.find({ q: 'boot' }), (err) => err instanceof ExchangeError && err.status === code && err.retryable === true);
+        assert.equal(paidCalls.length, 1);
+    }
+    paidCalls.length = 0;
+    reply = okAnswer;
+    assert.deepEqual((await paid.find({ q: 'boot' })).gaps, ['x'], 'a well-formed answer still comes back');
+    assert.equal(paidCalls.length, 1);
+    // The profiles list (a free GET) is checked the same way: a malformed success is an error, not null.
+    reply = () => new Response('not json', { status: 200 });
+    await assert.rejects(paid.find.profiles(), (err) => err instanceof ExchangeError && err.code === 'malformed_response');
+    reply = () => json(200, { types: [] });
+    await assert.rejects(paid.find.profiles(), (err) => err instanceof ExchangeError && err.code === 'malformed_response');
+    // Other calls keep their rules: a free search's 503 is still worth retrying.
+    assert.equal(new ExchangeError('busy', { status: 503 }).retryable, true);
+    assert.equal(new ExchangeError('gone').retryable, true);
+
+    // The same with Node's own fetch and a real server: a 307 is answered once, its Location is never asked.
+    const hits = [];
+    const server = http.createServer((req, res) => {
+        hits.push(`${req.method} ${req.url}`);
+        if (req.url === '/v1/find') { res.writeHead(307, { location: '/elsewhere/v1/find' }); res.end(); return; }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ things: [], sources: [], gaps: [], receipt: { engine: 'find', profile: 'any', cost_usd: 0.5 } }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+        const real = createExchangeClient({ developerKey: 'test-key', findUrl: `http://127.0.0.1:${server.address().port}`, maxRetries: 3, retryBaseMs: 0 });
+        await assert.rejects(real.find({ q: 'boot' }), (err) => err instanceof ExchangeError && err.status === 307 && err.retryable === false);
+        assert.deepEqual(hits, ['POST /v1/find'], 'the paid request was sent once and not replayed to the redirect');
+    } finally {
+        server.close();
+    }
+
     // A request with nothing to go by, or a malformed photo, is refused before anything is sent.
     calls.length = 0;
     for (const bad of [{}, { profile: 'shoe_release' }, { q: '' }, { q: 'x'.repeat(501) }, { image: { url: 'a', data_url: 'b' } }, { image: 'data:image/png;base64,AA' }, { q: 'x', stream: true }, null]) {
@@ -69,6 +169,18 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     assert.equal(find.factText({ amount: 0.125, currency: 'USD' }), 'USD 0.125');
     assert.equal(find.factText({ amount: 1234.5678, currency: 'EUR' }), 'EUR 1,234.5678');
     assert.equal(find.factText({ amount: 0.0000001, currency: 'USD' }), 'USD 0.0000001');
+    // However small, a nonzero amount is never shown as 0: every digit the number has, never e-notation.
+    assert.equal(find.factText({ amount: 1e-21, currency: 'USD' }), 'USD 0.000000000000000000001');
+    assert.equal(find.factText({ amount: 1.5e-25, currency: 'USD' }), 'USD 0.00000000000000000000000015');
+    assert.equal(find.factText({ amount: 0.1 + 0.2, currency: 'USD' }), 'USD 0.30000000000000004');
+    const tiniest = find.factText({ amount: 5e-324, currency: 'USD' });
+    assert.match(tiniest, /^USD 0\.0{323}5$/, 'the smallest double is not zero');
+    assert.equal(find.factText({ amount: -0.000000000000000000000125, currency: 'USD' }), 'USD -0.000000000000000000000125');
+    assert.equal(find.factText({ amount: 1e21, currency: 'JPY' }), 'JPY 1,000,000,000,000,000,000,000');
+    assert.equal(find.factText({ amount: 0, currency: 'USD' }), 'USD 0');
+    assert.equal(find.factText(-0), '0');
+    assert.equal(find.factText({ amount: 1234.0000000000000000001, currency: 'EUR' }, 'de'), 'EUR 1.234');
+    assert.equal(find.factText({ amount: 1234.5e-25, currency: 'EUR' }, 'de'), 'EUR 0,00000000000000000000012345');
     assert.equal(find.factText({ amount: 12, currency: null }), '12');
     assert.equal(find.factText(0.1234), '0.1234');
     assert.equal(find.factText(null), '');
@@ -106,6 +218,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     const browser = await import('../browser/openvibe-sdk.mjs');
     assert.equal(browser.find.confirmedValue(browser.find.FIND_FIXTURES.sonicTimberland.things[0], 'pairs'), 150);
     assert.equal(browser.find.factText({ amount: 0.125, currency: 'USD' }), 'USD 0.125', 'the bundle has the same money text');
+    assert.equal(browser.find.factText({ amount: 1e-21, currency: 'USD' }), 'USD 0.000000000000000000001', 'the bundle never shows a tiny amount as 0');
 
     console.log('find: ok');
 })().catch((err) => { console.error(err); process.exit(1); });

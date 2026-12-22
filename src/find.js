@@ -72,15 +72,34 @@ function disagreements(thing) {
         .map((f) => ({ field: f.field, value: f.value, status: f.status, others: f.others.map((o) => ({ ...o })) }));
 }
 
-/** How many decimals a number has as written (0.125 → 3, 1e-7 → 7), at most 20: what toLocaleString must keep. */
-function decimalsOf(n) {
-    const [mantissa, exp] = String(Math.abs(n)).split('e');
-    const digits = (mantissa.split('.')[1] || '').length - (exp ? Number(exp) : 0);
-    return Math.min(20, Math.max(0, digits));
+/** A finite number's exact decimal digits as JavaScript writes it, never in e-notation: 1e-7 → ['', '0', '0000001']. */
+function decimalDigits(n) {
+    const [mantissa, expText] = String(Math.abs(n)).split('e');
+    const exp = expText ? Number(expText) : 0;
+    const [whole, frac = ''] = mantissa.split('.');
+    const digits = whole + frac;
+    const point = whole.length + exp;  // where the decimal point falls in `digits`
+    const padded = point <= 0 ? '0'.repeat(1 - point) + digits : point > digits.length ? digits + '0'.repeat(point - digits.length) : digits;
+    const at = point <= 0 ? 1 : point;
+    const intPart = padded.slice(0, at).replace(/^0+(?=\d)/, '');
+    const fracPart = padded.slice(at).replace(/0+$/, '');
+    return [n < 0 ? '-' : '', intPart, fracPart];
 }
 
-/** A number with its separators and every decimal it has: a price of USD 0.125 is never shown as 0.13. */
-const plainNumber = (n, locale) => (Number.isFinite(n) ? n.toLocaleString(locale, { maximumFractionDigits: decimalsOf(n) }) : String(n));
+/**
+ * A number with its separators and every decimal it has, however many: USD 0.125 is never 0.13, and a nonzero amount,
+ * however small (5e-324), is never shown as 0. The digits are the number's own; only the separators are the locale's.
+ */
+function plainNumber(n, locale) {
+    if (!Number.isFinite(n)) return String(n);
+    const [sign, intPart, fracPart] = decimalDigits(n);
+    let parts;
+    try { parts = new Intl.NumberFormat(locale).formatToParts(-1.5); } catch { parts = new Intl.NumberFormat('en').formatToParts(-1.5); }
+    const sep = (type, dflt) => (parts.find((p) => p.type === type) || { value: dflt }).value;
+    let whole;
+    try { whole = BigInt(intPart).toLocaleString(locale); } catch { whole = BigInt(intPart).toLocaleString('en'); }
+    return `${sign && (intPart !== '0' || fracPart) ? sep('minusSign', '-') : ''}${whole}${fracPart ? sep('decimal', '.') + fracPart : ''}`;
+}
 
 /** A fact's value as short text: a price is "JPY 39,600" or "USD 0.125", a number has its separators, text stays as it is. */
 function factText(value, locale = 'en') {
