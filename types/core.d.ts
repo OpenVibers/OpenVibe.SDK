@@ -2,6 +2,7 @@ import type { Problem } from './contracts';
 import type { FramesClient } from './frames';
 import type { TranscriptClient } from './transcript';
 import type { TimelineClient } from './timeline';
+import type { ClipClient } from './clip';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -119,6 +120,8 @@ export interface OpenVibeClient {
     transcript(objectId: string): TranscriptClient;
     /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
     timeline(objectId: string): TimelineClient;
+    /** Media timeline clip requests and status (create/status). */
+    clips: ClipClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
     discover(opts?: { force?: boolean }): Promise<Discovery>;
     discovery(): Discovery | null;

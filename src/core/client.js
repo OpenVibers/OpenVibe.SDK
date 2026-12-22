@@ -19,6 +19,7 @@ const { satisfies } = require('./semver');
 const { createFramesClient } = require('../frames');
 const { createTranscriptClient } = require('../transcript');
 const { createTimelineClient } = require('../timeline');
+const { createClipClient } = require('../clip');
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
 /** Contract releases this SDK version was built and tested against. */
@@ -354,6 +355,7 @@ function build(cfg, shared, ctx) {
         },
         options: cfg,
     };
+    client.clips = createClipClient(client);
     coreClients.add(client);
     return client;
 }
