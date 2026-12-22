@@ -29,7 +29,9 @@
  *   columns  the exported columns. List them when a table holds anything that is not the person's to read (a token,
  *            a secret, someone else's private note). columns: 'all' exports the whole row on purpose. Left out, the
  *            whole row is exported too (the old default), unless the service passes requireColumns: true, which
- *            refuses an exported table that does not say which columns it sends.
+ *            refuses an exported table that does not say which columns it sends. A list is a hard ceiling: a listed
+ *            column the installed schema lacks is left out, and when none of them is there the file is left out, never
+ *            widened to the whole row; an empty list is refused. The map is copied and frozen when it is made.
  *   order    the export order column (default: created_at when the table has it, else the first column)
  *   erase    'delete' (default)
  *            | { anonymize: { <column>: <value>, … } }  the row stays, the subject column becomes NULL and the listed
@@ -108,23 +110,34 @@ function normaliseTables(tables, requireColumns) {
         }
         let columns = null;
         if (t.columns === 'all') columns = 'all';
-        else if (Array.isArray(t.columns)) columns = t.columns.map((c) => ident(c, `${table}: column`));
-        else if (t.columns !== undefined && t.columns !== null) throw new TypeError(`openvibe-sdk/account-data: ${table}: columns is a list of column names or 'all'`);
+        else if (Array.isArray(t.columns)) {
+            // An empty list would select every column: a ceiling of nothing must not become the whole row.
+            if (!t.columns.length) throw new TypeError(`openvibe-sdk/account-data: ${table}: columns lists at least one column, or says 'all'`);
+            columns = Object.freeze(t.columns.map((c) => ident(c, `${table}: column`)));
+        } else if (t.columns !== undefined && t.columns !== null) throw new TypeError(`openvibe-sdk/account-data: ${table}: columns is a list of column names or 'all'`);
         if (requireColumns && file !== null && columns === null) {
             throw new TypeError(`openvibe-sdk/account-data: ${table}: list the columns a person may read, or say columns: 'all' to export the whole row`);
         }
         const order = t.order ? ident(t.order, `${table}: order column`) : null;
-        let erase = t.erase || 'delete';
-        if (erase !== 'delete') {
-            if (erase.anonymize) {
-                for (const c of Object.keys(erase.anonymize)) ident(c, `${table}: anonymize column`);
-            } else if (!(typeof erase.keep === 'string' && erase.keep)) {
-                throw new TypeError(`openvibe-sdk/account-data: ${table}: erase is 'delete', { anonymize: {…} } or { keep: '<why>' }`);
-            }
-        }
+        const erase = policyOf(table, t.erase || 'delete');
         const value = typeof t.value === 'function' ? t.value : (s) => s;
-        return { table, subject, file, columns, order, erase, value, kind: t.kind || table };
+        return Object.freeze({ table, subject, file, columns, order, erase, value, kind: t.kind || table });
     });
+}
+
+/**
+ * The erase policy, copied and frozen when the map is made: changing the caller's table map, or accountData.tables,
+ * afterwards cannot turn a kept ledger into a delete or widen what an anonymization writes.
+ */
+function policyOf(table, erase) {
+    if (erase === 'delete') return erase;
+    if (erase && typeof erase === 'object' && erase.anonymize) {
+        const anonymize = {};
+        for (const [c, v] of Object.entries(erase.anonymize)) anonymize[ident(c, `${table}: anonymize column`)] = v;
+        return Object.freeze({ anonymize: Object.freeze(anonymize) });
+    }
+    if (erase && typeof erase === 'object' && typeof erase.keep === 'string' && erase.keep) return Object.freeze({ keep: erase.keep });
+    throw new TypeError(`openvibe-sdk/account-data: ${table}: erase is 'delete', { anonymize: {…} } or { keep: '<why>' }`);
 }
 
 /**
@@ -163,36 +176,46 @@ function readExtra(extra) {
 function createAccountData({ db, service, tables, extraExport = null, extraErase = null, note = null, rowLimit = 5000, requireColumns = false, log = console } = {}) {
     if (!db || typeof db.many !== 'function' || typeof db.tx !== 'function') throw new TypeError('openvibe-sdk/account-data: db must be an openvibe-sdk/db handle');
     if (typeof service !== 'string' || !service) throw new TypeError('openvibe-sdk/account-data: service is required');
-    const entries = normaliseTables(tables || [], requireColumns === true);
+    const strict = requireColumns === true;
+    const entries = normaliseTables(tables || [], strict);
     // Telemetry is every service's, so the SDK covers it once; a service that names the table keeps its own entry.
     const handled = entries.slice();
     if (!entries.some((e) => e.table === TELEMETRY_TABLE)) {
         if (entries.some((e) => e.file === 'telemetry.json')) throw new TypeError('openvibe-sdk/account-data: a table already exports to telemetry.json, the telemetry export');
-        handled.push({
-            table: TELEMETRY_TABLE, subject: 'subject', file: 'telemetry.json', columns: [...TELEMETRY_COLUMNS],
-            order: 'at', erase: { anonymize: {} }, value: (s) => s, kind: TELEMETRY_TABLE,
-        });
+        handled.push(Object.freeze({
+            table: TELEMETRY_TABLE, subject: 'subject', file: 'telemetry.json', columns: TELEMETRY_COLUMNS,
+            order: 'at', erase: Object.freeze({ anonymize: Object.freeze({}) }), value: (s) => s, kind: TELEMETRY_TABLE,
+        }));
     }
-    const columnCache = new Map();
 
-    /** The table's columns, or null when the table does not exist (yet): a table a migration has not made is skipped. */
+    /**
+     * The table's columns in schema order, or null when the table does not exist (yet): a table a migration has not
+     * made is skipped. Read afresh for every export and erase (the erase inside its own transaction), never cached: a
+     * migration while the service runs must reach the next owner check and column ceiling.
+     */
     async function columnsOf(q, table) {
-        if (columnCache.has(table)) return columnCache.get(table);
-        const rows = await q.many('SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1', [table]);
-        const cols = rows.length ? rows.map((r) => r.column_name) : null;
-        if (cols) columnCache.set(table, cols);
-        return cols;
+        const rows = await q.many('SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position', [table]);
+        return rows.length ? rows.map((r) => r.column_name) : null;
     }
 
     const formsOf = (entry, subjects) => [...new Set(subjects.flatMap((s) => [].concat(entry.value(s))).filter((v) => v != null).map(String))];
 
     /**
-     * The one owner rule export and erase share: the table's columns, the WHERE clause on its subject column and the
-     * forms it matches; null when the table or its subject column is not there (yet), so both skip it alike.
+     * The one owner rule export and erase share: the table's current columns, the WHERE clause on its subject column and
+     * the forms it matches; null when the table is not there (yet), so both skip it alike. A table that exists without
+     * its subject column (renamed or dropped by a migration) cannot be scoped to the person: it is warned about and
+     * skipped, and with requireColumns it throws, so the event is retried rather than an export or an erase that
+     * silently misses the person's rows being reported as done.
      */
     async function ownerOf(q, e, subjects) {
         const cols = await columnsOf(q, e.table);
-        if (!cols || !cols.includes(e.subject)) return null;
+        if (!cols) return null;
+        if (!cols.includes(e.subject)) {
+            const why = `the installed ${e.table} has no subject column ${e.subject}`;
+            if (strict) throw new Error(`openvibe-sdk/account-data: ${service}: ${why}; the person's rows there cannot be found`);
+            log.warn(`[AccountData] ${service}: ${e.table} skipped: ${why}`);
+            return null;
+        }
         return { cols, where: `"${e.subject}" = ANY($1::text[])`, forms: formsOf(e, subjects) };
     }
 
@@ -208,8 +231,14 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             if (!own) continue;
             const { cols } = own;
             const order = e.order || (cols.includes('created_at') ? 'created_at' : cols[0]);
+            // A listed set of columns is a ceiling: what the installed schema still has is exported, and nothing more.
+            // When none of them is there (an older or newer schema), the file is left out, never widened to the whole row.
             const list = Array.isArray(e.columns) ? e.columns.filter((c) => cols.includes(c)) : null;
-            const select = list && list.length ? list.map((c) => `"${c}"`).join(', ') : '*';
+            if (list && !list.length) {
+                log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} has none of its listed columns`);
+                continue;
+            }
+            const select = list ? list.map((c) => `"${c}"`).join(', ') : '*';   // 'all' or no list: the whole row
             const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE ${own.where} ORDER BY "${order}" DESC LIMIT ${Number(rowLimit) + 1}`, [own.forms]);
             if (!rows.length) continue;
             if (rows.length > rowLimit) truncated.push(e.file);
@@ -350,7 +379,9 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         };
     }
 
-    return { apply, exportPart, erase, ensureSchema, consumer, TOPICS, tables: entries.map((e) => ({ table: e.table, subject: e.subject, file: e.file, columns: e.columns, erase: e.erase })) };
+    // The map as made, read-only: the frozen columns and erase policy themselves, so nothing outside can change them.
+    const view = Object.freeze(entries.map((e) => Object.freeze({ table: e.table, subject: e.subject, file: e.file, columns: e.columns, erase: e.erase })));
+    return { apply, exportPart, erase, ensureSchema, consumer, TOPICS, tables: view };
 }
 
 /**

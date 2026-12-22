@@ -317,6 +317,97 @@ run([
         await db.close();
     }],
 
+    ['a declared column list stays a ceiling across schema changes: never widened to the whole row, an empty list refused', async () => {
+        const db = createDb({ pglite: true });
+        // The installed toy table (an older schema) has none of the approved fields yet, only an internal-only one.
+        await db.exec(`CREATE TABLE toys (id TEXT PRIMARY KEY, owner TEXT, internal_note TEXT, created_at TIMESTAMPTZ DEFAULT now())`);
+        await db.exec(`INSERT INTO toys (id, owner, internal_note) VALUES ('t1', '${A}', 'staff only')`);
+        const warned = [];
+        const make = (entry, opts = {}) => createAccountData({ db, service: 'toy', log: { log() {}, warn: (m) => warned.push(m) }, tables: [{ table: 'toys', subject: 'owner', ...entry }], ...opts });
+        // An empty list would select every column; it is refused, with or without requireColumns.
+        assert.throws(() => make({ columns: [] }), /toys: columns lists at least one column, or says 'all'/);
+        assert.throws(() => make({ columns: [] }, { requireColumns: true }), /toys: columns lists at least one column/);
+
+        const listed = make({ columns: ['label', 'colour'] }, { requireColumns: true });
+        let part = await listed.exportPart(A);
+        assert.deepEqual(part.files, [], 'no approved field installed: the file is left out, not the whole row');
+        assert.ok(!JSON.stringify(part).includes('staff only'));
+        assert.match(warned.join('\n'), /toys\.json left out of the export: the installed toys has none of its listed columns/);
+        // A migration while the service runs adds one approved field: the next export has it, and still nothing more.
+        await db.exec(`ALTER TABLE toys ADD COLUMN label TEXT; UPDATE toys SET label = 'blue kite'`);
+        part = await listed.exportPart(A);
+        assert.deepEqual(part.files, [{ name: 'toys.json', content: [{ label: 'blue kite' }] }]);
+        // The listed field is dropped again (a rollback): left out again, never widened.
+        await db.exec('ALTER TABLE toys DROP COLUMN label');
+        assert.deepEqual((await listed.exportPart(A)).files, []);
+        await db.close();
+    }],
+
+    ['the policy a table map declares cannot be changed after it is made: not through accountData.tables, not through the caller\'s map', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE toys (id TEXT PRIMARY KEY, owner TEXT, label TEXT, internal_note TEXT, created_at TIMESTAMPTZ DEFAULT now());
+            CREATE TABLE receipts (id TEXT PRIMARY KEY, subject TEXT, amount INT, created_at TIMESTAMPTZ DEFAULT now())`);
+        await db.exec(`INSERT INTO toys (id, owner, label, internal_note) VALUES ('t1', '${A}', 'blue kite', 'staff only');
+            INSERT INTO receipts (id, subject, amount) VALUES ('c1', '${A}', 5)`);
+        const map = [
+            { table: 'toys', subject: 'owner', columns: ['id', 'label'] },
+            { table: 'receipts', subject: 'subject', columns: ['id', 'amount'], erase: { keep: 'a ledger' } },
+        ];
+        const accountData = createAccountData({ db, service: 'toy', log: quiet, requireColumns: true, tables: map });
+        const [toys, receipts] = accountData.tables;
+        assert.ok(Object.isFrozen(accountData.tables) && Object.isFrozen(toys) && Object.isFrozen(toys.columns) && Object.isFrozen(receipts.erase));
+        // Through the published map: widening the ceiling or turning the ledger into a delete is refused.
+        assert.throws(() => toys.columns.push('internal_note'), TypeError);
+        assert.throws(() => { toys.columns = 'all'; }, TypeError);
+        assert.throws(() => { receipts.erase.anonymize = {}; }, TypeError);
+        assert.throws(() => { accountData.tables[1] = { ...receipts, erase: 'delete' }; }, TypeError);
+        // Through the caller's own map, changed after the fact: ignored.
+        map[0].columns.push('internal_note');
+        delete map[1].erase.keep;
+        map[1].erase.anonymize = { amount: 0 };
+        assert.deepEqual(accountData.tables.map((t) => [t.columns, t.erase]), [[['id', 'label'], 'delete'], [['id', 'amount'], { keep: 'a ledger' }]]);
+
+        const part = await accountData.exportPart(A);
+        assert.deepEqual(part.files.find((f) => f.name === 'toys.json').content, [{ id: 't1', label: 'blue kite' }]);
+        assert.ok(!JSON.stringify(part).includes('staff only'));
+        const counts = await accountData.erase([A]);
+        assert.deepEqual(counts, { erased: { toys: 1 }, retained: { receipts: 1 } });
+        assert.deepEqual(await db.maybe(`SELECT subject, amount FROM receipts WHERE id = 'c1'`), { subject: A, amount: 5 }, 'the ledger is kept as declared');
+        await db.close();
+    }],
+
+    ['the owner scope is checked against the current schema for every export and erase, and requireColumns never confirms an unscoped table', async () => {
+        const db = createDb({ pglite: true });
+        // An older schema: the table is there, its owner column is not yet.
+        await db.exec(`CREATE TABLE toys (id TEXT PRIMARY KEY, label TEXT, created_at TIMESTAMPTZ DEFAULT now())`);
+        const warned = [];
+        const accountData = createAccountData({ db, service: 'toy', log: { log() {}, warn: (m) => warned.push(m) }, tables: [{ table: 'toys', subject: 'owner', columns: ['id', 'label'] }] });
+        assert.deepEqual((await accountData.exportPart(A)).files, []);
+        assert.match(warned.join('\n'), /toys skipped: the installed toys has no subject column owner/);
+        // The migration adds the owner column while the service runs: the next export and erase find the person's rows.
+        await db.exec(`ALTER TABLE toys ADD COLUMN owner TEXT;
+            INSERT INTO toys (id, owner, label) VALUES ('t1', '${A}', 'blue kite'), ('t2', '${B}', 'not yours')`);
+        assert.deepEqual((await accountData.exportPart(A)).files, [{ name: 'toys.json', content: [{ id: 't1', label: 'blue kite' }] }]);
+        assert.deepEqual(await accountData.erase([A]), { erased: { toys: 1 }, retained: {} });
+        assert.deepEqual((await db.many('SELECT id FROM toys')).map((r) => r.id), ['t2']);
+
+        // With requireColumns, a table whose owner column a migration renamed cannot be scoped: export and erase throw,
+        // so the deletion is retried and never confirmed with the person's rows still there.
+        await db.exec(`INSERT INTO toys (id, owner, label) VALUES ('t3', '${A}', 'red kite')`);
+        const strict = createAccountData({ db, service: 'toy', log: quiet, requireColumns: true, tables: [{ table: 'toys', subject: 'owner', columns: ['id', 'label'] }] });
+        await strict.ensureSchema();
+        assert.equal((await strict.exportPart(A)).files.length, 1);
+        await db.exec('ALTER TABLE toys RENAME COLUMN owner TO holder');
+        await assert.rejects(strict.exportPart(A), /the installed toys has no subject column owner/);
+        const { stub, calls, send } = await network();
+        await assert.rejects(strict.apply({ ...deleteEvent, payload: { deletion_id: DEL, subject: A } }, { send }), /no subject column owner/);
+        assert.equal(calls.length, 0, 'nothing confirmed');
+        assert.equal(await db.value(`SELECT COUNT(*)::int FROM account_data_events WHERE id = '${DEL}'`), 0, 'not recorded as done');
+        assert.equal(await db.value(`SELECT COUNT(*)::int FROM toys WHERE holder = '${A}'`), 1);
+        await stub.close();
+        await db.close();
+    }],
+
     ['a deletion erases the account and its merged aliases once, keeps what it must, confirms with counts, and retries only the confirmation', async () => {
         const { db, accountData } = await setup();
         let fail = true;

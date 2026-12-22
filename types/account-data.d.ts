@@ -9,7 +9,7 @@ export interface AccountDataTable {
     value?: (subject: string) => string | string[];
     /** The export file (default '<table>.json'); null leaves the table out of the export. */
     file?: string | null;
-    /** The exported columns, or 'all' for the whole row on purpose. Left out: the whole row, unless requireColumns is set. */
+    /** The exported columns (a ceiling: never widened; an empty list is refused), or 'all' for the whole row on purpose. Left out: the whole row, unless requireColumns is set. */
     columns?: string[] | 'all';
     /** The export order column (default created_at, else the first column). */
     order?: string;
@@ -35,8 +35,8 @@ export interface AccountData {
     /** POST /internal/events handler (no body parser before it). */
     consumer(opts: { secrets: string[]; send: NetworkSend; onEvent?: (event: any) => Promise<string | void> | string | void; now?: () => number; limit?: number }): (req: IncomingMessage & Record<string, any>, res: ServerResponse) => Promise<void>;
     TOPICS: readonly string[];
-    /** columns is null when the entry did not say (the old whole-row default). */
-    tables: { table: string; subject: string; file: string | null; columns: string[] | 'all' | null; erase: AccountDataTable['erase'] }[];
+    /** The map as made, frozen. columns is null when the entry did not say (the old whole-row default). */
+    readonly tables: ReadonlyArray<{ readonly table: string; readonly subject: string; readonly file: string | null; readonly columns: readonly string[] | 'all' | null; readonly erase: Readonly<AccountDataTable['erase']> }>;
 }
 export function createAccountData(opts: {
     db: any;
@@ -47,7 +47,7 @@ export function createAccountData(opts: {
     extraErase?: (tx: any, subjects: string[], counts: EraseCounts & { add(o: Record<string, number>, kind: string, n: number): void }) => Promise<void>;
     note?: string | null;
     rowLimit?: number;
-    /** Refuse an exported table that neither lists its columns nor says columns: 'all' (default false). */
+    /** Refuse an exported table that neither lists its columns nor says columns: 'all', and throw (so the event is retried) when an existing table lacks its subject column (default false). */
     requireColumns?: boolean;
     log?: { log(msg: string): void; warn(msg: string): void };
 }): AccountData;
