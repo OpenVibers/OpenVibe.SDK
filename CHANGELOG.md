@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.236.0 — 2026-12-22
+
+- account-data: a custom export reader can say which file it cut at the row limit (#400)
+
 ## 0.235.0 — 2026-12-21
 
 - SDK timeline: at() wall-clock locator reads (plan-dvr) (#375)
