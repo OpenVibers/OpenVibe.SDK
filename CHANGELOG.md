@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.234.0 — 2026-12-21
 
-- data-rights: publicAggregate + hideSmallCounts with the MIN_PUBLIC_PEOPLE (5) floor — public numbers are aggregates only, small counts hidden, opt-outs excluded; people are stable nonblank ID strings, NaN/Infinity buckets and counts throw (#393)
+- SDK timeline: ranges() projection of the validated snapshot (plan-dvr) (#377)
+- SDK types: ranges-specific type assertion for the timeline projection (#394)
+- SDK connections client: linked accounts and per-site grants (restream B1) (#397)
+- SDK: the typed analytics query client (plan-analytics-1219 module 7) (#392)
 
 ## 0.233.0 — 2026-12-19
 
