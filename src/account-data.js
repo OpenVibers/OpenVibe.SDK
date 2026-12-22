@@ -35,8 +35,12 @@
  *            | { keep: '<why>' }  nothing changes; counted as retained (a ledger the law makes us keep)
  *   kind     the name the counts use (default: the table)
  *
- * `extraExport(db, subject)` → [{ name, content }] and `extraErase(t, subjects, counts)` cover what a table map
- * cannot say (recounting cached totals, files in object storage); extraErase runs inside the erase transaction.
+ * `extraExport(db, subject, { rowLimit })` → [{ name, content, truncated? }] and `extraErase(t, subjects, counts)` cover
+ * what a table map cannot say (recounting cached totals, files in object storage); extraErase runs inside the erase
+ * transaction. A custom reader cut at its cap says so: it reads rowLimit + 1 rows and marks the file `truncated: true`,
+ * or returns { files, truncated: ['<name>', …] }; either way the name joins the part's truncated list, so the README
+ * names the cut file. A reader that found exactly rowLimit rows is complete and marks nothing. A truncated name that is
+ * not one of the part's files is a bug and throws.
  *
  * apply() answers 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | 'ignored:<why>', and throws when
  * Network refuses for a reason worth retrying, so Events redelivers. It is idempotent per export and deletion id
@@ -154,7 +158,19 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             if (rows.length > rowLimit) truncated.push(e.file);
             files.push({ name: e.file, content: rows.slice(0, rowLimit) });
         }
-        if (extraExport) for (const f of (await extraExport(db, subject)) || []) files.push(f);
+        if (extraExport) {
+            const extra = (await extraExport(db, subject, { rowLimit: Number(rowLimit) })) || [];
+            const list = Array.isArray(extra) ? extra : (Array.isArray(extra.files) ? extra.files : []);
+            const cut = Array.isArray(extra) ? [] : [].concat(extra.truncated || []);
+            for (const f of list) {
+                files.push({ name: f.name, content: f.content });
+                if (f.truncated === true) cut.push(f.name);
+            }
+            for (const name of cut) {
+                if (!files.some((f) => f.name === name)) throw new Error(`openvibe-sdk/account-data: truncated "${name}" is not an export file`);
+                if (!truncated.includes(name)) truncated.push(name);
+            }
+        }
         if (files.length > MAX_FILES) throw new Error(`openvibe-sdk/account-data: ${files.length} export files; at most ${MAX_FILES}`);
         const part = { subject, files, truncated };
         if (note) part.note = String(note).slice(0, 500);

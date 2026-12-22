@@ -110,6 +110,61 @@ run([
         await db.close();
     }],
 
+    ['a custom reader cut at the row limit names its file in truncated; exactly the limit, an empty section and an old array callback do not', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE notes (id TEXT PRIMARY KEY, owner TEXT, body TEXT, at TIMESTAMPTZ)`);
+        const at = '2026-10-01T00:00:00Z';
+        // Equal timestamps: the id breaks the tie, so the cut is stable. B's rows are never read or counted.
+        await db.exec(`INSERT INTO notes VALUES ('n1', '${A}', 'one', '${at}'), ('n2', '${A}', 'two', '${at}'), ('n3', '${A}', 'three', '${at}'),
+            ('m1', '${B}', 'not yours', '${at}'), ('m2', '${B}', 'not yours', '${at}'), ('k1', '${OLD}', 'only one', '${at}'),
+            ('k2', '${OLD}', 'second', '2026-09-01T00:00:00Z')`);
+        const read = (q, subject, limit) => q.many('SELECT id, body FROM notes WHERE owner = $1 ORDER BY at DESC, id DESC LIMIT $2', [subject, limit + 1]);
+        const seen = [];
+        let shape = 'flag';
+        const accountData = createAccountData({
+            db, service: 'food', log: quiet, rowLimit: 2, tables: [],
+            extraExport: async (q, subject, { rowLimit }) => {
+                seen.push(rowLimit);
+                const rows = await read(q, subject, rowLimit);
+                const cut = rows.length > rowLimit;
+                const files = rows.length ? [{ name: 'notes.json', content: rows.slice(0, rowLimit), truncated: cut }] : [];
+                if (shape === 'object') return { files: files.map(({ name, content }) => ({ name, content })), truncated: cut ? ['notes.json'] : [] };
+                if (shape === 'array') return files.map(({ name, content }) => ({ name, content }));
+                if (shape === 'stray') return { files, truncated: ['missing.json'] };
+                return files;
+            },
+        });
+        await accountData.ensureSchema();
+
+        let part = await accountData.exportPart(A);
+        assert.deepEqual(seen, [2], 'the reader gets the service row limit');
+        assert.deepEqual(part.truncated, ['notes.json'], 'one above the limit: named');
+        assert.deepEqual(part.files, [{ name: 'notes.json', content: [{ id: 'n3', body: 'three' }, { id: 'n2', body: 'two' }] }], 'flag stripped, stable order');
+        assert.ok(!JSON.stringify(part).includes('not yours'));
+
+        part = await accountData.exportPart(OLD);
+        assert.deepEqual(part.truncated, [], 'exactly the limit is complete');
+        assert.equal(part.files[0].content.length, 2);
+
+        part = await accountData.exportPart('usr_01JZ0000000000000000000NON');
+        assert.deepEqual(part, { subject: 'usr_01JZ0000000000000000000NON', files: [], truncated: [] }, 'an empty section adds nothing');
+
+        shape = 'object';
+        assert.deepEqual((await accountData.exportPart(A)).truncated, ['notes.json'], 'the { files, truncated } form');
+        shape = 'array';
+        assert.deepEqual((await accountData.exportPart(A)).truncated, [], 'an old array callback still works and claims nothing');
+        shape = 'stray';
+        await assert.rejects(accountData.exportPart(A), /truncated "missing.json" is not an export file/);
+
+        shape = 'flag';
+        const { stub, calls, send } = await network();
+        assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
+        assert.deepEqual(calls[0].body.truncated, ['notes.json'], 'Network receives the name for the README');
+        assert.deepEqual(Object.keys(calls[0].body.files[0]).sort(), ['content', 'name'], 'the part stays network.account-export-part@1');
+        await stub.close();
+        await db.close();
+    }],
+
     ['a deletion erases the account and its merged aliases once, keeps what it must, confirms with counts, and retries only the confirmation', async () => {
         const { db, accountData } = await setup();
         let fail = true;
