@@ -424,6 +424,16 @@ function build(cfg, shared, ctx) {
         transcript: (objectId) => createTranscriptClient(client, objectId),
         /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
         timeline: (objectId) => createTimelineClient(client, objectId),
+        /** Bind every Media per-object capability (timeline, frames, transcript) to one canonical object. */
+        media: (objectId) => {
+            const timeline = createTimelineClient(client, objectId);
+            return Object.freeze({
+                objectId: timeline.objectId,
+                timeline,
+                frames: createFramesClient(client, objectId),
+                transcript: createTranscriptClient(client, objectId),
+            });
+        },
         /** request() but resolves to the parsed body only. */
         async json(opts) { return (await request(opts)).data; },
         discover,
