@@ -2339,6 +2339,10 @@ export interface Capability {
           description?: string;
           successStatus?: number;
           errorSchema?: string;
+          /**
+           * With errorSchema: the route also answers RFC 9457 problem details (errors.problem@1, application/problem+json), for example its token guard's 401 and 403. False or omitted documents errorSchema alone.
+           */
+          problemErrors?: boolean;
         }
       | undefined;
   };
