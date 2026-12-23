@@ -18,8 +18,10 @@
  *
  * A refusal is an answer: 401, 403 or 429 from the other side, a dial error with `refused: true`, or
  * `webSocket().refused(reason)` pauses the whole route, reports it to Network, and no other location is tried.
- * The route stays paused here until Network sends `route.changed` (handleEvent) or `resume(name)`.
- * Signed-in traffic (an Authorization or Cookie header, or `signedIn: true`) goes out through official locations only.
+ * The route stays paused here until Network sends `network.route.changed` (handleEvent) or `resume(name)`; a refusal
+ * stops every open already under way before it tries another location.
+ * Signed-in traffic (an Authorization or Cookie header, a user or password in the URL, or `signedIn: true`) goes out
+ * through `direct` or a location labelled official only; `signedIn: false` cannot unsign it, and no label is not official.
  * When Network cannot be reached the last known route (or `defaults[name]`) is used, and a route with
  * `when_none: 'direct'` connects from this process when no location can carry it. A direct connection resolves the host
  * here and refuses any address that is not public.
@@ -44,8 +46,18 @@ const DIRECT = Object.freeze({ id: 'direct', label: 'official', region: 'here' }
 const enc = encodeURIComponent;
 const fail = (code, message, extra = {}) => Object.assign(new OpenVibeError({ code, message }), extra);
 
+/** Only `direct` (this server) and a location Network labels official carry signed-in traffic; no label is not official. */
+const official = (l) => l.id === 'direct' || l.label === 'official';
 /** The location a caller may see: never the address or the person behind it. */
-const shown = (l) => ({ id: l.id, label: l.label || 'official', region: l.region || null });
+const shown = (l) => ({ id: l.id, label: l.label || (l.id === 'direct' ? 'official' : null), region: l.region || null });
+/** A request carries a sign-in when it has an Authorization or Cookie header, or a user or password in its URL. */
+function signsIn(headers, url) {
+    if (url && (url.username || url.password)) return true;
+    if (!headers) return false;
+    if (typeof headers.has === 'function') return headers.has('authorization') || headers.has('cookie');
+    const pairs = Array.isArray(headers) ? headers : Object.entries(headers);
+    return pairs.some(([k, v]) => v != null && /^(authorization|cookie)$/i.test(String(k)));
+}
 
 function hostAllowed(route, host, port) {
     const h = String(host).toLowerCase();
@@ -137,8 +149,13 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
         });
     }
 
+    function stopIfPaused(name) {
+        if (paused.has(name)) throw fail('routes.paused', `${name} is paused: ${paused.get(name).reason || 'the other side said stop'}`, { final: true });
+    }
+
     async function attempt(route, loc, target, opts) {
         let credential = null;
+        stopIfPaused(route.name);     // a refusal seen by another open while this one moved on stops this one too
         if (loc.id !== 'direct') {
             if (!dial) throw fail('routes.no_carriage', `${loc.id}: nothing here can carry a connection to a location`, { skip: true });
             try {
@@ -148,6 +165,7 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
                 if (e && e.status && e.status < 500) throw Object.assign(e, { final: true });
                 throw Object.assign(e || new Error('Network cannot be reached'), { skip: true });
             }
+            stopIfPaused(route.name);
         }
         const ac = new AbortController(), t0 = now();
         let timer;
@@ -180,7 +198,7 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
         if (paused.has(name) || route.paused) throw fail('routes.paused', `${name} is paused: ${(paused.get(name) || {}).reason || 'the other side said stop'}`);
         if (!hostAllowed(route, host, port)) throw fail('routes.not_allowed', `${name} does not allow ${host}:${port}`);
         const t = now();
-        const pool = (route.locations || []).filter((l) => !l.drain && (!signedIn || (l.label || 'official') === 'official')
+        const pool = (route.locations || []).filter((l) => !l.drain && (!signedIn || official(l))
             && !exclude.includes(l.id) && stateOf(name, l.id).openUntil <= t);
         let last = null;
         for (const loc of order(route, pool, key)) {
@@ -195,7 +213,8 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
         const a = new (secure ? https.Agent : http.Agent)({ keepAlive: false });
         a.createConnection = (o, cb) => {
             const host = o.host || o.hostname, port = Number(o.port) || (secure ? 443 : 80);
-            open(name, { host, port, signedIn, key, exclude }).then(({ socket, location }) => {
+            const signed = signedIn || Boolean(o.auth) || signsIn(o.headers);
+            open(name, { host, port, signedIn: signed, key, exclude }).then(({ socket, location }) => {
                 a.location = location;
                 if (onLocation) onLocation(location);
                 cb(null, secure ? tls.connect({ socket, servername: o.servername || host, ALPNProtocols: ['http/1.1'] }) : socket);
@@ -209,7 +228,7 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
         const url = new URL(String(input));
         if (url.protocol !== 'https:' && url.protocol !== 'http:') return Promise.reject(new TypeError(`routes.fetch: ${url.protocol} is not http or https`));
         const headers = new Headers(init.headers);
-        const signedIn = init.signedIn ?? (headers.has('authorization') || headers.has('cookie'));
+        const signedIn = init.signedIn === true || signsIn(headers, url);     // signedIn: false cannot unsign a credential
         const method = String(init.method || 'GET').toUpperCase();
         const via = agent(name, { secure: url.protocol === 'https:', signedIn, key: init.key });
         return new Promise((resolve, reject) => {
@@ -234,6 +253,7 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
     function webSocket(name, url, { WebSocket, key = null, headers, signedIn = false, stickyKey = null, rollMs = null, remember = 5000, options = {} } = {}) {
         if (typeof WebSocket !== 'function') throw new TypeError('routes.webSocket: pass a WebSocket class (for example from ws)');
         const secure = new URL(url).protocol === 'wss:';
+        signedIn = signedIn === true || signsIn(headers, new URL(url));
         const conn = new EventEmitter();
         const seen = new Set(), recent = [];
         let current = null, closing = false, timer = null;
@@ -316,12 +336,23 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
 
     return {
         open, fetch, agent, webSocket,
-        /** Wire Events here: route.changed drops the cached route and the local pause; route.refused pauses it. */
+        /**
+         * Wire Events here: network.route.changed drops the cached route and the local pause; network.route.refused pauses
+         * it. Takes an Events envelope ({ event_type, source, payload }, or { event: … }), which counts only when its
+         * source is network, or the short { type, data } form. Returns true when the event was used.
+         */
         handleEvent(event) {
-            const type = event && (event.type || event.event_type), name = event && event.data && event.data.name;
-            if (!name) return;
-            if (type === 'route.changed') { cache.delete(name); paused.delete(name); }
-            if (type === 'route.refused') paused.set(name, { reason: (event.data.reason || 'the other side said stop'), at: now() });
+            const e = event && event.event && event.event.event_type ? event.event : event;
+            if (!e) return false;
+            let type = e.event_type, data = e.payload;
+            if (type != null) { if (e.source !== 'network') return false; } else { type = e.type; data = e.data; }
+            type = String(type || '').replace(/^network\./, '');
+            data = data && typeof data === 'object' ? data : {};
+            const name = data.name || data.route || (e.subject && e.subject.type === 'route' && e.subject.id);
+            if (!name || typeof name !== 'string') return false;
+            if (type === 'route.changed') { cache.delete(name); paused.delete(name); return true; }
+            if (type === 'route.refused') { paused.set(name, { reason: data.reason || data.code || 'the other side said stop', at: now() }); return true; }
+            return false;
         },
         /** An operator resumed the route. */
         resume(name) { paused.delete(name); },

@@ -6,7 +6,9 @@
  *   - one is slow: the connect deadline moves on, and nearest prefers the fast one once measured;
  *   - a roll opens the new connection before the old closes: no message lost, none doubled;
  *   - signed-in traffic uses official locations; Network out of reach falls back to direct only when the route says so;
- *   - a direct connection refuses a host that resolves to a private address.
+ *   - a direct connection refuses a host that resolves to a private address;
+ *   - signed-in traffic is seen in headers, URL credentials, agent() and webSocket(), and an unlabelled location is not official;
+ *   - a refusal stops an open already under way; Network's Events envelopes pause and lift a route, other sources do not.
  */
 const assert = require('node:assert/strict');
 const net = require('node:net');
@@ -298,5 +300,76 @@ run([
             await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.paused');
             assert.ok(n.reports.some((r) => r.location === 'lnk_b' && r.state === 'refused'));
         } finally { ws.close(); await chat.close(); }
+    }],
+    ['signed-in traffic is detected however it is written, and fails closed', async () => {
+        const server = http.createServer((req, res) => res.end('ok'));
+        await new Promise((r) => server.listen(0, '127.0.0.1', r));
+        const port = server.address().port;
+        const n = fakeNetwork(route({ allow: [{ host: 'api.example.org', ports: [80] }, { host: 'chat.example.com', ports: [7000] }],
+            locations: [{ id: 'lnk_c', label: 'community', region: 'eu' }, { id: 'lnk_n', region: 'eu' }, { id: 'lnk_o', label: 'official', region: 'eu' }] }));
+        const f = fakeLocations(port);
+        const routes = createRoutes({ client: n.client, dial: f.dial });
+        const last = () => f.dialed.at(-1);
+        try {
+            await (await routes.fetch(ROUTE, 'http://api.example.org/', { signedIn: false, headers: { authorization: 'Bearer x' } })).text();
+            assert.equal(last(), 'lnk_o', 'signedIn: false does not unsign an Authorization header');
+            await (await routes.fetch(ROUTE, 'http://user:secret@api.example.org/')).text();
+            assert.equal(last(), 'lnk_o', 'a password in the URL is signed-in traffic');
+            await new Promise((resolve, reject) => {
+                http.get('http://api.example.org/', { agent: routes.agent(ROUTE), headers: { Cookie: 'sid=x' } }, (res) => res.resume().on('end', resolve)).on('error', reject);
+            });
+            assert.equal(last(), 'lnk_o', 'agent() sees the request headers');
+            await (await routes.fetch(ROUTE, 'http://api.example.org/')).text();
+            assert.equal(last(), 'lnk_c', 'signed-out traffic may use any location');
+            const before = f.dialed.length;
+            const ws = routes.webSocket(ROUTE, 'ws://chat.example.com:7000/', { WebSocket: LineSocket, headers: { Authorization: 'Bearer x' } });
+            const where = await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('stopped', reject); });
+            ws.close();
+            assert.equal(where.id, 'lnk_o', 'webSocket headers make it signed-in');
+            assert.deepEqual(f.dialed.slice(before), ['lnk_o']);
+            assert.ok(!f.dialed.includes('lnk_n'), 'a location without a label is not official');
+        } finally { server.closeAllConnections(); await new Promise((r) => server.close(r)); }
+    }],
+
+    ['a refusal that lands while another open is under way stops that one too', async () => {
+        const chat = await chatServer();
+        const n = fakeNetwork(route({ locations: [{ id: 'lnk_s', label: 'official' }, { id: 'lnk_r', label: 'official' }, { id: 'lnk_c', label: 'official' }] }));
+        const f = fakeLocations(chat.port);
+        let release;
+        const held = new Promise((r) => { release = r; });
+        const dialed = [];
+        const dial = async (o) => {
+            dialed.push(o.location.id);
+            if (o.location.id === 'lnk_s') { await held; throw Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }); }
+            if (o.location.id === 'lnk_r') throw Object.assign(new Error('banned'), { status: 403 });
+            return f.dial(o);
+        };
+        const routes = createRoutes({ client: n.client, dial });
+        try {
+            const b = routes.open(ROUTE, { ...target, exclude: ['lnk_r'] }).then((o) => { o.socket.destroy(); return o; });
+            await waitFor(() => dialed.includes('lnk_s'));
+            await assert.rejects(routes.open(ROUTE, { ...target, exclude: ['lnk_s'] }), (e) => e.code === 'routes.refused');
+            release();
+            await assert.rejects(b, (e) => e.code === 'routes.paused');
+            assert.ok(!dialed.includes('lnk_c'), 'no other location is tried once the route is paused');
+        } finally { await chat.close(); }
+    }],
+
+    ['Events envelopes from Network pause and lift the route; others are ignored', async () => {
+        const chat = await chatServer();
+        const n = fakeNetwork(route()), f = fakeLocations(chat.port);
+        const routes = createRoutes({ client: n.client, dial: f.dial });
+        try {
+            routes.handleEvent({ event_type: 'network.route.refused', source: 'network', subject: { type: 'route', id: ROUTE },
+                payload: { name: ROUTE, location: 'lnk_a', code: 'http_403', at: '2026-12-22T00:00:00Z' } });
+            await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.paused');
+            routes.handleEvent({ event_type: 'network.route.changed', source: 'community', payload: { name: ROUTE, change: 'resumed' } });
+            assert.notEqual(routes.paused(ROUTE), null, 'only Network may lift a pause');
+            routes.handleEvent({ event: { event_type: 'network.route.changed', source: 'network', payload: { route: ROUTE, change: 'resumed' } } });
+            assert.equal(routes.paused(ROUTE), null, 'route.changed from Network lifts it');
+            (await routes.open(ROUTE, target)).socket.destroy();
+            routes.handleEvent({ event_type: 'network.route.refused', source: 'chat', payload: { name: ROUTE, location: 'lnk_a', code: 'x' } });
+            assert.equal(routes.paused(ROUTE), null, 'a refusal from another service is ignored');
+        } finally { await chat.close(); }
     }],
 ]);
