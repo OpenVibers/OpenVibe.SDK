@@ -9240,19 +9240,21 @@ const filled = (s) => typeof s === 'string' && s.trim() !== '';
 
 /**
  * Checks a find request before it is sent: a url, an image or q (or a mix), an image as exactly one of { url } or
- * { data_url }, q up to 500 characters. Everything else is the server's to check. → the input; throws a TypeError.
+ * { data_url }, q up to 500 characters. q beside a link or a photo is a hint and may be empty, as the server takes it (a
+ * form's empty hint box); q alone must say something. Everything else is the server's to check. → the input; throws a
+ * TypeError.
  */
 function checkFindInput(input) {
     if (!isObj(input)) throw new TypeError('find: pass { url, image, q, profile, … }');
     const { url, image, q, profile } = input;
     if (url != null && !filled(url)) throw new TypeError('find: url is a non-empty string');
-    if (q != null && (!filled(q) || q.length > 500)) throw new TypeError('find: q is 1–500 characters');
+    if (q != null && (typeof q !== 'string' || q.length > 500)) throw new TypeError('find: q is up to 500 characters');
     if (image != null) {
         if (!isObj(image)) throw new TypeError('find: image is { url } or { data_url }');
         const keys = Object.keys(image);
         if (keys.length !== 1 || !['url', 'data_url'].includes(keys[0]) || !filled(image[keys[0]])) throw new TypeError('find: image is { url } or { data_url }, one of them');
     }
-    if (url == null && image == null && q == null) throw new TypeError('find: give a url, an image or q');
+    if (url == null && image == null && !filled(q)) throw new TypeError('find: give a url, an image or q');
     if (profile != null && !filled(profile)) throw new TypeError('find: profile is a profile id, like shoe_release');
     if ('stream' in input) throw new TypeError('find: there is no stream; the whole answer comes at once');
     return input;
@@ -9296,7 +9298,8 @@ function decimalDigits(n) {
 
 /**
  * A number with its separators and every decimal it has, however many: USD 0.125 is never 0.13, and a nonzero amount,
- * however small (5e-324), is never shown as 0. The digits are the number's own; only the separators are the locale's.
+ * however small (5e-324), is never shown as 0. The digits are the number's own; the separators and the way digits are
+ * written are the locale's, the same on both sides of the point (ar-EG: ١٬٢٣٤٫٢٥, never ١٬٢٣٤٫25).
  */
 function plainNumber(n, locale) {
     if (!Number.isFinite(n)) return String(n);
@@ -9304,9 +9307,13 @@ function plainNumber(n, locale) {
     let parts;
     try { parts = new Intl.NumberFormat(locale).formatToParts(-1.5); } catch { parts = new Intl.NumberFormat('en').formatToParts(-1.5); }
     const sep = (type, dflt) => (parts.find((p) => p.type === type) || { value: dflt }).value;
-    let whole;
-    try { whole = BigInt(intPart).toLocaleString(locale); } catch { whole = BigInt(intPart).toLocaleString('en'); }
-    return `${sign && (intPart !== '0' || fracPart) ? sep('minusSign', '-') : ''}${whole}${fracPart ? sep('decimal', '.') + fracPart : ''}`;
+    let whole, used = locale;
+    try { whole = BigInt(intPart).toLocaleString(locale); } catch { whole = BigInt(intPart).toLocaleString('en'); used = 'en'; }
+    // The locale's own digits for the decimals too: a locale that writes ١٢٣ writes its decimals that way.
+    const glyphs = [...new Intl.NumberFormat(used, { useGrouping: false }).formatToParts(1234567890).find((p) => p.type === 'integer').value];
+    const digit = glyphs.length === 10 ? [...'0123456789'].map((d) => glyphs[(Number(d) + 9) % 10]) : null;
+    const frac = digit ? [...fracPart].map((d) => digit[Number(d)]).join('') : fracPart;
+    return `${sign && (intPart !== '0' || fracPart) ? sep('minusSign', '-') : ''}${whole}${fracPart ? sep('decimal', '.') + frac : ''}`;
 }
 
 /** A fact's value as short text: a price is "JPY 39,600" or "USD 0.125", a number has its separators, text stays as it is. */

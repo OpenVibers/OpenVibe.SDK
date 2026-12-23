@@ -94,6 +94,12 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
         ['a success of JSON null', () => json(200, null), 200],
         ['a success with no things', () => json(200, { answer: 'a boot' }), 200],
         ['a success that is a list', () => json(200, [{ things: [] }]), 200],
+        // Things alone is not an answer: a site reads answer.gaps and answer.receipt.cost_usd, which the server always sends.
+        ['a success with things only', () => json(200, { things: [] }), 200],
+        ['a success with no receipt', () => json(200, { things: [], sources: [], gaps: [] }), 200],
+        ['a success whose receipt has no cost', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find' } }), 200],
+        ['a success whose cost is text', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find', cost_usd: '0.012' } }), 200],
+        ['a success with gaps that are not a list', () => json(200, { things: [], sources: [], gaps: 'none', receipt: { cost_usd: 0 } }), 200],
     ];
     for (const [what, answerWith, wantStatus] of uncertain) {
         paidCalls.length = 0;
@@ -129,6 +135,8 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     await assert.rejects(paid.find.profiles(), (err) => err instanceof ExchangeError && err.code === 'malformed_response');
     reply = () => json(200, { types: [] });
     await assert.rejects(paid.find.profiles(), (err) => err instanceof ExchangeError && err.code === 'malformed_response');
+    reply = () => json(200, { data: [] });
+    await assert.rejects(paid.find.profiles(), (err) => err instanceof ExchangeError && err.code === 'malformed_response', 'a list with no types is not the profiles');
     // Other calls keep their rules: a free search's 503 is still worth retrying.
     assert.equal(new ExchangeError('busy', { status: 503 }).retryable, true);
     assert.equal(new ExchangeError('gone').retryable, true);
@@ -152,10 +160,19 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
 
     // A request with nothing to go by, or a malformed photo, is refused before anything is sent.
     calls.length = 0;
-    for (const bad of [{}, { profile: 'shoe_release' }, { q: '' }, { q: 'x'.repeat(501) }, { image: { url: 'a', data_url: 'b' } }, { image: 'data:image/png;base64,AA' }, { q: 'x', stream: true }, null]) {
+    for (const bad of [{}, { profile: 'shoe_release' }, { q: '' }, { q: '   ' }, { q: 5 }, { url: 'https://x.example/', q: 5 }, { q: 'x'.repeat(501) }, { image: { url: 'a', data_url: 'b' } }, { image: 'data:image/png;base64,AA' }, { q: 'x', stream: true }, null]) {
         await assert.rejects(exchange.find(bad), TypeError, JSON.stringify(bad));
     }
     assert.equal(calls.length, 0, 'nothing was sent for a bad request');
+    // An empty hint beside a link or a photo is a request the server takes (a form's empty hint box): it is sent as given.
+    for (const good of [{ image: { url: 'https://img.example/boot.jpg' }, q: '' }, { url: 'https://shop.example/boot', q: '' }, { url: 'https://shop.example/boot', q: '  ' }]) {
+        calls.length = 0;
+        await exchange.find(good);
+        assert.equal(calls.length, 1, JSON.stringify(good));
+        assert.deepEqual(calls[0].body, good);
+        assert.deepEqual(find.checkFindInput(good), good);
+    }
+    calls.length = 0;
 
     // 2. Reading the answer: the boot from real pages.
     assert.equal(find.recognised(answer), true);
@@ -182,6 +199,11 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     assert.equal(find.factText({ amount: 1234.0000000000000000001, currency: 'EUR' }, 'de'), 'EUR 1.234');
     assert.equal(find.factText({ amount: 1234.5e-25, currency: 'EUR' }, 'de'), 'EUR 0,00000000000000000000012345');
     assert.equal(find.factText({ amount: 12, currency: null }), '12');
+    // A locale's digits are used on both sides of the point, never Arabic-Indic before it and ASCII after.
+    assert.equal(find.factText({ amount: 1234.25, currency: 'USD' }, 'ar-EG'), `USD ${(1234.25).toLocaleString('ar-EG')}`);
+    assert.equal(find.factText(0.125, 'th-TH-u-nu-thai'), (0.125).toLocaleString('th-TH-u-nu-thai'));
+    assert.equal(find.factText({ amount: 1e-21, currency: 'USD' }, 'fa'), `USD ۰٫${'۰'.repeat(20)}۱`);
+    assert.equal(find.factText(1.25, 'en-u-nu-mathbold'), (1.25).toLocaleString('en-u-nu-mathbold'));
     assert.equal(find.factText(0.1234), '0.1234');
     assert.equal(find.factText(null), '');
     assert.equal(find.factOf(boot, 'style_code'), null);
@@ -191,6 +213,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
 
     // 3. The fake: the boot by its words, nothing for a photo it has no fixture for, and no photo kept.
     const fake = find.createFindFake();
+    assert.equal(find.recognised(await find.createFindFake().find({ url: 'https://www.timberland.co.jp/sonic', q: '' })), true, 'the fake takes an empty hint too');
     const byWords = await fake.find({ q: 'Sonic x Timberland 6-inch', profile: 'shoe_release' });
     assert.equal(find.confirmedValue(byWords.things[0], 'pairs'), 150);
     assert.deepEqual(byWords.receipt, { engine: 'find', profile: 'shoe_release', cost_usd: 0, fake: true });
@@ -219,6 +242,8 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     assert.equal(browser.find.confirmedValue(browser.find.FIND_FIXTURES.sonicTimberland.things[0], 'pairs'), 150);
     assert.equal(browser.find.factText({ amount: 0.125, currency: 'USD' }), 'USD 0.125', 'the bundle has the same money text');
     assert.equal(browser.find.factText({ amount: 1e-21, currency: 'USD' }), 'USD 0.000000000000000000001', 'the bundle never shows a tiny amount as 0');
+    assert.equal(browser.find.factText({ amount: 1234.25, currency: 'USD' }, 'ar-EG'), `USD ${(1234.25).toLocaleString('ar-EG')}`, 'the bundle writes one kind of digit');
+    assert.equal(browser.find.checkFindInput({ url: 'https://shop.example/boot', q: '' }).q, '', 'the bundle takes an empty hint');
 
     console.log('find: ok');
 })().catch((err) => { console.error(err); process.exit(1); });

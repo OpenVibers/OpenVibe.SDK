@@ -666,8 +666,12 @@ function createExchangeClient({
         return findOrigin;
     };
     // A redirect is not followed and an uncertain outcome is not retryable (paid); an answer that is not one is an error.
-    const findAnswer = (d) => d != null && typeof d === 'object' && !Array.isArray(d) && Array.isArray(d.things);
-    const findProfiles = (d) => d != null && typeof d === 'object' && !Array.isArray(d) && Array.isArray(d.data);
+    // An answer has all four parts the server always sends (things, sources, gaps, and the receipt with what it cost), so
+    // a reader of answer.gaps or answer.receipt.cost_usd never meets undefined.
+    const isRecord = (d) => d != null && typeof d === 'object' && !Array.isArray(d);
+    const findAnswer = (d) => isRecord(d) && Array.isArray(d.things) && Array.isArray(d.sources) && Array.isArray(d.gaps)
+        && isRecord(d.receipt) && typeof d.receipt.cost_usd === 'number' && Number.isFinite(d.receipt.cost_usd);
+    const findProfiles = (d) => isRecord(d) && Array.isArray(d.data) && Array.isArray(d.types);
     const find = async (input, { signal } = {}) => {
         const base = findServed();
         return jsonCall('POST', '/v1/find', { base, json: checkFindInput(input), signal, paid: true, shape: findAnswer });
