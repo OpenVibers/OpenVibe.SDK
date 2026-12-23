@@ -1173,6 +1173,21 @@ const READ = 'media.timeline.read';
 const WRITE = 'media.timeline.clip.create';
 const MEDIA_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MARKER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const EVENT_ID = /^evt_[0-9A-HJKMNP-TV-Z]{26}$/;
+const CURSOR = /^[A-Za-z0-9._~-]{8,512}$/;
+const EVENT_KINDS = new Set(['part_boundary', 'gap', 'frame_scene', 'app', 'rundown_topic', 'speaker', 'raid', 'brb', 'health']);
+const EVENT_SOURCES = new Set(['ingest', 'vision', 'rundown', 'chat', 'creator', 'media']);
+const PROVENANCE = new Set(['declared', 'detected', 'confirmed']);
+const GAP_REASONS = new Set(['restart', 'network', 'away', 'unknown']);
+const HEALTH_STATES = new Set(['stabilized', 'degraded', 'recovered']);
+const BOUNDARY_PAYLOAD = {
+    device: ['phone', 'tablet', 'desktop', 'camera', 'robot', 'other', 'unknown'],
+    orientation: ['portrait', 'landscape', 'square', 'unknown'],
+    os_family: ['android', 'ios', 'windows', 'macos', 'linux', 'other', 'unknown'],
+    client: ['studio', 'obs_rtmp', 'whip', 'cam', 'bot', 'link', 'unknown'],
+    capture: ['front_camera', 'back_camera', 'screen', 'window', 'other', 'unknown'],
+    network: ['wired', 'wifi', 'cellular', 'unknown'],
+};
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const HTTPS = /^https:\/\//;
 const MARKER_KINDS = new Set(['highlight', 'chapter', 'restart']);
@@ -1279,6 +1294,47 @@ function validMarker(m) {
         && isOffset(m.at_ms)
         && MARKER_KINDS.has(m.kind)
         && (!Object.hasOwn(m, 'at') || isIso(m.at));
+}
+const stringLen = (v, min, max) => typeof v === 'string' && v.length >= min && v.length <= max;
+function validPlayback(p, gapOnly) {
+    if (!record(p)) return false;
+    if (gapOnly) return exact(p, ['state']) && p.state === 'gap';
+    return (exact(p, ['state', 'at_ms']) && p.state === 'playable' && isOffset(p.at_ms))
+        || (exact(p, ['state']) && (p.state === 'gap' || p.state === 'unavailable'));
+}
+function validEventPayload(kind, p) {
+    if (!record(p)) return false;
+    switch (kind) {
+        case 'part_boundary': return Object.keys(p).every((k) => Object.hasOwn(BOUNDARY_PAYLOAD, k) && BOUNDARY_PAYLOAD[k].includes(p[k]));
+        case 'gap': return exact(p, ['to_ms', 'reason']) && isOffset(p.to_ms) && GAP_REASONS.has(p.reason);
+        case 'frame_scene': return exact(p, ['frame_id', 'score']) && MARKER_ID.test(p.frame_id)
+            && typeof p.score === 'number' && p.score >= 0 && p.score <= 1;
+        case 'app': return exact(p, ['kind', 'label']) && (p.kind === 'app' || p.kind === 'game') && stringLen(p.label, 1, 80);
+        case 'rundown_topic': return exact(p, ['label']) && stringLen(p.label, 1, 100);
+        case 'speaker': return exact(p, ['ordinal'], ['label']) && Number.isSafeInteger(p.ordinal) && p.ordinal >= 1 && p.ordinal <= 128
+            && (!Object.hasOwn(p, 'label') || stringLen(p.label, 1, 80));
+        case 'raid': return exact(p, ['count']) && Number.isSafeInteger(p.count) && p.count >= 1 && p.count <= 1000000;
+        case 'brb': return exact(p, ['state']) && (p.state === 'start' || p.state === 'end');
+        case 'health': return exact(p, ['state']) && HEALTH_STATES.has(p.state);
+        default: return false;
+    }
+}
+function validEvent(e, object) {
+    return exact(e, ['event_id', 'object_id', 'revision', 'source', 'at_ms', 'playback', 'provenance', 'kind', 'payload'], ['part_id', 'at'])
+        && EVENT_ID.test(e.event_id) && e.object_id === object && isRevision(e.revision)
+        && exact(e.source, ['kind', 'event_id']) && EVENT_SOURCES.has(e.source.kind) && MARKER_ID.test(e.source.event_id)
+        && (!Object.hasOwn(e, 'part_id') || MARKER_ID.test(e.part_id))
+        && isOffset(e.at_ms) && (!Object.hasOwn(e, 'at') || isIso(e.at))
+        && EVENT_KINDS.has(e.kind) && PROVENANCE.has(e.provenance)
+        && validPlayback(e.playback, e.kind === 'gap')
+        && validEventPayload(e.kind, e.payload);
+}
+function validEventPage(data, object) {
+    return exact(data, ['object_id', 'head_revision', 'events', 'next_cursor'])
+        && data.object_id === object && isRevision(data.head_revision)
+        && Array.isArray(data.events) && data.events.length <= 100
+        && (data.next_cursor === null || (typeof data.next_cursor === 'string' && CURSOR.test(data.next_cursor)))
+        && data.events.every((e) => validEvent(e, object));
 }
 function validFrameAssetUrl(value, object) {
     return typeof value === 'string'
@@ -1483,6 +1539,22 @@ function createTimelineClient(client, sourceId) {
         get,
         /** Alias for get(). */
         snapshot: get,
+        /** Verified timeline events page in commit order (media.timeline-event-list@1); cursor-paged. */
+        async events({ limit, cursor, signal } = {}) {
+            if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)) {
+                throw new TypeError('events limit must be an integer between 1 and 100');
+            }
+            if (cursor !== undefined && (typeof cursor !== 'string' || !CURSOR.test(cursor))) {
+                throw new TypeError('events cursor must match [A-Za-z0-9._~-]{8,512}');
+            }
+            const query = {};
+            if (limit !== undefined) query.limit = String(limit);
+            if (cursor !== undefined) query.cursor = cursor;
+            const response = await call({ path: `${base}/events`, query, signal });
+            const data = readJson(response, 'timeline events');
+            if (!validEventPage(data, source)) invalid(response, 'timeline events');
+            return data;
+        },
         /** The elapsed position of one wall-clock instant: inside a verified range, in a gap, or outside the anchored span. */
         async at(time, { signal } = {}) {
             const wallMs = wallMsOf(time);
