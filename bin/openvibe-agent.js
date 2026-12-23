@@ -23,7 +23,8 @@ const USAGE = `Usage:
   openvibe-agent check <ov-agent.json | bp_…@N>
 
 bp_…@N runs that published version and no other, read from OpenVibe.Actor (public or shared by link); a bare bp_…
-is refused, so what runs here never changes under you.
+is refused, so what runs here never changes under you. It is not installed here, so every tool asks first and it spends at
+most 5¢ a run unless you give --budget-usd.
 
 The model: OpenVibe.Exchange with OPENVIBE_KEY (a developer key: https://openvibe.network/developers); --model picks one
 (default: the blueprint's exact pick, else "openvibe", the Exchange's own choice).
@@ -94,9 +95,11 @@ async function main(argv, deps = {}) {
         return 0;
     }
 
-    if (pinned && !args.json) process.stderr.write(`${doc.name || doc.id} · ${blueprint.ref(doc)}, from OpenVibe.Actor\n`);
+    if (pinned && !args.json) process.stderr.write(`${doc.name || doc.id} · ${blueprint.ref(doc)}, from OpenVibe.Actor: every tool asks first\n`);
     const ask = asker();
-    const yesToAsk = args.yes ? ({ tool, hand, input }) => (hand === 'machine:shell' || tool === 'write_file' ? (ask ? ask({ tool, hand, input }) : false) : true) : ask;
+    // --yes never says yes to a write or a command: by what the tool does, not its name (a blueprint's MCP tool may take
+    // the name write_file, and the file writer is then write_file_2).
+    const yesToAsk = args.yes ? (a) => (a.hand === 'machine:shell' || a.writes || a.tool === 'write_file' ? (ask ? ask(a) : false) : true) : ask;
     const log = args.json ? null : (line) => process.stderr.write(`${line}\n`);
     const quietEvents = args.json ? null : (e) => {
         if (e.type === 'tool_start') process.stderr.write(`→ ${e.toolCall.name}\n`);
@@ -104,7 +107,7 @@ async function main(argv, deps = {}) {
     };
     try {
         const out = await local.runLocal({
-            doc, inputs: args.inputs, text: args.text || '', model: args.model || null,
+            doc, once: pinned, inputs: args.inputs, text: args.text || '', model: args.model || null,
             developerKey: process.env.OPENVIBE_KEY || process.env.OPENVIBE_DEVELOPER_KEY || null,
             toolsToken: process.env.OPENVIBE_TOOLS_TOKEN || null,
             root: args.dir || process.cwd(),

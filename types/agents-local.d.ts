@@ -1,12 +1,12 @@
 // openvibe-sdk/agents/local: run an agent blueprint (ov-agent.json) on your own computer with the engine OpenVibe uses.
-export interface LocalAsk { tool: string; hand: string; input: unknown }
+export interface LocalAsk { tool: string; hand: string; input: unknown; writes: boolean }
 export interface LocalRunResult {
     stop: 'done' | 'terminated' | 'budget' | 'turns' | 'aborted' | 'error';
     error: string | null; text: string; turns: number; usage: { tokens: number }; cost: { usd: number }; model: string;
     blueprint: string; tools: string[]; skipped: Array<{ tool: string; why: string }>;
 }
 export interface LocalRunOptions {
-    doc: unknown; inputs?: Record<string, unknown>; text?: string; model?: string | null;
+    doc: unknown; once?: boolean; inputs?: Record<string, unknown>; text?: string; model?: string | null;
     exchange?: { chat(body: unknown, o?: { signal?: AbortSignal }): Promise<any> }; developerKey?: string | null;
     root?: string; ask?: ((a: LocalAsk) => Promise<boolean> | boolean) | null; log?: ((line: string) => void) | null;
     onEvent?: (e: any) => void | Promise<void>; budget?: { usd?: number; tokens?: number; turns?: number; steps?: number };

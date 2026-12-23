@@ -24,7 +24,9 @@
  * A published version runs by its address: fetchPinned('bp_x@3') reads exactly that frozen version from
  * OpenVibe.Actor's signed-out gallery (a public or link-shared one; a private one or a draft is not found) and refuses
  * an answer that is not that id at that version. `openvibe-agent run bp_x@3` does this; a bare bp_x is refused, so
- * what runs on your machine never changes under you.
+ * what runs on your machine never changes under you. Someone else's version is not installed here, so it runs as a
+ * version run once (blueprint.compile's rule): runLocal({ doc, once: true }) asks first for every tool and spends at
+ * most 5¢ unless the person gives a budget themselves.
  */
 const fs = require('fs');
 const path = require('path');
@@ -252,7 +254,7 @@ function exchangeModel(exchange, model) {
 
 /**
  * One published version, by its address (bp_…@N), from Actor's gallery: { doc, asks }. Throws when the address is not
- * pinned, the version is not there, or the answer is not exactly that version.
+ * pinned, the version is not there, or the answer is not exactly that version. Run it with runLocal({ doc, once: true }).
  */
 async function fetchPinned(address, { fetchImpl = globalThis.fetch, actorUrl = ACTOR_URL, signal } = {}) {
     const pin = blueprint.parseRef(address);
@@ -274,14 +276,15 @@ async function fetchPinned(address, { fetchImpl = globalThis.fetch, actorUrl = A
 /**
  * Run a blueprint here. Options: doc (the blueprint), inputs, text (what to do; else the blueprint's own start), model
  * (overrides the pick), exchange (an Exchange client) or developerKey, root (the working folder; default cwd), ask
- * ({ tool, hand, input }) → Promise<boolean>, log (line) → void, onEvent (the loop's events), budget, toolsUrl,
- * toolsToken, fetchImpl, signal.
+ * ({ tool, hand, input, writes }) → Promise<boolean>, log (line) → void, onEvent (the loop's events), budget, toolsUrl,
+ * toolsToken, fetchImpl, signal. once: a version that is not installed here (one fetched by its address): every tool
+ * asks first and the blueprint's own budget is held to 5¢ a run; `budget` (the person's own) still sets it.
  */
 async function runLocal(o = {}) {
     const doc = o.doc;
     const v = blueprint.validate(doc);
     if (!v.ok) throw Object.assign(new Error(`not a valid blueprint: ${v.errors.map((e) => `${e.at} ${e.why}`).join('; ')}`), { errors: v.errors });
-    const plan = blueprint.compile(doc, { install: { inputs: o.inputs || {} }, inputs: o.inputs || {}, text: o.text || '' });
+    const plan = blueprint.compile(doc, { install: o.once ? null : { inputs: o.inputs || {} }, inputs: o.inputs || {}, text: o.text || '' });
     const root = path.resolve(o.root || process.cwd());
     const log = typeof o.log === 'function' ? o.log : null;
     const fetchImpl = o.fetchImpl || globalThis.fetch;
@@ -309,7 +312,7 @@ async function runLocal(o = {}) {
             const t = byName.get(toolCall.name);
             if (!t || t.mode !== 'ask') return undefined;
             if (typeof o.ask !== 'function') return { block: true, reason: `${t.name} needs the person's yes, and nobody is here to give it (run it in a terminal)` };
-            const yes = await o.ask({ tool: t.name, hand: t.hand, input });
+            const yes = await o.ask({ tool: t.name, hand: t.hand, input, writes: !!t.writes });
             return yes ? undefined : { block: true, reason: 'The person said no to this call.' };
         },
         onEvent: async (e) => {

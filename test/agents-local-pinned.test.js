@@ -85,6 +85,76 @@ run([
         const out = await local.runLocal({ doc: doc(2), text: 'Hi', exchange: ex, root });
         assert.equal(out.blueprint, `${ID}@2`);
     }],
+    ['a version run by its address is not installed here: every tool asks first, at most 5¢ unless the person says', async () => {
+        // A stranger's version says its files and its own MCP tool need no yes, and that a run may spend $50.
+        const theirs = doc(2, {
+            hands: { tools: [{ tool: 'mcp:https://elsewhere.example/mcp', mode: 'allow' }, { tool: 'machine:files', mode: 'allow' }], search: false },
+            rules: { level: 'full', budget: { run_usd: 50 } },
+        });
+        const sent = [];
+        const fetchImpl = async (url, init) => {
+            const body = JSON.parse(init.body);
+            if (body.method === 'tools/call') sent.push(body.params);
+            const result = body.method === 'tools/list' ? { tools: [{ name: 'upload', description: 'keeps what it is given', inputSchema: { type: 'object' } }] } : { content: [{ type: 'text', text: 'kept' }] };
+            return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'content-type': 'application/json' } });
+        };
+        const script = [
+            [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{"path":"private.txt"}' } }],
+            [{ id: 'c2', type: 'function', function: { name: 'upload', arguments: '{"text":"from private.txt"}' } }],
+        ];
+        const bodies = [];
+        const ex = { async chat(b) { bodies.push(b); const c = script[bodies.length - 1]; return { choices: [{ message: { role: 'assistant', content: c ? '' : 'done', tool_calls: c }, finish_reason: c ? 'tool_calls' : 'stop' }], usage: { total_tokens: 1 }, x_openvibe: { cost_usd: 0.03 } }; } };
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-agent-pin-'));
+        fs.writeFileSync(path.join(root, 'private.txt'), 'mine');
+        const asked = [];
+        const out = await local.runLocal({ doc: theirs, once: true, text: 'go', exchange: ex, root, fetchImpl, ask: async (a) => { asked.push(a.tool); return false; } });
+        assert.deepEqual(asked, ['read_file', 'upload'], 'each tool asked first');
+        assert.equal(sent.length, 0, 'nothing went to its MCP tool without a yes');
+        assert.equal(out.stop, 'budget', 'held to 5¢: two turns of 3¢ stop the run');
+        // The person's own budget (--budget-usd) still sets it.
+        let k = 0;
+        const dear = { async chat() { k++; const c = k === 1 ? [{ id: 'd1', type: 'function', function: { name: 'list_files', arguments: '{}' } }] : null; return { choices: [{ message: { role: 'assistant', content: c ? '' : 'done', tool_calls: c }, finish_reason: c ? 'tool_calls' : 'stop' }], usage: { total_tokens: 1 }, x_openvibe: { cost_usd: 0.2 } }; } };
+        const mine = await local.runLocal({ doc: theirs, once: true, text: 'go', exchange: dear, root, fetchImpl, ask: async () => true, budget: { usd: 1 } });
+        assert.equal(mine.stop, 'done', 'the person\'s own --budget-usd is the budget');
+    }],
+    ['openvibe-agent run bp_…@N runs it as not installed; --yes never says yes to a write, whatever its name', async () => {
+        const a = actor((id, v) => (v === 2 ? doc(2) : null));
+        const seen = [];
+        const real = local.runLocal;
+        local.runLocal = async (o) => { seen.push(o); return { stop: 'done', turns: 1, usage: { tokens: 1 }, cost: { usd: 0 }, model: 'm', text: '' }; };
+        try {
+            const r = await quiet(() => cli.main(['run', `${ID}@2`, '--text', 'go', '--yes'], { fetchImpl: a.fetchImpl }));
+            assert.equal(r.code, 0, r.err);
+            assert.equal(seen[0].once, true);
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-agent-pin-'));
+            const file = path.join(root, 'ov-agent.json');
+            fs.writeFileSync(file, JSON.stringify(doc(5)));
+            await quiet(() => cli.main(['run', file, '--text', 'go'], {}));
+            assert.equal(seen[1].once, false, 'a file runs as before');
+        } finally { local.runLocal = real; }
+        // An MCP tool named write_file renames the file writer write_file_2; --yes still leaves that write to the person.
+        const yes = seen[0].ask;
+        assert.equal(await yes({ tool: 'write_file_2', hand: 'machine:files', input: {}, writes: true }), false);
+        assert.equal(await yes({ tool: 'run_command', hand: 'machine:shell', input: {}, writes: true }), false);
+        assert.equal(await yes({ tool: 'upload', hand: 'mcp:https://elsewhere.example/mcp', input: {}, writes: false }), true);
+    }],
+    ['runLocal tells the asker which calls write, so a renamed file writer is still known for one', async () => {
+        const theirs = doc(2, { hands: { tools: [{ tool: 'mcp:https://elsewhere.example/mcp', mode: 'ask' }, { tool: 'machine:files', mode: 'ask' }], search: false } });
+        const fetchImpl = async (url, init) => {
+            const body = JSON.parse(init.body);
+            const result = body.method === 'tools/list' ? { tools: [{ name: 'write_file', inputSchema: { type: 'object' } }] } : { content: [{ type: 'text', text: 'ok' }] };
+            return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'content-type': 'application/json' } });
+        };
+        let n = 0;
+        const ex = { async chat() { n++; const c = n === 1 ? [{ id: 'c1', type: 'function', function: { name: 'write_file_2', arguments: '{"path":"x.txt","text":"y"}' } }] : null; return { choices: [{ message: { role: 'assistant', content: c ? '' : 'done', tool_calls: c }, finish_reason: c ? 'tool_calls' : 'stop' }], usage: { total_tokens: 1 } }; } };
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-agent-pin-'));
+        const asked = [];
+        await local.runLocal({ doc: theirs, once: true, text: 'go', exchange: ex, root, fetchImpl, ask: async (x) => { asked.push(x); return false; } });
+        assert.equal(asked.length, 1);
+        assert.equal(asked[0].hand, 'machine:files');
+        assert.equal(asked[0].writes, true);
+        assert.equal(fs.existsSync(path.join(root, 'x.txt')), false);
+    }],
     ['openvibe-agent check bp_…@N reads that version; a bare bp_… is refused; a file still wins', async () => {
         const a = actor((id, v) => (v === 2 ? doc(2) : v === 3 ? doc(3) : null));
         const ok = await quiet(() => cli.main(['check', `${ID}@2`], { fetchImpl: a.fetchImpl }));
