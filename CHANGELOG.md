@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.237.0 — 2026-12-22
+
+- A Contracts pin re-copies the contract types it changed (#417)
+
 ## 0.236.0 — 2026-12-22
 
 - account-data: a custom export reader can say which file it cut at the row limit (#400)
