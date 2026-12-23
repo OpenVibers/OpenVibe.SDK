@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.240.0 — 2026-12-23
+
+- SDK: terms registry client (link graph piece 6 slice) (#370)
+- SDK clips client: create and read Media timeline clip jobs (#390)
+
+## 0.239.0 — 2026-12-22
+
+- SDK timeline: events() verified event page reads (continuity) (#372)
+
 ## 0.238.0 — 2026-12-22
 
 - migrate: several processes starting together no longer deadlock on an index built concurrently (#418)

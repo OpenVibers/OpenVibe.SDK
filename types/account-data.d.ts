@@ -9,9 +9,9 @@ export interface AccountDataTable {
     value?: (subject: string) => string | string[];
     /** The export file (default '<table>.json'); null leaves the table out of the export. */
     file?: string | null;
-    /** The exported columns (default: all). */
+    /** The exported columns (default: all, only when the key is left out). A hard ceiling: never empty or null, and never widened when none exists in the schema. */
     columns?: string[];
-    /** The export order column (default created_at, else the first column). */
+    /** The export order column (default created_at, else the primary key, else the first exported column ORDER BY accepts, never an unlisted one); when the schema lacks it or cannot sort it (json, xml, an array), the default order. The key breaks ties; a table with nothing sortable is 'incompatible'. */
     order?: string;
     /** 'delete' (default), { anonymize: { column: value } } (subject column NULL, row kept) or { keep: why }. */
     erase?: 'delete' | { anonymize: Record<string, unknown> } | { keep: string };
@@ -24,12 +24,15 @@ export interface ExtraExportFile extends ExportFile { truncated?: boolean }
 /** What extraExport returns: the files, or the files and the names of those cut at rowLimit. */
 export type ExtraExportResult = ExtraExportFile[] | { files: ExtraExportFile[]; truncated?: string[] } | void;
 export interface ExportPart { subject: string; files: ExportFile[]; truncated: string[]; note?: string }
+export type ExportFileStatus = 'exported' | 'empty' | 'absent' | 'incompatible';
 export interface EraseCounts { erased: Record<string, number>; retained: Record<string, number> }
 export type AccountDataOutcome = 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | `ignored:${string}`;
 export type NetworkSend = (path: string, body: unknown) => Promise<Response>;
 export interface AccountData {
     apply(event: { event_type: string; source?: string; event_id?: string; payload?: unknown }, opts: { send: NetworkSend }): Promise<AccountDataOutcome>;
     exportPart(subject: string): Promise<ExportPart>;
+    /** The part and a status per export file; 'incompatible' files (no subject column, no listed column, nothing sortable) are left out, never widened, and named in part.truncated when they hold the person's rows. */
+    exportReport(subject: string): Promise<{ part: ExportPart; tables: Record<string, ExportFileStatus> }>;
     erase(subjects: string[]): Promise<EraseCounts>;
     ensureSchema(): Promise<void>;
     /** POST /internal/events handler (no body parser before it). */
@@ -42,6 +45,7 @@ export function createAccountData(opts: {
     service: string;
     /** The service's tables; telemetry_samples is covered by the SDK unless it is listed here. */
     tables: AccountDataTable[];
+    /** Files a table map cannot say; a name may not reuse a table map file (telemetry.json included) or repeat, or the export throws before sending. */
     extraExport?: (db: any, subject: string, opts: { rowLimit: number }) => Promise<ExtraExportResult>;
     extraErase?: (tx: any, subjects: string[], counts: EraseCounts & { add(o: Record<string, number>, kind: string, n: number): void }) => Promise<void>;
     note?: string | null;
