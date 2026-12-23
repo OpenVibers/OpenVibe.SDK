@@ -1,0 +1,339 @@
+'use strict';
+/**
+ * openvibe-sdk/routes: open a connection on a route, from the best healthy location (plan-routes-1222, piece R3).
+ * Node only. A route (`relay.robotstreamer`) names the hosts and ports it may reach and an ordered pool of locations
+ * (a node, a hosted location, or `direct`: the server this code runs on). Network holds the routes; an admin changes a
+ * pool there and every site follows.
+ *
+ *   const routes = createRoutes({ client, dial });
+ *   const { socket, location } = await routes.open('relay.robotstreamer', { host: 'chat.example.com', port: 443 });
+ *   const res = await routes.fetch('relay.twitch', 'https://api.twitch.tv/helix/streams');
+ *   https.get(url, { agent: routes.agent('relay.kick', { secure: true }) });
+ *   const chat = routes.webSocket('relay.robotstreamer', 'wss://chat.example.com/ws', { WebSocket, key: (m) => JSON.parse(m).id });
+ *   chat.on('message', (data, location) => …); chat.send('…'); chat.roll(); chat.close();
+ *
+ * Strategies: failover (pool order), rolling (move on a schedule, the new connection up before the old one closes),
+ * nearest (lowest connect time), sticky (one location per caller key), spread (by weight). Three failures in 10 min
+ * open a location's breaker for 1 min, then 2, 4, up to 30; a success closes it. A location set to drain takes nothing new.
+ *
+ * A refusal is an answer: 401, 403 or 429 from the other side, a dial error with `refused: true`, or
+ * `webSocket().refused(reason)` pauses the whole route, reports it to Network, and no other location is tried.
+ * The route stays paused here until Network sends `route.changed` (handleEvent) or `resume(name)`.
+ * Signed-in traffic (an Authorization or Cookie header, or `signedIn: true`) goes out through official locations only.
+ * When Network cannot be reached the last known route (or `defaults[name]`) is used, and a route with
+ * `when_none: 'direct'` connects from this process when no location can carry it. A direct connection resolves the host
+ * here and refuses any address that is not public.
+ *
+ * `dial({ route, location, host, port, credential, signal })` carries a TCP stream through a location and resolves a
+ * connected socket; Network's open call gives the short credential. Without `dial` only `direct` can carry.
+ * `direct({ host, port })` replaces the in-process connection (tests; it then owns the public-address rule).
+ */
+const net = require('node:net');
+const tls = require('node:tls');
+const http = require('node:http');
+const https = require('node:https');
+const dns = require('node:dns');
+const { Readable } = require('node:stream');
+const { EventEmitter } = require('node:events');
+const { OpenVibeError } = require('./core/errors');
+const { isPublicLiteral } = require('./testing/apps');
+
+const REFUSAL = new Set([401, 403, 429]);
+const MIN = 60_000;
+const DIRECT = Object.freeze({ id: 'direct', label: 'official', region: 'here' });
+const enc = encodeURIComponent;
+const fail = (code, message, extra = {}) => Object.assign(new OpenVibeError({ code, message }), extra);
+
+/** The location a caller may see: never the address or the person behind it. */
+const shown = (l) => ({ id: l.id, label: l.label || 'official', region: l.region || null });
+
+function hostAllowed(route, host, port) {
+    const h = String(host).toLowerCase();
+    return (route.allow || []).some((a) => {
+        const p = String(a.host || '').toLowerCase();
+        const okHost = p.startsWith('*.') ? h.endsWith(p.slice(1)) && h.length > p.length - 1 : h === p;
+        return okHost && (!Array.isArray(a.ports) || a.ports.includes(Number(port)));
+    });
+}
+
+function hash(s) {
+    let h = 2166136261;
+    for (const c of String(s)) h = Math.imul(h ^ c.codePointAt(0), 16777619) >>> 0;
+    return h;
+}
+
+function createRoutes({ client, dial = null, direct = null, lookup = dns.promises.lookup, defaults = {}, cacheMs = MIN, connectTimeoutMs = 10_000,
+    slowMs = 2_000, overlapMs = 2_000, now = Date.now, random = Math.random } = {}) {
+    if (!client || typeof client.json !== 'function') throw new TypeError('createRoutes: pass a client from openvibe-sdk/core');
+    const network = (o) => client.json({ service: 'network', audience: 'openvibe.network', ...o });
+    const cache = new Map(), paused = new Map(), health = new Map();
+
+    async function config(name) {
+        const hit = cache.get(name);
+        if (hit && now() - hit.at < cacheMs) return hit.route;
+        try {
+            const { route } = await network({ path: `/api/v1/routes/${enc(name)}` });
+            cache.set(name, { route, at: now() });
+            return route;
+        } catch (e) {
+            if (e && e.status && e.status < 500) throw e;
+            if (hit) return hit.route;
+            if (defaults[name]) return { name, ...defaults[name] };
+            throw fail('routes.unreachable', `${name}: Network cannot be reached and no route is known`, { cause: e });
+        }
+    }
+
+    function stateOf(name, id) {
+        const k = `${name}\n${id}`;
+        if (!health.has(k)) health.set(k, { state: 'ok', fails: [], level: 0, openUntil: 0, connectMs: null, lastGood: null });
+        return health.get(k);
+    }
+    function report(name, id, h, detail) {
+        network({ method: 'POST', path: `/api/v1/routes/${enc(name)}/health`, retries: 0, idempotencyKey: false,
+            json: { location: id, state: h.state, connect_ms: h.connectMs, detail: detail || null } }).catch(() => {});
+    }
+    function broke(name, loc, err) {
+        const h = stateOf(name, loc.id), t = now();
+        h.fails = h.fails.filter((at) => t - at < 10 * MIN).concat(t);
+        if (h.fails.length >= 3 || h.level > 0) {     // a breaker that opened before and saw no success reopens at once
+            h.openUntil = t + Math.min(2 ** h.level, 30) * MIN;
+            h.level++;
+            h.fails = [];
+        }
+        if (h.state !== 'down') { h.state = 'down'; report(name, loc.id, h, err && err.message); }
+    }
+    function refuse(name, loc, reason) {
+        paused.set(name, { reason, at: now() });
+        const h = stateOf(name, loc ? loc.id : 'direct');
+        h.state = 'refused';
+        report(name, loc ? loc.id : 'direct', h, reason);
+    }
+
+    function order(route, pool, key) {
+        if (!pool.length) return pool;
+        const rot = (i) => pool.slice(i % pool.length).concat(pool.slice(0, i % pool.length));
+        switch (route.strategy) {
+            case 'rolling': return rot(Math.floor(now() / ((route.roll_minutes || 30) * MIN)));
+            case 'nearest': return pool.slice().sort((a, b) => (stateOf(route.name, a.id).connectMs || 0) - (stateOf(route.name, b.id).connectMs || 0));
+            case 'sticky': return key == null ? pool : rot(hash(key));
+            case 'spread': {
+                const total = pool.reduce((s, l) => s + (l.weight > 0 ? l.weight : 1), 0);
+                let r = random() * total, i = 0;
+                while (i < pool.length - 1 && (r -= pool[i].weight > 0 ? pool[i].weight : 1) >= 0) i++;
+                return rot(i);
+            }
+            default: return pool;
+        }
+    }
+
+    async function dialDirect({ host, port }) {
+        const addresses = net.isIP(host) ? [{ address: host }] : await lookup(host, { all: true });
+        if (!addresses.length || !addresses.every((a) => isPublicLiteral(a.address))) {
+            throw fail('routes.not_public', `${host} does not resolve to public addresses only`, { final: true });
+        }
+        return new Promise((resolve, reject) => {
+            const s = net.connect({ host: addresses[0].address, port });
+            s.once('connect', () => resolve(s)).once('error', reject);
+        });
+    }
+
+    async function attempt(route, loc, target, opts) {
+        let credential = null;
+        if (loc.id !== 'direct') {
+            if (!dial) throw fail('routes.no_carriage', `${loc.id}: nothing here can carry a connection to a location`, { skip: true });
+            try {
+                ({ credential } = await network({ method: 'POST', path: `/api/v1/routes/${enc(route.name)}/open`, retries: 0, idempotencyKey: false,
+                    json: { location: loc.id, host: target.host, port: target.port } }));
+            } catch (e) {
+                if (e && e.status && e.status < 500) throw Object.assign(e, { final: true });
+                throw Object.assign(e || new Error('Network cannot be reached'), { skip: true });
+            }
+        }
+        const ac = new AbortController(), t0 = now();
+        let timer;
+        const pending = (loc.id === 'direct' ? direct || dialDirect : dial)({ route: route.name, location: shown(loc), ...target, credential, signal: ac.signal });
+        const late = new Promise((_, reject) => { timer = setTimeout(() => { ac.abort(); reject(fail('routes.slow', `${loc.id} did not connect within ${connectTimeoutMs} ms`)); }, connectTimeoutMs); });
+        let socket;
+        try {
+            socket = await Promise.race([pending, late]);
+        } catch (e) {
+            pending.then((s) => s && s.destroy && s.destroy(), () => {});
+            if (e && (e.refused === true || REFUSAL.has(e.status))) {
+                refuse(route.name, loc, e.message);
+                throw fail('routes.refused', `${route.name}: ${loc.id} was refused (${e.message}); the route is paused`, { final: true, cause: e });
+            }
+            if (e && e.final) throw e;
+            broke(route.name, loc, e);
+            throw e;
+        } finally { clearTimeout(timer); }
+        const h = stateOf(route.name, loc.id), was = h.state;
+        Object.assign(h, { fails: [], level: 0, openUntil: 0, connectMs: now() - t0, lastGood: now() });
+        h.state = h.connectMs > slowMs ? 'slow' : 'ok';
+        if (h.state !== was) report(route.name, loc.id, h);
+        return { socket, location: shown(loc) };
+    }
+
+    /** A TCP stream to host:port on the route: { socket, location }. */
+    async function open(name, { host, port, signedIn = false, key = null, exclude = [] } = {}) {
+        const route = { ...(await config(name)), name };
+        if (route.enabled === false) throw fail('routes.disabled', `${name} is switched off`);
+        if (paused.has(name) || route.paused) throw fail('routes.paused', `${name} is paused: ${(paused.get(name) || {}).reason || 'the other side said stop'}`);
+        if (!hostAllowed(route, host, port)) throw fail('routes.not_allowed', `${name} does not allow ${host}:${port}`);
+        const t = now();
+        const pool = (route.locations || []).filter((l) => !l.drain && (!signedIn || (l.label || 'official') === 'official')
+            && !exclude.includes(l.id) && stateOf(name, l.id).openUntil <= t);
+        let last = null;
+        for (const loc of order(route, pool, key)) {
+            try { return await attempt(route, loc, { host, port }, { key }); } catch (e) { if (e.final) throw e; last = e; }
+        }
+        if (route.when_none === 'direct' && !pool.some((l) => l.id === 'direct') && !exclude.includes('direct')) return attempt(route, DIRECT, { host, port }, {});
+        throw fail('routes.none', `${name}: no location can carry this now`, { cause: last });
+    }
+
+    /** An http.Agent (https.Agent with secure) whose every new connection goes out on the route; TLS stays end to end. */
+    function agent(name, { secure = false, signedIn = false, key = null, exclude = [], onLocation = null } = {}) {
+        const a = new (secure ? https.Agent : http.Agent)({ keepAlive: false });
+        a.createConnection = (o, cb) => {
+            const host = o.host || o.hostname, port = Number(o.port) || (secure ? 443 : 80);
+            open(name, { host, port, signedIn, key, exclude }).then(({ socket, location }) => {
+                a.location = location;
+                if (onLocation) onLocation(location);
+                cb(null, secure ? tls.connect({ socket, servername: o.servername || host, ALPNProtocols: ['http/1.1'] }) : socket);
+            }, cb);
+        };
+        return a;
+    }
+
+    /** fetch() on the route: a WHATWG Response; redirects are not followed. A refusal status pauses the route. */
+    function fetch(name, input, init = {}) {
+        const url = new URL(String(input));
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') return Promise.reject(new TypeError(`routes.fetch: ${url.protocol} is not http or https`));
+        const headers = new Headers(init.headers);
+        const signedIn = init.signedIn ?? (headers.has('authorization') || headers.has('cookie'));
+        const method = String(init.method || 'GET').toUpperCase();
+        const via = agent(name, { secure: url.protocol === 'https:', signedIn, key: init.key });
+        return new Promise((resolve, reject) => {
+            const req = (url.protocol === 'https:' ? https : http).request(url, { method, headers: Object.fromEntries(headers), agent: via, signal: init.signal }, (res) => {
+                if (REFUSAL.has(res.statusCode)) refuse(name, via.location, `the other side answered ${res.statusCode}`);
+                const out = new Headers();
+                for (const [k, v] of Object.entries(res.headers)) for (const one of [].concat(v)) out.append(k, one);
+                const empty = method === 'HEAD' || res.statusCode === 204 || res.statusCode === 304;
+                if (empty) res.resume();
+                resolve(new Response(empty ? null : Readable.toWeb(res), { status: res.statusCode, statusText: res.statusMessage, headers: out }));
+            });
+            req.on('error', reject);
+            req.end(init.body == null ? undefined : (init.body instanceof URLSearchParams ? init.body.toString() : init.body));
+        });
+    }
+
+    /**
+     * A WebSocket that survives its location: WebSocket is a class like `ws` (new WebSocket(url, { agent, headers })).
+     * key(data) names a message (for chat, the platform's message id): while two connections are up, a message that
+     * arrives on both is delivered once. Emits 'open', 'message' (data, location), 'location' (moved), 'stopped' (err).
+     */
+    function webSocket(name, url, { WebSocket, key = null, headers, signedIn = false, stickyKey = null, rollMs = null, remember = 5000, options = {} } = {}) {
+        if (typeof WebSocket !== 'function') throw new TypeError('routes.webSocket: pass a WebSocket class (for example from ws)');
+        const secure = new URL(url).protocol === 'wss:';
+        const conn = new EventEmitter();
+        const seen = new Set(), recent = [];
+        let current = null, closing = false, timer = null;
+        const live = new Set();
+
+        const stop = (err) => {
+            closing = true; clearInterval(timer);
+            for (const e of live) e.ws.close();
+            conn.emit('stopped', err);
+        };
+        function deliver(data, location) {
+            const k = key ? key(data) : null;
+            if (k != null) {
+                if (seen.has(k)) return;
+                seen.add(k); recent.push(k);
+                if (recent.length > remember) seen.delete(recent.shift());
+            }
+            conn.emit('message', data, location);
+        }
+        function start(exclude) {
+            return new Promise((resolve, reject) => {
+                const entry = { ws: null, location: null, open: false };
+                const via = agent(name, { secure, signedIn, key: stickyKey, exclude, onLocation: (l) => { entry.location = l; } });
+                entry.ws = new WebSocket(url, { ...options, headers, agent: via });
+                live.add(entry);
+                entry.ws.on('open', () => { entry.open = true; resolve(entry); });
+                entry.ws.on('message', (data) => deliver(data, entry.location));
+                entry.ws.on('unexpected-response', (req, res) => {
+                    if (REFUSAL.has(res.statusCode)) refuse(name, entry.location, `the other side answered ${res.statusCode}`);
+                    res.resume();
+                    if (req && req.destroy) req.destroy();
+                    reject(fail(REFUSAL.has(res.statusCode) ? 'routes.refused' : 'routes.failed', `the WebSocket was answered ${res.statusCode}`));
+                });
+                entry.ws.on('error', (e) => { if (!entry.open) reject(e); });
+                entry.ws.on('close', () => {
+                    live.delete(entry);
+                    if (!entry.open) return reject(fail('routes.failed', 'the WebSocket closed before it opened'));
+                    if (entry === current && !closing) {
+                        current = null;
+                        if (entry.location) broke(name, entry.location, new Error('the connection dropped'));
+                        start(entry.location ? [entry.location.id] : []).then(use, stop);
+                    }
+                });
+            });
+        }
+        function use(entry) {
+            if (closing) return entry.ws.close();
+            current = entry;
+            conn.location = entry.location;
+            conn.emit('location', entry.location);
+        }
+
+        /** Open the next location, then close the old one after the overlap. Resolves true when it moved. */
+        conn.roll = async () => {
+            const old = current;
+            if (!old || closing) return false;
+            let next;
+            try { next = await start([old.location.id]); } catch (e) { if (e && e.code === 'routes.refused') stop(e); return false; }
+            use(next);
+            setTimeout(() => old.ws.close(), overlapMs);
+            return true;
+        };
+        conn.send = (data) => {
+            if (!current) throw fail('routes.not_open', `${name}: the WebSocket is not open`);
+            current.ws.send(data);
+        };
+        /** The other side said stop (a ban, a stop message): pause the route and close. */
+        conn.refused = (reason) => { refuse(name, current && current.location, reason); stop(fail('routes.refused', `${name}: ${reason}`)); };
+        conn.close = () => { closing = true; clearInterval(timer); for (const e of live) e.ws.close(); };
+
+        config(name).then(async (route) => {
+            const entry = await start([]);
+            use(entry);
+            conn.emit('open', entry.location);
+            const every = rollMs || (route.strategy === 'rolling' ? (route.roll_minutes || 30) * MIN : 0);
+            if (every && !closing) { timer = setInterval(conn.roll, every); timer.unref(); }
+        }).catch(stop);
+        return conn;
+    }
+
+    return {
+        open, fetch, agent, webSocket,
+        /** Wire Events here: route.changed drops the cached route and the local pause; route.refused pauses it. */
+        handleEvent(event) {
+            const type = event && (event.type || event.event_type), name = event && event.data && event.data.name;
+            if (!name) return;
+            if (type === 'route.changed') { cache.delete(name); paused.delete(name); }
+            if (type === 'route.refused') paused.set(name, { reason: (event.data.reason || 'the other side said stop'), at: now() });
+        },
+        /** An operator resumed the route. */
+        resume(name) { paused.delete(name); },
+        /** Each location's state on a route: ok, slow, down or refused, with the breaker. */
+        health(name) {
+            return [...health.entries()].filter(([k]) => k.startsWith(`${name}\n`)).map(([k, h]) => ({
+                location: k.slice(name.length + 1), state: h.state, connect_ms: h.connectMs, failures: h.fails.length,
+                open_until: h.openUntil || null, last_good: h.lastGood,
+            }));
+        },
+        paused: (name) => (paused.has(name) ? { ...paused.get(name) } : null),
+    };
+}
+
+module.exports = { createRoutes };

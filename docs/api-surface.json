@@ -1749,6 +1749,9 @@
   "openvibe-sdk/reviews": {
     "createReviewsClient": "function"
   },
+  "openvibe-sdk/routes": {
+    "createRoutes": "function"
+  },
   "openvibe-sdk/run": {
     "RUN_JOB_STATES": "array",
     "createRunClient": "function"

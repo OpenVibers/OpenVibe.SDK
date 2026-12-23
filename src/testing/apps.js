@@ -106,4 +106,4 @@ function checkRetryPolicy(p) {
     return { ok: true, value: Object.keys(p).length ? p : null };
 }
 
-module.exports = { appPrincipal, patternScopeError, visibleToApp, serviceSees, isValidPattern, checkAppEndpoint, checkRetryPolicy, APP_SUB_RE };
+module.exports = { appPrincipal, patternScopeError, visibleToApp, serviceSees, isValidPattern, checkAppEndpoint, checkRetryPolicy, isPublicLiteral, APP_SUB_RE };
