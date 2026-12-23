@@ -64,6 +64,10 @@ export interface AnalyticsOptions<Req extends AnalyticsRequest, Res extends Anal
     site?: string;
     visitorKey?: string | Uint8Array;
     getServiceToken?: () => string | Promise<string>;
+    /** Drops the token `getServiceToken` caches. Called when ingest answers 401; the batch is then sent once more with a new one. */
+    invalidateServiceToken?: () => void;
+    /** The longest `stop()` may take, in ms (at most 30000). Nothing is sent after it, and what was not sent by then is dropped. Without it, `stop()` waits for the last batch. */
+    stopMs?: number;
     describeRequest?: (req: Req, res: Res | null) => AnalyticsRequestDescription | null | undefined;
     identify?: (req: Req, res: Res | null) => AnalyticsIdentity | null | undefined;
     clientIp?: (req: Req) => string | null | undefined;
@@ -132,3 +136,30 @@ export function report(options: AnalyticsReportOptions): Promise<{ delivered: bo
 export function collect<Req extends AnalyticsRequest = AnalyticsRequest, Res extends AnalyticsResponse = AnalyticsResponse>(
     options?: AnalyticsOptions<Req, Res>,
 ): AnalyticsMiddleware<Req, Res>;
+
+export interface ServiceAnalyticsOptions<Req extends AnalyticsRequest, Res extends AnalyticsResponse>
+    extends Omit<AnalyticsOptions<Req, Res>, 'describeRequest' | 'getServiceToken' | 'invalidateServiceToken'> {
+    /** The service's name in the log. */
+    service?: string;
+    /** The service's public address; its host is the event's `site` unless `site` is given. */
+    baseUrl?: string;
+    /** Network's address for service tokens (the internal one where there is one). */
+    networkUrl?: string;
+    clientId?: string;
+    clientSecret?: string;
+    /** The prefixes the app mounts routers at, as written: `['/u/:name']`, or the array `app.use()` took: `[['/shops', '/stores']]`. An undeclared one is kept only where its words are fixed (`/api/v1`). */
+    mounts?: readonly (string | readonly string[])[];
+    /** A template or kind of the app's own for a request; wins over the matched route. */
+    describe?: (req: Req, res: Res | null) => AnalyticsRequestDescription | null | undefined;
+    /** True in a restore drill: nothing is collected. */
+    drill?: boolean;
+    /** The longest `stop()` may take, in ms (default 1000, at most 5000). */
+    stopMs?: number;
+    env?: Record<string, string | undefined>;
+    log?: { warn(message: string): void };
+}
+
+/** The whole wiring of `collect` for one service; null (and one log line) when it is not fully configured. */
+export function forService<Req extends AnalyticsRequest = AnalyticsRequest, Res extends AnalyticsResponse = AnalyticsResponse>(
+    options?: ServiceAnalyticsOptions<Req, Res>,
+): AnalyticsMiddleware<Req, Res> | null;

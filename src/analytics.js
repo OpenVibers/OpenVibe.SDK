@@ -249,11 +249,17 @@ function collect(options = {}) {
     const intervalMs = limit(options.flushIntervalMs ?? 1000, 1, 60000, 'flushIntervalMs');
     const timeoutMs = limit(options.timeoutMs ?? 3000, 1, 30000, 'timeoutMs');
     const maxSessions = limit(options.maxSessions ?? 10000, 1, 100000, 'maxSessions');
+    const stopMs = options.stopMs === undefined ? null : limit(options.stopMs, 1, 30000, 'stopMs');
+    const invalidateToken = options.invalidateServiceToken;
+    if (invalidateToken !== undefined && typeof invalidateToken !== 'function') throw invalid('invalidateServiceToken');
     const fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     let tokenPending = false, fetchPending = false;
     const client = createClient({
         autoDiscover: false, retries: 0, timeoutMs, deadlineMs: timeoutMs,
+        // Ingest answered 401: the cached token was revoked. The client drops it and sends this batch once more with a new one.
+        ...(invalidateToken ? { invalidateToken: async () => { invalidateToken(); } } : {}),
         async getToken() {
+            if (expired()) throw invalid('service token (stopped)');
             if (tokenPending) throw invalid('service token (previous lookup still pending)');
             tokenPending = true;
             try {
@@ -265,7 +271,12 @@ function collect(options = {}) {
         fetch(url, init) {
             if (fetchPending) throw invalid('ingest transport (previous send still pending)');
             if (init.signal.aborted) throw init.signal.reason;
+            // The deadline as elapsed, not as its timer: a busy event loop runs the timer late, and a token answered in between
+            // must not start a send.
+            if (expired()) throw invalid('ingest send (stopped)');
             fetchPending = true;
+            const batch = current;
+            if (batch) batch.onWire = true;
             const work = (async () => {
                 try {
                     const response = await fetch(url, init);
@@ -274,7 +285,7 @@ function collect(options = {}) {
                     return new Response(null, { status: response.status });
                 } finally { fetchPending = false; }
             })();
-            return withAbort(work, init.signal);
+            return withAbort(work, init.signal).finally(() => { if (batch) batch.onWire = false; });
         },
     });
 
@@ -285,12 +296,28 @@ function collect(options = {}) {
     let inFlight = null;
     let sending = 0;
     let stopped = false;
+    let late = false;   // the shutdown deadline has passed: no send starts any more, whatever was waiting for a token
+    let stopAt = null;  // performance.now() at the shutdown deadline
+    let current = null; // the batch on its way: { size, onWire, settled, abort }
     let stopPromise;
     let immediate;
     let retryNotBefore = 0;
     let captured = 0, delivered = 0, dropped = 0, failedBatches = 0;
     const timer = setInterval(() => { flush(); }, intervalMs);
     timer.unref();
+
+    function expired() {
+        return late || (stopAt !== null && performance.now() >= stopAt);
+    }
+
+    /** A batch counts once, as delivered or dropped, whenever its answer comes. */
+    function settle(batch, ok) {
+        if (batch.settled) return;
+        batch.settled = true;
+        if (ok) delivered += batch.size;
+        else { dropped += batch.size; failedBatches++; }
+        if (current === batch) sending = 0;
+    }
 
     function stats() {
         return { captured, delivered, dropped, failedBatches, buffered: queue.length + sending };
@@ -307,20 +334,23 @@ function collect(options = {}) {
 
     function flush(shutdown = false) {
         if (inFlight) return inFlight;
-        if (!queue.length || (stopped && !shutdown)) return Promise.resolve();
+        if (!queue.length || (stopped && !shutdown) || expired()) return Promise.resolve();
         const events = queue.splice(0, batchSize);
+        const batch = { size: events.length, onWire: false, settled: false, abort: new AbortController() };
+        current = batch;
         sending = events.length;
         inFlight = Promise.resolve().then(async () => {
             try {
-                const response = await client.request({ url: endpoint.href, method: 'POST', json: { events }, redirect: 'error', idempotencyKey: false });
+                const response = await client.request({
+                    url: endpoint.href, method: 'POST', json: { events }, redirect: 'error', idempotencyKey: false, signal: batch.abort.signal,
+                });
                 if (response.status !== 202) throw invalid('ingest acknowledgement');
-                delivered += events.length;
+                settle(batch, true);
             } catch {
-                dropped += events.length;
-                failedBatches++;
+                settle(batch, false);
                 retryNotBefore = performance.now() + intervalMs;
             } finally {
-                sending = 0;
+                if (current === batch) current = null;
                 inFlight = null;
                 schedule();
             }
@@ -331,16 +361,33 @@ function collect(options = {}) {
     function stop() {
         if (stopPromise) return stopPromise;
         stopped = true;
+        if (stopMs !== null) stopAt = performance.now() + stopMs;
         clearInterval(timer);
         clearImmediate(immediate);
-        stopPromise = (async () => {
-            await inFlight;
-            await flush(true);
+        // Past the deadline nothing new is sent and nothing unsent is kept: what waits (in the queue, or for a token) is dropped
+        // now. A batch already on the wire stays "buffered" until it is answered, then counts as delivered or dropped: captured is
+        // always delivered + dropped + buffered.
+        const expire = () => {
+            late = true;
+            if (current && !current.onWire) {
+                settle(current, false);
+                current.abort.abort();
+            }
             dropped += queue.length;
             queue.length = 0;
             sessions.clear();
             dailyKey = undefined;
+        };
+        const work = (async () => {
+            await inFlight;
+            if (!expired()) await flush(true);
+            expire();
         })();
+        if (stopMs === null) return (stopPromise = work);
+        stopPromise = new Promise((resolve) => {
+            const timeout = setTimeout(() => { expire(); resolve(); }, stopMs);
+            work.then(() => { clearTimeout(timeout); resolve(); });
+        });
         return stopPromise;
     }
 
@@ -438,6 +485,230 @@ function collect(options = {}) {
         stats, flush: () => flush(), stop,
     });
 }
+
+// What a mounted router's prefix may say without a declaration: words that are the same for everybody. Express gives the prefix as
+// it was requested ("/u/alex/clips"), so any other segment could be a name or an id and is written ":mount".
+const FIXED = /^(?:api|v\d{1,2}|auth|oauth|internal|admin|docs|help|hooks|webhooks|feed|feeds|mcp|embed|frame|public|legal|shared|settings|account|search|status)$/i;
+// Files every site has at one address; usually served by middleware, which leaves no route behind.
+const FILES = /^\/(?:openapi\.json|llms(?:-full)?\.txt|robots\.txt|sitemap(?:-index)?\.xml|(?:feed|atom|rss)\.(?:xml|json)|favicon\.ico|site\.webmanifest|manifest\.json|index\.html\.md)$/;
+
+/** Where the "(" at `i` ends; -1 when it never does. */
+function closing(path, i) {
+    for (let depth = 0; i < path.length; i++) {
+        if (path[i] === '\\') i++;
+        else if (path[i] === '(') depth++;
+        else if (path[i] === ')' && --depth === 0) return i;
+    }
+    return -1;
+}
+
+/**
+ * An Express 4 path's label: "/:id(\\d+)" is labelled "/:id" (the pattern is not a label), "/list/:page?" is "/list/:page" and
+ * "/notes/:slug.:ext?" is "/notes/:slug.:ext".
+ */
+const labels = new Map();
+function labelOf(path) {
+    const known = labels.get(path);
+    if (known !== undefined) return known;
+    let label = '';
+    for (let i = 0; i < path.length; i++) {
+        const c = path[i];
+        const name = c === ':' ? /^:\w+/.exec(path.slice(i))?.[0] : null;
+        if (name || c === '(') {
+            i += name ? name.length - 1 : 0;
+            const from = name ? i + 1 : i;
+            const end = path[from] === '(' ? closing(path, from) : -1;
+            if (end > 0) i = end;
+            label += name || '';
+            if (path[i + 1] === '?') i++;
+        } else if (c === '*') label += '*';
+        else if (c !== '?') label += c;
+    }
+    if (labels.size < 5000) labels.set(path, label);
+    return label;
+}
+
+/**
+ * The regular expression Express 4 itself builds for a path (path-to-regexp 0.1.12, MIT, which Express 4.21 matches with), so an
+ * alias or a mount resolves exactly as the router resolved it: its parameters (an optional ".:ext?" takes its dot with it, a
+ * parameter after a dot stops at the next dot), its case and trailing-slash settings, and a mount's prefix-only match.
+ */
+const patterns = new Map();
+function expressPattern(path, { sensitive = false, strict = false, end = true } = {}) {
+    const key = `${sensitive ? 1 : 0}${strict ? 1 : 0}${end ? 1 : 0}${path}`;
+    if (patterns.has(key)) return patterns.get(key);
+    let pos = 0, backtrack = '';
+    let source = path.replace(/\\.|(\/)?(\.)?:(\w+)(\(.*?\))?(\*)?(\?)?|[.*]|\/\(/g, (match, slash, format, _key, capture, star, optional, offset) => {
+        if (match[0] === '\\') { backtrack += match; pos += 2; return match; }
+        if (match === '.') { backtrack += '\\.'; pos += 1; return '\\.'; }
+        backtrack = slash || format ? '' : backtrack + path.slice(pos, offset);
+        pos = offset + match.length;
+        if (match === '*') return '(.*)';
+        if (match === '/(') { backtrack += '/'; return '/(?:'; }
+        const dot = format ? '\\.' : '';
+        const group = capture ? capture.replace(/\\.|\*/, (m) => (m === '*' ? '(.*)' : m)) :
+            backtrack ? `((?:(?!/|${backtrack}).)+?)` : `([^/${dot}]+?)`;
+        return `(?:${dot}${slash || ''}${group}${star ? `((?:[/${dot}].+?)?)` : ''})${optional || ''}`;
+    });
+    source += strict ? '' : source.endsWith('/') ? '?' : '/?';
+    if (end) source += '$';
+    else if (!source.endsWith('/')) source += '(?=/|$)';
+    let pattern = null;
+    try { pattern = new RegExp(`^${source}`, sensitive ? '' : 'i'); } catch { /* Express refuses it too: it labels nothing */ }
+    if (patterns.size < 5000) patterns.set(key, pattern);
+    return pattern;
+}
+
+/**
+ * Where the route a request matched sits in the app's Express 4 router: the case and trailing-slash rules of the router that holds
+ * it, and the mount layers above it (outermost first). Null when the app is not one we can read (then Express's defaults hold).
+ */
+const placed = new WeakMap();
+function placeOf(req) {
+    const route = req.route;
+    if (!route || typeof route !== 'object') return null;
+    if (placed.has(route)) return placed.get(route);
+    let budget = 20000;
+    const seen = new Set();
+    const find = (stack, chain) => {
+        if (!Array.isArray(stack) || seen.has(stack)) return null;
+        seen.add(stack);
+        for (const layer of stack) {
+            if (--budget < 0) return null;
+            if (!layer || !(layer.regexp instanceof RegExp)) continue;
+            if (layer.route === route) return { layer, chain };
+            const inner = !layer.route && layer.handle?.stack;
+            const hit = inner ? find(inner, [...chain, layer]) : null;
+            if (hit) return hit;
+        }
+        return null;
+    };
+    let found = null;
+    try { found = find(req.app?._router?.stack, []); } catch { found = null; }
+    let place = null;
+    if (found) {
+        const paths = Array.isArray(route.path) ? route.path : [route.path];
+        const sensitive = !found.layer.regexp.flags.includes('i');
+        // Express keeps no "strict" flag on a layer: the regular expression it built says which one it was built with.
+        const built = (strict) => {
+            const parts = paths.map((one) => (typeof one === 'string' ? expressPattern(one, { sensitive, strict }) : one instanceof RegExp ? one : null));
+            return parts.every(Boolean) ? (paths.length === 1 ? parts[0].source : parts.map((p) => p.source).join('|')) : null;
+        };
+        const strict = built(true) === found.layer.regexp.source && built(false) !== found.layer.regexp.source;
+        place = { sensitive, strict, mounts: found.chain };
+    }
+    placed.set(route, place);
+    return place;
+}
+
+const segments = (path) => path.split('/').filter(Boolean);
+const guarded = (part) => (FIXED.test(part) ? part.toLowerCase() : ':mount');
+
+/**
+ * Whether the mount `one` is what `layer` was mounted at, and is the alternative that took this request. Express 4 gives
+ * app.use(['/shops', '/stores'], router) ONE layer whose expression is "(?:^\\/shops…|^\\/stores…)", so a declared path counts when its own
+ * expression is the whole layer or one alternative of it, and when it alone cuts the prefix the layer cut.
+ */
+function inLayer(layer, one, left, removed, sensitive) {
+    const pattern = expressPattern(one, { sensitive, end: false });
+    if (!pattern) return false;
+    const whole = layer.regexp.source, mine = pattern.source;
+    const part = whole === mine || (whole.startsWith('(?:') && whole.endsWith(')') && (`|${whole.slice(3, -1)}|`).includes(`|${mine}|`));
+    const cut = part ? pattern.exec(left || '/') : null;
+    return !!cut && cut[0].replace(/\/$/, '') === removed;
+}
+
+/** One mount layer's share of the prefix, as Express cut it: a declared mount's label, otherwise its fixed words. */
+function mountLabels(base, chain, mounts) {
+    const out = [];
+    let left = base;
+    for (const layer of chain) {
+        const cut = layer.regexp.exec(left || '/');
+        if (!cut) return null;
+        const removed = cut[0].replace(/\/$/, '');
+        if (!left.startsWith(removed)) return null;
+        const sensitive = !layer.regexp.flags.includes('i');
+        const declared = mounts.find((one) => typeof one === 'string' && inLayer(layer, one, left, removed, sensitive));
+        out.push(...(declared ? segments(labelOf(declared)) : segments(removed).map(guarded)));
+        left = left.slice(removed.length);
+    }
+    return left ? null : out;
+}
+
+/**
+ * The full template a request matched, its mount prefix included: "/api/v1/items/:id". `mounts` are the prefixes the app mounts
+ * routers at, as it wrote them ("/u/:name"). Null when nothing matched (never a guess from the address).
+ */
+function routeOf(req, mounts = []) {
+    const input = req.originalUrl ?? req.url;
+    const path = typeof input === 'string' && input.length <= MAX_URL ? input.split('?', 1)[0] : '';
+    let own = req.route?.path;
+    const base = typeof req.baseUrl === 'string' ? req.baseUrl : '';
+    if (own == null) return FILES.test(path) ? path : null;
+    const place = placeOf(req);
+    // Without the app's router to read, Express's own defaults: an app's routes follow its settings, a Router() is neither.
+    const appRule = (name) => !base && readTrusted(() => req.app?.enabled?.(name)) === true;
+    const sensitive = place ? place.sensitive : appRule('case sensitive routing');
+    const strict = place ? place.strict : appRule('strict routing');
+    if (Array.isArray(own)) {
+        const rest = path.slice(base.length) || '/';
+        own = own.find((one) => typeof one === 'string' && expressPattern(one, { sensitive, strict })?.test(rest)) ?? null;
+    }
+    if (typeof own !== 'string') return null;
+    let prefix = base && place?.mounts.length ? mountLabels(base, place.mounts, mounts) : null;
+    if (!prefix) {
+        const mountSensitive = place?.mounts.length ? !place.mounts[0].regexp.flags.includes('i') : readTrusted(() => req.app?.enabled?.('case sensitive routing')) === true;
+        const declared = base ? mounts.find((one) => {
+            const cut = typeof one === 'string' ? expressPattern(one, { sensitive: mountSensitive, end: false })?.exec(base) : null;
+            return cut && cut[0].replace(/\/$/, '') === base;
+        }) : undefined;
+        prefix = declared ? segments(labelOf(declared)) : segments(base).map(guarded);
+    }
+    return `/${[...prefix, ...segments(labelOf(own))].join('/')}`;
+}
+
+/** The visitor's address only when the app's own `trust proxy` accepted one. The socket's peer is our nginx, the same for everybody. */
+function proxiedIp(req) {
+    return Array.isArray(req.ips) && req.ips.length && typeof req.ip === 'string' && req.ip ? req.ip : null;
+}
+
+/**
+ * Everything a service needs to count its own requests, in one call:
+ *
+ *   const traffic = analytics.forService({ service: 'Tips', baseUrl, networkUrl, clientId, clientSecret, mounts: ['/u/:name'] });
+ *   if (traffic) app.use(traffic);                    // before the routes
+ *   close: [() => db.close(), () => traffic?.stop()]  // never longer than stopMs
+ *
+ * Null, and nothing mounted, when ANALYTICS_INGEST_URL is unset, in a restore drill, or when a credential or the visitor key is
+ * missing (said once in the log: counting never stops a service from starting).
+ */
+function forService(options = {}) {
+    const { service, baseUrl, networkUrl, clientId, clientSecret, env = process.env, log = console, drill = false, mounts: declaredMounts = [], stopMs = 1000,
+        clientIp = proxiedIp, describe, fetch: fetchImpl, ...rest } = options;
+    const ingestUrl = options.ingestUrl ?? env.ANALYTICS_INGEST_URL;
+    if (!ingestUrl || drill) return null;
+    const off = (why) => { log.warn(`[${service || 'analytics'}] request analytics is off: ${why}`); return null; };
+    if (!networkUrl || !clientId || !clientSecret) return off(`no ${!networkUrl ? 'Network address' : 'service credentials'} to send with`);
+    limit(stopMs, 1, 5000, 'stopMs');
+    // A mount is declared as the app wrote it: a path, or the array app.use() took (Express makes one layer of it).
+    const mounts = (Array.isArray(declaredMounts) ? declaredMounts : []).flat(1);
+    try {
+        const { serviceAuth } = require('openvibe-contracts');
+        const tokens = serviceAuth.createTokenClient({
+            tokenUrl: `${String(networkUrl).replace(/\/+$/, '')}/oauth/token`, clientId, clientSecret,
+            audience: 'openvibe.network', scope: 'network.analytics.ingest', ...(fetchImpl ? { fetchImpl } : {}),
+        });
+        return collect({
+            ...rest, ingestUrl, clientIp, stopMs, invalidateServiceToken: () => tokens.invalidate(), visitorKey: options.visitorKey ?? env.ANALYTICS_VISITOR_KEY ?? '',
+            site: options.site ?? new URL(baseUrl).hostname, ...(fetchImpl ? { fetch: fetchImpl } : {}),
+            describeRequest: (req, res) => ({ route: routeOf(req, mounts), ...readTrusted(describe, req, res) }),
+            getServiceToken: async () => /^Bearer (\S+)$/.exec((await tokens.authHeaders()).Authorization || '')?.[1],
+        });
+    } catch (err) {
+        return off(err.message);
+    }
+}
+
 
 /**
  * One analytics event, in the same shape the server collector sends (plan-analytics-1219, P2). The
@@ -552,4 +823,4 @@ async function report(options = {}) {
     response.body?.cancel().catch(noop);
     return { delivered: response.status === 202, status: response.status };
 }
-module.exports = { collect, report };
+module.exports = { collect, forService, report };
