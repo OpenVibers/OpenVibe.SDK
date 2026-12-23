@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.238.0 — 2026-12-22
+
+- migrate: several processes starting together no longer deadlock on an index built concurrently (#418)
+- CI: the macOS leg runs on main, not on every pull request (#419)
+- events: createPgWaits, a durable wait that wakes once on a verified event, a time or the person (#410)
+- SDK: an app or an agent can report one analytics event (#384)
+- account-data: repair this service's own Events subscriptions at boot (#407)
+- SDK testing: crawlRoutes route walker for security fixtures (#404)
+- analytics.forService: one call wires a site's request counting (#402)
+- SDK timeline: at() wall-clock locator client (plan-dvr) (#374)
+- SDK core: media(objectId) binds timeline, frames and transcript (media brain) (#376)
+
 ## 0.237.0 — 2026-12-22
 
 - A Contracts pin re-copies the contract types it changed (#417)
