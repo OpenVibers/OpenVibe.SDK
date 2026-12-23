@@ -100,6 +100,29 @@ export interface TimelineMarkerRemoveResult {
     revision: number;
 }
 
+export type TimelineEventKind = 'part_boundary' | 'gap' | 'frame_scene' | 'app' | 'rundown_topic' | 'speaker' | 'raid' | 'brb' | 'health';
+
+export interface TimelineEvent {
+    event_id: string;
+    object_id: string;
+    revision: number;
+    source: { kind: 'ingest' | 'vision' | 'rundown' | 'chat' | 'creator' | 'media'; event_id: string };
+    part_id?: string;
+    at_ms: number;
+    at?: string;
+    playback: { state: 'playable'; at_ms: number } | { state: 'gap' | 'unavailable' };
+    provenance: 'declared' | 'detected' | 'confirmed';
+    kind: TimelineEventKind;
+    payload: Record<string, unknown>;
+}
+
+export interface TimelineEventPage {
+    object_id: string;
+    head_revision: number;
+    events: TimelineEvent[];
+    next_cursor: string | null;
+}
+
 export interface TimelineMarkersClient {
     set(id: string, marker: TimelineMarkerInput, opts?: { signal?: AbortSignal }): Promise<TimelineMarkerSetResult>;
     remove(id: string, opts?: { signal?: AbortSignal }): Promise<TimelineMarkerRemoveResult>;
@@ -158,6 +181,7 @@ export interface TimelineClient {
     ranges(opts?: { signal?: AbortSignal }): Promise<TimelineRangesResult>;
     hls(opts?: { signal?: AbortSignal }): Promise<string>;
     storyboard(opts?: { signal?: AbortSignal }): Promise<string>;
+    events(opts?: { limit?: number; cursor?: string; signal?: AbortSignal }): Promise<TimelineEventPage>;
     at(time: number | string | Date, opts?: { signal?: AbortSignal }): Promise<TimelineAtResult>;
     markers: TimelineMarkersClient;
     search(opts: { q: string; kinds?: TimelineSearchKind[]; from?: number; to?: number; limit?: number }, callOpts?: { signal?: AbortSignal }): Promise<TimelineSearchResult>;
