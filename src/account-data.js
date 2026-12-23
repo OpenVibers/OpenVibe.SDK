@@ -30,9 +30,14 @@
  *            a secret, someone else's private note). columns: 'all' exports the whole row on purpose. Left out, the
  *            whole row is exported too (the old default), unless the service passes requireColumns: true, which
  *            refuses an exported table that does not say which columns it sends. A list is a hard ceiling: a listed
- *            column the installed schema lacks is left out, and when none of them is there the file is left out, never
- *            widened to the whole row; an empty list is refused. The map is copied and frozen when it is made.
- *   order    the export order column (default: created_at when the table has it, else the first column)
+ *            column the installed schema lacks is left out, and when none of them exists (an older or newer schema,
+ *            N−1) the file is left out with the status 'incompatible', never widened to the whole row. An empty list,
+ *            `null` or any other value that is neither a list nor 'all' is refused when the map is made. The map is
+ *            copied and frozen when it is made.
+ *   order    the export order column (default: created_at when the table has it, else the primary key, else the first
+ *            exported column ORDER BY accepts, never one the columns list leaves out); when the installed schema lacks it or cannot sort it (json, xml, an array), the
+ *            export uses the default order rather than failing. The primary key breaks ties, so the cut is stable. A
+ *            table with no column that can be sorted is left out with the status 'incompatible'.
  *   erase    'delete' (default)
  *            | { anonymize: { <column>: <value>, … } }  the row stays, the subject column becomes NULL and the listed
  *              columns take the values (e.g. { body: '[deleted]' }): for rows other people's rows hang under
@@ -44,7 +49,8 @@
  * transaction. A custom reader cut at its cap says so: it reads rowLimit + 1 rows and marks the file `truncated: true`,
  * or returns { files, truncated: ['<name>', …] }; either way the name joins the part's truncated list, so the README
  * names the cut file. A reader that found exactly rowLimit rows is complete and marks nothing. A truncated name that is
- * not one of the part's files is a bug and throws. Any other result shape (an object without a files array, an unknown
+ * not one of the part's files is a bug and throws. A reader's file may not reuse a table map file name (telemetry.json
+ * included), even one this export left out, nor return a name twice: either throws before anything is sent. Any other result shape (an object without a files array, an unknown
  * key, a file without a flat .json name or a content, a marker that is not a boolean or a list of names) throws before
  * anything is sent, so the event is retried instead of a part without the reader's files being marked delivered.
  *
@@ -54,6 +60,13 @@
  * apply() answers 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | 'ignored:<why>', and throws when
  * Network refuses for a reason worth retrying, so Events redelivers. It is idempotent per export and deletion id
  * (account_data_events): a redelivered deletion never erases twice, and a confirmation that failed is sent again.
+ *
+ * exportReport(subject) → { part, tables } is exportPart() with a status per export file: 'exported', 'empty' (no rows
+ * for the person), 'absent' (the table is not made yet, a legitimate not-yet-shipped table) or 'incompatible' (the
+ * subject column or every listed column is missing, or no column can be sorted, so nothing is sent for that file). An
+ * 'incompatible' file whose table holds rows of the person (or has no subject column to tell) is named in the part's
+ * truncated list, a dataset incomplete in this part, so the README does not report it whole. apply() keeps those
+ * statuses with the export in account_data_events; the part itself stays network.account-export-part@1 as it was.
  *
  * Telemetry is handled once here, for every service: when the telemetry table (telemetry_samples) exists and the
  * service's table map does not list it, that person's samples are exported as telemetry.json (at, service, operation,
@@ -75,6 +88,13 @@ const DELETION_RE = /^del_[0-9A-HJKMNP-TV-Z]{26}$/;
 const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 const FILE_RE = /^[a-z0-9][a-z0-9_.-]{0,62}\.json$/;
 const MAX_FILES = 64;
+// The information_schema data types ORDER BY accepts. json, xml, the geometric types, arrays and user-defined types are
+// not listed: an export never orders by them.
+const SORTABLE_TYPES = new Set([
+    'text', 'character varying', 'character', 'name', 'smallint', 'integer', 'bigint', 'numeric', 'real', 'double precision',
+    'boolean', 'date', 'timestamp with time zone', 'timestamp without time zone', 'time with time zone',
+    'time without time zone', 'interval', 'uuid', 'bytea', 'jsonb', 'inet', 'cidr', 'macaddr', 'money', 'oid',
+]);
 
 /** The telemetry table openvibe-sdk/telemetry writes, and the sample fields a person may read (not `subject`). */
 const TELEMETRY_TABLE = 'telemetry_samples';
@@ -108,13 +128,15 @@ function normaliseTables(tables, requireColumns) {
             if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file}`);
             files.add(file);
         }
+        // Leaving `columns` out opts into the whole row (refused with requireColumns), and 'all' asks for it by name. A
+        // present key that is neither 'all' nor a non-empty list (null, undefined, an empty list, another string) is a
+        // configuration error, refused here rather than exported as SELECT *.
         let columns = null;
-        if (t.columns === 'all') columns = 'all';
-        else if (Array.isArray(t.columns)) {
-            // An empty list would select every column: a ceiling of nothing must not become the whole row.
-            if (!t.columns.length) throw new TypeError(`openvibe-sdk/account-data: ${table}: columns lists at least one column, or says 'all'`);
-            columns = Object.freeze(t.columns.map((c) => ident(c, `${table}: column`)));
-        } else if (t.columns !== undefined && t.columns !== null) throw new TypeError(`openvibe-sdk/account-data: ${table}: columns is a list of column names or 'all'`);
+        if ('columns' in t) {
+            if (t.columns === 'all') columns = 'all';
+            else if (Array.isArray(t.columns) && t.columns.length) columns = Object.freeze(t.columns.map((c) => ident(c, `${table}: column`)));
+            else throw new TypeError(`openvibe-sdk/account-data: ${table}: columns lists at least one column, or says 'all' (leave it out to export every column)`);
+        }
         if (requireColumns && file !== null && columns === null) {
             throw new TypeError(`openvibe-sdk/account-data: ${table}: list the columns a person may read, or say columns: 'all' to export the whole row`);
         }
@@ -187,25 +209,54 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             order: 'at', erase: Object.freeze({ anonymize: Object.freeze({}) }), value: (s) => s, kind: TELEMETRY_TABLE,
         }));
     }
-
     /**
-     * The table's columns in schema order, or null when the table does not exist (yet): a table a migration has not
-     * made is skipped. Read afresh for every export and erase (the erase inside its own transaction), never cached: a
-     * migration while the service runs must reach the next owner check and column ceiling.
+     * The table's columns in schema order, or null when the table does not exist (yet): a table a migration has not made
+     * is skipped. Read afresh for every export and erase, never cached: an additive migration while the service runs
+     * must reach the next export (the columns list still caps what is sent), and a dropped column must not be selected.
+     * `sortable` holds the columns PostgreSQL can ORDER BY (json, xml, geometry, arrays and user-defined types are left
+     * out, since ORDER BY on json fails with 42883), `key` the primary-key columns in key order.
      */
     async function columnsOf(q, table) {
-        const rows = await q.many('SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position', [table]);
-        return rows.length ? rows.map((r) => r.column_name) : null;
+        const rows = await q.many(`SELECT c.column_name, c.data_type,
+                (SELECT k.ordinal_position FROM information_schema.table_constraints tc
+                    JOIN information_schema.key_column_usage k ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
+                    WHERE tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY'
+                        AND k.table_schema = c.table_schema AND k.table_name = c.table_name AND k.column_name = c.column_name) AS key_position
+            FROM information_schema.columns c WHERE c.table_schema = current_schema() AND c.table_name = $1 ORDER BY c.ordinal_position`, [table]);
+        if (!rows.length) return null;
+        const cols = rows.map((r) => r.column_name);
+        cols.sortable = new Set(rows.filter((r) => SORTABLE_TYPES.has(r.data_type)).map((r) => r.column_name));
+        cols.key = rows.filter((r) => r.key_position != null).sort((a, b) => Number(a.key_position) - Number(b.key_position)).map((r) => r.column_name);
+        return cols;
     }
+
+    /**
+     * The export order: the configured column, else created_at, else the primary key, else the first exported column
+     * that can be sorted, else the subject column; each only when the installed schema has it with a type ORDER BY accepts.
+     * Sortable primary-key columns follow as tie-breakers, so the cut at rowLimit is the same on every read. Null when
+     * nothing in the table can be sorted.
+     */
+    function orderOf(e, cols, list) {
+        const ok = (c) => c && cols.sortable.has(c);
+        // The last-resort column comes from the exported ones only: ordering (and cutting at rowLimit) by a column the
+        // list leaves out would tell the person how their rows rank on a field they may not read.
+        const first = [e.order, 'created_at', ...cols.key, ...list.filter((c) => c !== e.subject), e.subject].find(ok);
+        if (!first) return null;
+        return [first, ...cols.key.filter((c) => ok(c) && c !== first)];
+    }
+
+    /** The export file names the table map (and the SDK's telemetry entry) owns; extraExport may not reuse one. */
+    const reserved = new Set(handled.map((e) => e.file).filter((f) => f !== null));
 
     const formsOf = (entry, subjects) => [...new Set(subjects.flatMap((s) => [].concat(entry.value(s))).filter((v) => v != null).map(String))];
 
     /**
      * The one owner rule export and erase share: the table's current columns, the WHERE clause on its subject column and
      * the forms it matches; null when the table is not there (yet), so both skip it alike. A table that exists without
-     * its subject column (renamed or dropped by a migration) cannot be scoped to the person: it is warned about and
-     * skipped, and with requireColumns it throws, so the event is retried rather than an export or an erase that
-     * silently misses the person's rows being reported as done.
+     * its subject column (renamed or dropped by a migration) cannot be scoped to the person: it comes back
+     * `unscoped` (the export leaves its file out as 'incompatible' and names it truncated, the erase warns and skips
+     * it), and with requireColumns it throws, so the event is retried rather than an export or an erase that silently
+     * misses the person's rows being reported as done.
      */
     async function ownerOf(q, e, subjects) {
         const cols = await columnsOf(q, e.table);
@@ -213,39 +264,67 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         if (!cols.includes(e.subject)) {
             const why = `the installed ${e.table} has no subject column ${e.subject}`;
             if (strict) throw new Error(`openvibe-sdk/account-data: ${service}: ${why}; the person's rows there cannot be found`);
-            log.warn(`[AccountData] ${service}: ${e.table} skipped: ${why}`);
-            return null;
+            return { cols, unscoped: why };
         }
         return { cols, where: `"${e.subject}" = ANY($1::text[])`, forms: formsOf(e, subjects) };
     }
 
     async function ensureSchema() { await db.exec(ACCOUNT_DATA_SCHEMA); }
 
-    /** The person's part: one file per table that has rows for them, newest first, cut at rowLimit. */
-    async function exportPart(subject) {
+    /** The person's part and a status per export file: one file per table that has rows for them, newest first, cut at rowLimit. */
+    async function exportReport(subject) {
         const files = [];
         const truncated = [];
+        const tables = {};
         for (const e of handled) {
             if (e.file === null) continue;
             const own = await ownerOf(db, e, [subject]);
-            if (!own) continue;
+            if (!own) { tables[e.file] = 'absent'; continue; }
             const { cols } = own;
-            const order = e.order || (cols.includes('created_at') ? 'created_at' : cols[0]);
-            // A listed set of columns is a ceiling: what the installed schema still has is exported, and nothing more.
-            // When none of them is there (an older or newer schema), the file is left out, never widened to the whole row.
-            const list = Array.isArray(e.columns) ? e.columns.filter((c) => cols.includes(c)) : null;
-            if (list && !list.length) {
-                log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} has none of its listed columns`);
+            // The allowlist is a ceiling: what survives the installed schema is exported, and nothing more, ever.
+            // 'all' or no list: every column.
+            const listed = Array.isArray(e.columns);
+            const list = listed ? e.columns.filter((c) => cols.includes(c)) : cols;
+            // A file left out as incompatible is a dataset this part does not carry: when the table holds rows of the
+            // person (or cannot say, having no subject column) its name joins the truncated list, so the README says the
+            // part is incomplete there instead of `truncated: []` reporting it whole (network.account-export-part@1).
+            const leaveOut = async (why) => {
+                tables[e.file] = 'incompatible';
+                log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} ${why}`);
+                const held = own.unscoped || await db.maybe(`SELECT 1 AS held FROM "${e.table}" WHERE ${own.where} LIMIT 1`, [own.forms]);
+                if (held) truncated.push(e.file);
+            };
+            if (own.unscoped || !list.length) {
+                await leaveOut(`lacks ${own.unscoped ? 'the subject column' : 'every listed column'}`);
                 continue;
             }
-            const select = list ? list.map((c) => `"${c}"`).join(', ') : '*';   // 'all' or no list: the whole row
-            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE ${own.where} ORDER BY "${order}" DESC LIMIT ${Number(rowLimit) + 1}`, [own.forms]);
+            // A configured order column the installed schema lacks or cannot sort (an older or newer schema) falls back to
+            // created_at, the key or another sortable column, so the approved fields still go out instead of the whole export
+            // failing on the SELECT; a table with nothing sortable is left out as incompatible and the other files still go.
+            const order = orderOf(e, cols, list);
+            if (!order) {
+                await leaveOut('has no column it can be ordered by');
+                continue;
+            }
+            if (e.order && order[0] !== e.order) log.warn(`[AccountData] ${service}: ${e.file} ordered by ${order[0]}: the installed ${e.table} ${cols.includes(e.order) ? 'cannot sort' : 'lacks'} the order column ${e.order}`);
+            const select = listed ? list.map((c) => `"${c}"`).join(', ') : '*';   // 'all' or no list: the whole row
+            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE ${own.where} ORDER BY ${order.map((c) => `"${c}" DESC`).join(', ')} LIMIT ${Number(rowLimit) + 1}`, [own.forms]);
+            tables[e.file] = rows.length ? 'exported' : 'empty';
             if (!rows.length) continue;
             if (rows.length > rowLimit) truncated.push(e.file);
             files.push({ name: e.file, content: rows.slice(0, rowLimit) });
         }
         if (extraExport) {
             const { list, cut } = readExtra(await extraExport(db, subject, { rowLimit: Number(rowLimit) }));
+            // Every file name the table map owns is reserved, whether or not this export sent it: a reader's file named
+            // like a table left out as 'incompatible' or 'absent' would otherwise go out under that name while the ledger
+            // records the name as not sent. A collision, or one name twice, throws before anything is sent.
+            const names = new Set();
+            for (const f of list) {
+                if (reserved.has(f.name)) throw new Error(`openvibe-sdk/account-data: extraExport file "${f.name}" is a table map export file; give it its own name`);
+                if (names.has(f.name)) throw new Error(`openvibe-sdk/account-data: extraExport returned "${f.name}" twice`);
+                names.add(f.name);
+            }
             for (const f of list) {
                 files.push({ name: f.name, content: f.content });
                 if (f.truncated === true) cut.push(f.name);
@@ -258,8 +337,11 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         if (files.length > MAX_FILES) throw new Error(`openvibe-sdk/account-data: ${files.length} export files; at most ${MAX_FILES}`);
         const part = { subject, files, truncated };
         if (note) part.note = String(note).slice(0, 500);
-        return part;
+        return { part, tables };
     }
+
+    /** The person's part, network.account-export-part@1. */
+    async function exportPart(subject) { return (await exportReport(subject)).part; }
 
     /** Erase everything the subjects (the account and the accounts merged into it) left here, in one transaction. */
     async function erase(subjects) {
@@ -270,6 +352,7 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             for (const e of handled) {
                 const own = await ownerOf(t, e, subjects);
                 if (!own) continue;
+                if (own.unscoped) { log.warn(`[AccountData] ${service}: ${e.table} skipped: ${own.unscoped}`); continue; }
                 const { cols, where, forms } = own;
                 if (e.erase === 'delete') {
                     add(erased, e.kind, await t.exec(`DELETE FROM "${e.table}" WHERE ${where}`, [forms]));
@@ -301,14 +384,14 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             if (!EXPORT_RE.test(String(p.export_id || '')) || !SUBJECT_RE.test(String(p.subject || ''))) return 'ignored:payload';
             const seen = await db.maybe('SELECT sent_at FROM account_data_events WHERE id = $1', [p.export_id]);
             if (seen && seen.sent_at) return 'unchanged';
-            const part = await exportPart(p.subject);
+            const { part, tables: statuses } = await exportReport(p.subject);
             const res = await send(`/internal/account-exports/${p.export_id}/parts`, part);
             // 404/409: the export was built at its deadline or no longer exists; a late part has nowhere to go.
             const outcome = res.ok ? 'exported' : (res.status === 409 || res.status === 404 ? 'closed' : null);
             if (!outcome) throw new Error(`openvibe-sdk/account-data: export part refused (${res.status})`);
             await db.exec(`INSERT INTO account_data_events (id, kind, subject, outcome, sent_at) VALUES ($1, 'export', $2, $3, now())
                 ON CONFLICT (id) DO UPDATE SET outcome = excluded.outcome, sent_at = excluded.sent_at`,
-            [p.export_id, p.subject, JSON.stringify({ result: outcome, files: part.files.length })]);
+            [p.export_id, p.subject, JSON.stringify({ result: outcome, files: part.files.length, tables: statuses })]);
             return outcome;
         }
         if (!DELETION_RE.test(String(p.deletion_id || '')) || !SUBJECT_RE.test(String(p.subject || ''))) return 'ignored:payload';
@@ -381,7 +464,7 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
 
     // The map as made, read-only: the frozen columns and erase policy themselves, so nothing outside can change them.
     const view = Object.freeze(entries.map((e) => Object.freeze({ table: e.table, subject: e.subject, file: e.file, columns: e.columns, erase: e.erase })));
-    return { apply, exportPart, erase, ensureSchema, consumer, TOPICS, tables: view };
+    return { apply, exportPart, exportReport, erase, ensureSchema, consumer, TOPICS, tables: view };
 }
 
 /**
@@ -439,82 +522,263 @@ function createNetworkSender({ networkInternalUrl, clientId, clientSecret, fetch
     };
 }
 
+/** The path as nginx matches it: percent-decoded, repeated slashes merged, any case. */
+function isInternalPath(pathname) {
+    let p = String(pathname || '');
+    try { p = decodeURIComponent(p); } catch { /* a broken escape: match the raw path */ }
+    return /^\/internal(\/|$)/i.test(p.replace(/\/{2,}/g, '/'));
+}
+
 /**
- * The boot-time half: create any missing Events subscription for `topics` (default the two account topics) to this
- * service's loopback `endpoint`, idempotently, retried with backoff in the background. Off (null) when the Events URL,
- * the delivery secret or the client secret is unset. The token is this service's own, audience openvibe.events, scope
- * events.subscription.manage. A subscription already there for the same topic and endpoint is left alone, so a
- * restart creates nothing; Events answers 409 for a racing duplicate, which counts as done.
+ * Why `endpoint` can never receive a delivery, or null. The host allow-list is Events' own to apply. The reasons are
+ * fixed text: none of them repeats any part of the endpoint.
+ */
+function endpointProblem(endpoint) {
+    let u;
+    try { u = new URL(String(endpoint)); } catch { return 'is not a URL'; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'is not http or https';
+    if (u.username || u.password) return 'carries credentials, which Events refuses';
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const loopback = host === 'localhost' || host === '::1' || /^127\./.test(host);
+    if (!loopback && isInternalPath(u.pathname)) return 'has an /internal/ path on a public address (nginx answers 404 there); use the service\'s loopback address, e.g. http://127.0.0.1:<port>/internal/events';
+    return null;
+}
+
+/**
+ * An endpoint as a log line names it: its origin only. The user, password, path, query and fragment may carry a token,
+ * so none of them is ever written, and a value that is not an http(s) URL is not echoed at all.
+ */
+function endpointForLog(endpoint) {
+    try {
+        const u = new URL(String(endpoint));
+        if (u.protocol === 'http:' || u.protocol === 'https:') return `${u.protocol}//${u.host}`;
+    } catch { /* not a URL */ }
+    return '[endpoint withheld]';
+}
+
+/** The URL as Events stores it (URL.toString()), so a row matches however the setting was written. */
+function sameEndpoint(a, b) {
+    try { return new URL(String(a)).toString() === new URL(String(b)).toString(); } catch { return a === b; }
+}
+
+/** Thrown inside an attempt once stop() was called, so no further request is made. */
+class SubscriptionsStopped extends Error {}
+
+/** The problem codes Events answers a subscription call with: only these are ever written to a log. */
+const EVENTS_CODES = new Set([
+    'events.subscription_exists', 'events.subscription_limit', 'events.quota_exceeded', 'events.endpoint_not_allowed',
+    'events.bad_topic', 'events.topic_not_allowed', 'events.bad_request', 'events.not_found', 'capability.denied',
+    'rate_limited',
+]);
+
+/** A subscription id as a success or pause line names it: Events' own id shape (sub_ and letters/digits), or withheld. */
+function idForLog(id) {
+    return typeof id === 'string' && /^sub_[A-Za-z0-9]{1,40}$/.test(id) ? id : '[id withheld]';
+}
+
+/**
+ * A failed step, described by trusted parts only: the step (fixed text and the configured topic), the HTTP status when
+ * there was one, and Events' problem code when it is one of its known codes. Nothing else from an answer (no id, no
+ * detail), a thrown error, a URL or a token endpoint is kept.
+ */
+class SubscriptionProblem extends Error {
+    constructor(scope, { status, code, why } = {}) {
+        const st = Number.isInteger(status) && status >= 100 && status <= 599 ? ` ${status}` : '';
+        const cd = typeof code === 'string' && EVENTS_CODES.has(code) ? ` ${code}` : '';
+        super(`${scope}:${st || (why ? '' : ' no answer')}${cd}${why ? ` ${why}` : ''}`);
+    }
+}
+
+/** The text a failure is logged with: a SubscriptionProblem's own, never another error's message. */
+function problemText(err) {
+    return err instanceof SubscriptionProblem ? err.message : 'unexpected error';
+}
+
+/**
+ * The boot-time half: make sure every topic in `topics` (default the two account topics) has an enabled Events
+ * subscription at this service's loopback `endpoint`, retried with backoff in the background. Off (null) when the
+ * Events URL, the delivery secret or the client secret is unset, and refused (null, with a warning) when the endpoint
+ * could never be delivered to. The token is this service's own, audience openvibe.events, scope
+ * events.subscription.manage; Events lists and changes only the calling service's own rows.
+ *
+ * A topic counts only on a receipt from Events: a row with an id, that topic, this endpoint (as Events stores it) and
+ * `enabled: true`, from the listing, the create's answer, or the row a 409 names. Per topic:
+ * - an enabled row at the endpoint is left alone (a restart creates nothing);
+ * - a disabled row at the endpoint was disabled on purpose (Events disables a service's subscription only when asked):
+ *   it stays paused, nothing is created next to it, and the topic is reported and not retried;
+ * - otherwise one is created. A create Events accepted without a receipt (an empty or other success) is never sent
+ *   again in this run: the rows are listed again, now and on every retry, until it shows; until then the topic is not
+ *   done and its prior rows are kept. A create that was refused or got no answer is sent again on a retry (Events
+ *   answers a second one for the same topic and endpoint with a 409 naming the first, which is then read).
+ * Each topic is worked on its own: one that fails does not stop the others, and a topic once settled (enabled or
+ * paused) is not worked again on a retry. Only once a topic is confirmed are this service's other enabled rows for it
+ * at an address that can never be delivered to (a public /internal/ path) disabled. Every change is logged with the
+ * subscription id; an endpoint is logged as its origin only; a failure is logged as its step, the HTTP status and a
+ * known Events problem code, nothing else. stop() ends the work before its next request.
  *
  *   const subs = startSubscriptions({ eventsUrl, endpoint: `http://127.0.0.1:${port}/internal/events`, secret,
  *       networkInternalUrl, clientId, clientSecret });
  *   // graceful stop: subs && subs.stop()
  *
- * `done` resolves true once every topic is subscribed, false when the retries ran out or stop() came first.
+ * `done` resolves true once every topic is subscribed, false when a topic's row is paused, the retries ran out or
+ * stop() came first.
  */
-/** True for an /internal/ path on an address that is not this machine's loopback. */
-function internalOnPublicHost(endpoint) {
-    let u;
-    try { u = new URL(String(endpoint)); } catch { return false; }
-    const host = u.hostname.replace(/^\[|\]$/g, '');
-    const loopback = host === 'localhost' || host === '::1' || /^127\./.test(host);
-    return !loopback && /^\/internal\//.test(u.pathname);
-}
-
 function startSubscriptions({
     eventsUrl, endpoint, secret, topics = TOPICS, networkInternalUrl, clientId, clientSecret,
     fetch: fetchImpl = globalThis.fetch, log = console, delays = [0, 10_000, 60_000, 5 * 60_000, 15 * 60_000],
 } = {}) {
     if (!eventsUrl || !endpoint || !secret || !clientId || !clientSecret || !networkInternalUrl) return null;
-    // An /internal/ path on a public address never receives anything: nginx answers 404 there (12-10: Bench and Cam
-    // pointed at https://<site>/internal/events and missed every account export since October). The service's own
-    // loopback port is the address.
-    if (internalOnPublicHost(endpoint)) {
-        log.warn(`[Events] not subscribing: ${endpoint} is an /internal/ path on a public address (nginx answers 404 there); use the service's loopback address, e.g. http://127.0.0.1:<port>/internal/events`);
+    // 12-10: Bench and Cam pointed at https://<site>/internal/events and missed every account export since October.
+    const problem = endpointProblem(endpoint);
+    if (problem) {
+        log.warn(`[Events] not subscribing ${endpointForLog(endpoint)}: the endpoint ${problem}`);
         return null;
     }
+    const wanted = [...new Set(topics)];
+    const at = endpointForLog(endpoint);
+    let stopped = false;
     const base = String(eventsUrl).replace(/\/+$/, '');
     const tokens = createServiceTokenClient({ tokenUrl: `${String(networkInternalUrl).replace(/\/+$/, '')}/oauth/token`, clientId, clientSecret, audience: 'openvibe.events', scope: 'events.subscription.manage', fetch: fetchImpl });
-    const call = async (method, path, body) => {
-        const res = await fetchImpl(`${base}${path}`, {
-            method,
-            headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(await tokens.authHeaders()) },
-            body: body ? JSON.stringify(body) : undefined,
-            signal: AbortSignal.timeout(15000),
-        });
-        if (res.status === 401) tokens.invalidate();
-        return { status: res.status, ok: res.ok, body: await res.json().catch(() => ({})) };
-    };
-    const attempt = async () => {
-        const listed = await call('GET', '/api/v1/subscriptions');
-        if (!listed.ok) throw new Error(`listing subscriptions: ${listed.status}`);
-        // Only a subscription that delivers counts (12-10: a disabled one left a topic unsubscribed for good).
-        const live = (s) => s.enabled !== false && s.enabled !== 0 && s.state !== 'disabled' && s.status !== 'disabled';
-        const mine = (listed.body.subscriptions || []).filter((s) => s.endpoint === endpoint && live(s));
-        for (const topic of topics) {
-            if (mine.some((s) => s.topic_pattern === topic)) continue;
-            const r = await call('POST', '/api/v1/subscriptions', { topic_pattern: topic, endpoint, secret });
-            if (!r.ok && r.status !== 409) throw new Error(`subscribing to ${topic}: ${r.status} ${r.body.code || ''}`.trim());
-            if (r.ok) log.log(`[Events] subscription created: ${r.body.id} (${topic} → ${endpoint})`);
+    const halt = () => { if (stopped) throw new SubscriptionsStopped('stopped'); };
+    /** One request; `scope` names the step in a failure. A token or transport failure becomes a SubscriptionProblem. */
+    const call = async (scope, method, path, body) => {
+        halt();
+        let auth;
+        try { auth = await tokens.authHeaders(); } catch (err) {
+            halt();
+            throw new SubscriptionProblem(`${scope}: getting the events token`, { status: err && err.status });
         }
+        halt();
+        let res;
+        try {
+            res = await fetchImpl(`${base}${path}`, {
+                method, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000),
+                headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...auth },
+            });
+        } catch {
+            halt();
+            throw new SubscriptionProblem(scope);
+        }
+        if (res.status === 401) tokens.invalidate();
+        const parsed = await res.json().catch(() => null);
+        halt();
+        return { status: res.status, ok: res.ok, body: parsed && typeof parsed === 'object' ? parsed : {} };
+    };
+    const subPath = (id) => `/api/v1/subscriptions/${encodeURIComponent(id)}`;
+    const list = async () => {
+        const listed = await call('listing subscriptions', 'GET', '/api/v1/subscriptions');
+        if (!listed.ok || !Array.isArray(listed.body.subscriptions)) throw new SubscriptionProblem('listing subscriptions', { status: listed.status, why: listed.ok ? 'no list in the answer' : '' });
+        return listed.body.subscriptions.filter((s) => s && typeof s === 'object');
+    };
+    const isRow = (s, topic) => typeof s.id === 'string' && s.id !== '' && s.topic_pattern === topic && sameEndpoint(s.endpoint, endpoint);
+    /** 'live' (a receipt: enabled), 'paused' (disabled on purpose), 'unknown' (a row that says neither), or 'missing'. */
+    const state = (topic, rows) => {
+        const here = rows.filter((s) => isRow(s, topic));
+        if (here.some((s) => s.enabled === true)) return { is: 'live', row: here.find((s) => s.enabled === true) };
+        if (here.some((s) => s.enabled === false)) return { is: 'paused', row: here.find((s) => s.enabled === false) };
+        return { is: here.length ? 'unknown' : 'missing', row: here[0] };
+    };
+    const paused = (topic, row) => {
+        log.warn(`[Events] subscription ${idForLog(row.id)} (${topic} → ${at}) is disabled; left paused, nothing created next to it. Enable it in Events to resume deliveries.`);
+        return 'paused';
+    };
+    /** The topics whose create Events accepted without a receipt: listed again on a retry, never created again. */
+    const accepted = new Set();
+    /** 'live' or 'paused' when settled from what Events showed; throws when it is still open. */
+    const settled = (topic, now) => {
+        if (now.is === 'live') {
+            if (accepted.has(topic)) log.log(`[Events] subscription created: ${idForLog(now.row.id)} (${topic} → ${at})`);
+            return 'live';
+        }
+        if (now.is === 'paused') return paused(topic, now.row);
+        if (now.is === 'unknown') throw new SubscriptionProblem(topic, { why: 'Events listed a subscription without saying whether it is enabled' });
+        return null;
+    };
+    const ensure = async (topic, rows) => {
+        const known = settled(topic, state(topic, rows));
+        if (known) return known;
+        if (accepted.has(topic)) {
+            throw new SubscriptionProblem(`subscribing to ${topic}`, { why: 'Events accepted the create but shows no enabled subscription for it; not sent again' });
+        }
+        const r = await call(`subscribing to ${topic}`, 'POST', '/api/v1/subscriptions', { topic_pattern: topic, endpoint, secret });
+        if (r.ok && isRow(r.body, topic) && r.body.enabled === true) {
+            log.log(`[Events] subscription created: ${idForLog(r.body.id)} (${topic} → ${at})`);
+            return 'live';
+        }
+        if (r.ok) {
+            // A success without a receipt: whatever it made is found by listing, never by creating a second row.
+            accepted.add(topic);
+            const again = settled(topic, state(topic, await list()));
+            if (again) return again;
+            throw new SubscriptionProblem(`subscribing to ${topic}`, { status: r.status, why: 'accepted with no enabled subscription to show for it; not sent again' });
+        }
+        // A racing duplicate is done only when the row it names is ours and enabled; a full quota is not done.
+        const named = r.body.subscription_id;
+        if (r.status !== 409 || r.body.code !== 'events.subscription_exists' || typeof named !== 'string' || !named) {
+            throw new SubscriptionProblem(`subscribing to ${topic}`, { status: r.status, code: r.body.code });
+        }
+        const got = await call(`reading the subscription Events named for ${topic}`, 'GET', subPath(named));
+        if (got.ok && got.body.id === named && isRow(got.body, topic)) {
+            if (got.body.enabled === true) return 'live';
+            if (got.body.enabled === false) return paused(topic, got.body);
+        }
+        throw new SubscriptionProblem(`reading the subscription Events named for ${topic}`, { status: got.status, why: 'not confirmed enabled' });
+    };
+    const retireStale = async (topic, rows) => {
+        for (const s of rows) {
+            if (s.topic_pattern !== topic || sameEndpoint(s.endpoint, endpoint) || s.enabled !== true || typeof s.id !== 'string') continue;
+            const why = endpointProblem(s.endpoint);
+            if (!why) continue; // another address of this service's that can deliver is its owner's choice
+            const scope = `disabling a stale ${topic} subscription at ${endpointForLog(s.endpoint)}`;
+            let r;
+            try { r = await call(scope, 'POST', `${subPath(s.id)}/disable`); } catch (err) {
+                if (err instanceof SubscriptionsStopped) throw err;
+                log.warn(`[Events] could not disable: ${problemText(err)}`);
+                continue;
+            }
+            if (r.ok && r.body.id === s.id && r.body.enabled === false) log.warn(`[Events] subscription ${idForLog(s.id)} disabled: its endpoint at ${endpointForLog(s.endpoint)} ${why} (${topic} now → ${at})`);
+            else log.warn(`[Events] could not disable: ${new SubscriptionProblem(scope, { status: r.status, code: r.body.code }).message}`);
+        }
+    };
+    /** Each topic once settled: 'live' or 'paused' (neither is worked again). */
+    const outcome = new Map();
+    /**
+     * Works every topic not yet settled, each on its own. Resolves true when every topic is live, false when all are
+     * settled and one is paused; throws (to be retried) when any is still open, after the others were worked.
+     */
+    const attempt = async () => {
+        const rows = await list();
+        const open = [];
+        for (const topic of wanted) {
+            if (outcome.has(topic)) continue;
+            try {
+                const got = await ensure(topic, rows);
+                outcome.set(topic, got);
+                if (got === 'live') await retireStale(topic, rows);
+            } catch (err) {
+                if (err instanceof SubscriptionsStopped) throw err;
+                open.push(problemText(err));
+            }
+        }
+        if (open.length) throw new SubscriptionProblem('not every topic is subscribed', { why: `(${open.join('; ')})` });
+        return wanted.every((t) => outcome.get(t) === 'live');
     };
     let i = 0;
     let timer = null;
-    let stopped = false;
     let settle;
     const done = new Promise((resolve) => { settle = resolve; });
     const schedule = (ms) => { timer = setTimeout(run, ms); if (timer.unref) timer.unref(); };
     function run() {
         timer = null;
         if (stopped) return;
-        attempt().then(() => settle(true), (err) => {
+        attempt().then((all) => settle(all), (err) => {
             if (stopped) return;
             if (++i < delays.length) schedule(delays[i]);
-            else { log.warn(`[Events] subscriptions not created: ${err.message}`); settle(false); }
+            else { log.warn(`[Events] subscriptions not created: ${problemText(err)}`); settle(false); }
         });
     }
     schedule(delays[0] || 0);
-    return { topics: [...topics], endpoint, done, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; settle(false); } };
+    return { topics: wanted, endpoint, done, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; settle(false); } };
 }
 
 module.exports = { createAccountData, createNetworkSender, startSubscriptions, uncovered, ACCOUNT_DATA_SCHEMA, TOPICS };
