@@ -29,6 +29,16 @@ function cases(label, make) {
             assert.equal(await inputs.remove(input, { scope: 'svc:live' }), true);
             await assert.rejects(inputs.open(input, { scope: 'svc:live' }), code('job_input.gone'));
         }],
+        [`${label}: a buffer the caller reuses while put works is stored and described as it was`, async () => {
+            const { inputs } = make();
+            const ring = sound(8000);
+            const wav = Buffer.from(ring.subarray(0, 4000));
+            const pending = inputs.put(ring.subarray(0, 4000), { scope: 'svc:live', type: 'audio/wav' });
+            ring.fill(0);   // the ring of sound moves on before put answers
+            const input = await pending;
+            assert.equal(input.sha256, crypto.createHash('sha256').update(wav).digest('hex'));
+            assert.deepEqual(await inputs.open(input, { scope: 'svc:live' }), wav);
+        }],
         [`${label}: expired bytes are gone, never empty`, async () => {
             const { inputs, clock, wait } = make({ ttlSec: 1 });
             const input = await inputs.put(sound(), { scope: 'svc:live', ttlSec: 3600 });
@@ -87,6 +97,22 @@ const tests = [
         const input = await inputs.put(sound(), { scope: 'svc:live' });
         await assert.rejects(inputs.open(input, { scope: 'svc:live' }), (err) => err === down);
         await assert.rejects(inputs.remove(input, { scope: 'svc:live' }), (err) => err === down);
+    }],
+    ['a store that reads the bytes later (a queued write) still gets them as put was given them', async () => {
+        const kept = new Map();
+        const store = {
+            put: async (id, ref, buf) => { await new Promise(setImmediate); kept.set(ref, Buffer.from(buf)); return true; },
+            get: async (id, ref) => kept.get(ref) || null,
+            del: async (id, ref) => kept.delete(ref),
+        };
+        const inputs = createJobInputs({ store });
+        const ring = sound(4000);
+        const wav = Buffer.from(ring);
+        const pending = inputs.put(ring, { scope: 'svc:live' });
+        ring.fill(0);
+        const input = await pending;
+        assert.equal(input.sha256, crypto.createHash('sha256').update(wav).digest('hex'));
+        assert.deepEqual(await inputs.open(input, { scope: 'svc:live' }), wav);
     }],
     ['identity: an input by its hash, size and type, never its ref; long texts by digest', async () => {
         const { inputs } = memory();

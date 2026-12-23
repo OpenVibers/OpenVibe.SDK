@@ -109,17 +109,20 @@ function createJobInputs({ valkey = null, store = null, ttlSec = TTL_SEC, maxByt
         async put(bytes, { scope, type = 'application/octet-stream', ttlSec: life = ttlSec } = {}) {
             const id = scopeId(scope);
             if (!(bytes instanceof Uint8Array)) throw fail('job_input.invalid', 400, 'bytes must be a Buffer or Uint8Array');
-            const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            if (!buf.length) throw fail('job_input.invalid', 400, 'no bytes');
-            if (buf.length > maxBytes) throw fail('job_input.too_large', 413, `${buf.length} bytes, over ${maxBytes}`);
+            if (!bytes.byteLength) throw fail('job_input.invalid', 400, 'no bytes');
+            if (bytes.byteLength > maxBytes) throw fail('job_input.too_large', 413, `${bytes.byteLength} bytes, over ${maxBytes}`);
             if (typeof type !== 'string' || !type || type.length > 100) throw fail('job_input.invalid', 400, 'a short media type is required');
+            // A copy, hashed now: the caller may reuse its buffer (a ring of sound) while the store works, and the
+            // descriptor must describe the bytes that were stored.
+            const buf = Buffer.from(bytes);
+            const digest = sha256(buf);
             const sec = Math.min(ttlSec, Math.floor(Number(life)));
             if (!(sec >= 1)) throw fail('job_input.invalid', 400, 'ttlSec must be at least 1');
             const t = now();
             const exp = t + sec * 1000;
             const ref = `ji_${crypto.randomBytes(16).toString('hex')}`;
             if (!(await s.put(id, ref, buf, exp, scopeBytes, t))) throw fail('job_input.limit', 429, `this caller already keeps ${scopeBytes} bytes; remove ended jobs' inputs`, true);
-            return { ref, sha256: sha256(buf), bytes: buf.length, type, expires_at: new Date(exp).toISOString() };
+            return { ref, sha256: digest, bytes: buf.length, type, expires_at: new Date(exp).toISOString() };
         },
         /** The bytes of a descriptor, for its own scope only, checked against its hash and size. */
         async open(input, { scope } = {}) {
