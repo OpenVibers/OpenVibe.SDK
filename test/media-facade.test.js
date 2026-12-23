@@ -7,6 +7,13 @@ const assert = require('assert');
 const OBJECT = 'med_00000000000000000000000000';
 const T0 = '2026-12-17T10:00:00.000Z';
 const T1 = '2026-12-17T10:02:00.000Z';
+const frameResult = {
+    object_id: OBJECT, at_ms: 1000,
+    frame: { id: 'frame_1', at_ms: 1000, width: 640, height: 360, mime: 'image/webp', url: `/v1/frames/${OBJECT}/assets/frame_1.webp`, score: null, reasons: ['base'], source: 'sampled' },
+};
+const transcriptDoc = {
+    object_id: OBJECT, app_id: 'app', kind: 'transcript', duration_ms: 0, language: null, segments: [], text: '', sound_events: [],
+};
 const snapshot = {
     object_id: OBJECT, started_at: T0, snapshot_at: T1, revision: 3, live_edge_at: null, live_edge_ms: null,
     ranges: [{ from_ms: 0, to_ms: 120000, sources: ['ram', 'disk'], from: T0, to: T1 }],
@@ -25,8 +32,12 @@ const snapshot = {
         token: 'owner-token',
         retries: 0,
         fetch: async (url, init) => {
-            seen.push({ url: String(url), init });
-            return new Response(JSON.stringify(snapshot), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } });
+            const u = new URL(String(url));
+            seen.push({ url: String(url), init, path: u.pathname, query: u.search });
+            const body = u.pathname === `/v1/frames/${OBJECT}` ? frameResult
+                : u.pathname === `/v1/transcripts/${OBJECT}` ? transcriptDoc
+                    : snapshot;
+            return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } });
         },
     });
 
@@ -52,6 +63,25 @@ const snapshot = {
     const out = await media.timeline.get();
     assert.deepStrictEqual(out, snapshot);
     assert.ok(seen[0].url.includes(`/v1/timelines/${OBJECT}`), `timeline read hits the object path: ${seen[0].url}`);
+
+    const frame = await media.frames.at(1000);
+    assert.strictEqual(frame.frame.id, 'frame_1');
+    assert.strictEqual(seen[1].path, `/v1/frames/${OBJECT}`);
+    assert.strictEqual(seen[1].query, '?at_ms=1000');
+
+    const transcript = await media.transcript.get();
+    assert.strictEqual(transcript.object_id, OBJECT);
+    assert.strictEqual(seen[2].path, `/v1/transcripts/${OBJECT}`);
+
+    // The browser bundle carries the same facade entry point as the Node client.
+    const { pathToFileURL } = require('node:url');
+    const bundle = await import(pathToFileURL(require.resolve('../browser/openvibe-sdk.mjs')).href);
+    const browserClient = bundle.createClient({ baseUrls: { media: 'https://media.example' }, token: 'owner-token', retries: 0 });
+    assert.strictEqual(typeof browserClient.media, 'function', 'browser bundle client.media exists');
+    const browserMedia = browserClient.media(OBJECT);
+    assert.strictEqual(browserMedia.frames.objectId, OBJECT);
+    assert.strictEqual(browserMedia.transcript.objectId, OBJECT);
+    assert.strictEqual(browserMedia.timeline.objectId, OBJECT);
 
     console.log('media-facade.test.js passed');
 })().catch((err) => { console.error(err); process.exit(1); });

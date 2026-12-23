@@ -2,6 +2,7 @@
 
 ## 0.237.0 — 2026-12-22
 
+- SDK media facade: `client.media(objectId)` returns the frozen `{ objectId, timeline, frames, transcript }` bundle for one canonical Media object. `OpenVibeClient.media` is a required member in `types/core.d.ts`; hand-written `OpenVibeClient` test doubles should add a `media(objectId)` member.
 - A Contracts pin re-copies the contract types it changed (#417)
 
 ## 0.236.0 — 2026-12-22
