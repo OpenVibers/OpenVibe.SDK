@@ -296,7 +296,7 @@ Until OpenVibe.Tools serves the gateway facade (Tools S6), point the jobs client
 | `openvibe-sdk/markdown` | server | a small, safe Markdown renderer (posts, pastes, documents): `renderMarkdown(source, { headingShift, document, highlight })` with pipe tables, nested lists and fenced code through the site's own highlighter, and `markdownToText`; was OpenVibe.Community's (0.178.0) |
 | `openvibe-sdk/svg` | server | an SVG cleaned before it is shown or saved: `sanitize` rebuilds a drawing from an allowlist and refuses scripts, links and external references; `path` reads path data (absolute, arcs as cubics, true bounds). Was Design's vectors/svg.js. [docs/svg.md](docs/svg.md) |
 | `openvibe-sdk/mcp` | server | the Model Context Protocol in both eras: 2026-07-28 (stateless: the version and method on every request, `server/discover`, `resultType`, list caching) beside the initialize handshake; for MCP servers (`checkRequest`, `discoverResult`, `listResult`) and clients (`modernRequest`). [docs/mcp.md](docs/mcp.md) |
-| `openvibe-sdk/testing` | Node | `createMockPlatform()`: fake Network (incl. developer apps and projects), Events, Media, Tools jobs and the Tools platform API on an in-process `fetch` |
+| `openvibe-sdk/testing` | Node | `createMockPlatform()`: fake Network (incl. developer apps and projects), Events, Media, Tools jobs and the Tools platform API on an in-process `fetch`; `crawlRoutes(app, { identities, fixtures, secrets, writes })`: walk every mounted route × method of an Express 4 app (nested routers, prefixes, router.all, wrapped handlers, arrays, RegExp), ask each cell as each identity, report `answered` / `refused` / `timed_out` / `unreadable` / `missed` and leaked secret names (never values), read SSE up to limits, never follow redirects and check Location, send the app's own Origin on writes, and fail when a cell was not really asked |
 | `openvibe-sdk/browser/openvibe-sdk.mjs` | browser | one self-contained ES module: core + auth (browser), registry, modules, realtime, media, community, bot, jobs, tools, projects |
 
 Server-only subpaths are declared `"browser": null` in the exports map, so a bundler refuses them in a browser build and doesn't ship them by accident.
@@ -463,6 +463,20 @@ const client = createClient({ fetch: platform.fetch, tokenProvider: createServic
 
 For a service's own database, `createTestDb({ migrations, seed, seedKey })` returns a migrated PGlite (or, with `store: 'pg'`, a schema of its own on the test containers). The migrated and seeded PGlite is saved once as a snapshot, keyed by the migrations' contents, and later test processes load it instead of migrating (`snapshot: 'hit' | 'built' | 'off'`, `setupMs`; `OV_TEST_SNAPSHOT=0` turns it off, `OV_TEST_SNAPSHOT_DIR` moves it).
 
+For a service's HTTP routes, `crawlRoutes(app, { identities, fixtures, secrets, writes })` lists every mounted Express 4 route × method (nested routers, mount prefixes, `router.all`, wrapped handlers, handler/path/mount arrays and RegExp paths), expands path parameters from `fixtures.params` (or a fixture function), and asks every concrete path as each identity (a bearer token string, `{ token, cookie, headers }`, or `null` for anonymous). It returns `{ ok, routes, identities, cells, leaked, missed, failures, assert() }`; every cell has an `outcome` of `answered` (any complete HTTP answer, including 4xx/5xx), `refused` (failed before an HTTP answer), `timed_out`, `unreadable` (body/stream cut short or a malformed redirect Location) or `missed` (not really asked — `ok` becomes `false` and `assert()` throws). `secrets` maps names to values (globally, per identity, or as a per-identity function); each cell reports leaked secret **names** and where (`body`/`headers`), never the values. SSE responses are read only up to `streamLimitBytes` and `streamLimitMs` (then closed as an answered bounded stream); redirects are never followed, but their `Location` is checked and reported; write methods send `Origin` equal to the app's own origin plus `Sec-Fetch-Site: same-origin` (override with `writes.origin`, body/headers via `writes`). Tune `timeoutMs`, `streamLimitBytes`, `streamLimitMs` for slow fixtures; `writes: false` omits write methods from the crawl.
+
+```js
+const { crawlRoutes } = require('openvibe-sdk/testing');
+const report = await crawlRoutes(app, {
+    identities: { guest: null, admin: { token: 'admin-token' } },
+    fixtures: { params: { id: '42' } },
+    secrets: { adminToken: 'actual-secret-value' },
+    writes: {},
+});
+assert.equal(report.ok, true);       // every route × method × identity cell was asked
+assert.deepEqual(report.leaked, []); // or inspect each cell's `leaks` names (never values)
+```
+
 The mock answers at the real public origins with real RS256 tokens and checks audience, capability, namespace and sandbox the way the services do. It covers:
 
 - **Network:** discovery, `/oauth/token` (client credentials, authorization code with PKCE, refresh; developer apps), `GET /oauth/authorize` (consents automatically as `setAuthorization({ subjectId })`, or declines with `{ decision: 'deny' }`), the JWKS, the registry, `/api/v1/projects` (projects, members, apps, credentials, grants, quotas, audit), `/api/modules` and `/internal/modules`, and `/internal/identity`.
@@ -521,6 +535,27 @@ design wired process-wide: health, readiness, metrics and static assets are skip
 stops in `stop`, and requiring the kit starts nothing.
 
 ### Request analytics (server)
+
+A service uses `forService`: one call that holds what every site would otherwise wire (and get wrong) by itself.
+
+```js
+const traffic = analytics.forService({
+    service: 'Tips', baseUrl: config.baseUrl, networkUrl: config.networkInternalUrl,
+    clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+    mounts: ['/u/:name'],                    // routers mounted at a prefix with a parameter
+    drill: config.drill,
+});
+if (traffic) app.use(traffic);               // before the routes
+// at shutdown, after the database: () => traffic?.stop()   (never longer than stopMs, 1 s)
+```
+
+It is null, with nothing mounted, when `ANALYTICS_INGEST_URL` is unset or in a restore drill, and null with one log line when the
+credentials or the visitor key are missing. Visitors are told apart only by an address the app's own `trust proxy` accepted; a
+direct request has none. Labels are the full matched template with its mount prefix (`/api/v1/items/:id`), aliases and mounts
+resolve as Express 4 matched them (its parameter rules and the router's own case and trailing-slash settings), and a prefix segment
+that could be a name is written `:mount` until the app declares it in `mounts` (as written, an array mount like `app.use(['/shops', '/stores'], router)` too: each request is labelled with the path that matched). `describe` labels what no route served. Every token
+ingest refuses (401) is dropped; the batch is sent once more with a new one. Past `stopMs` nothing is sent and nothing unsent is
+kept. Everything below is `collect`, which it is built on.
 
 This is traffic and usage analytics, separate from the aggregate operational telemetry above. Mount it
 before routes (and before response compression if counting compressed body bytes):
