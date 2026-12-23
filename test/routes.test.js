@@ -11,7 +11,10 @@
  *   - a refusal stops an open already under way; Network's Events envelopes pause and lift a route, other sources do not;
  *   - what Network serves (network.route@1, route-open-result@1, route-health-request@1, network.route.changed) is read:
  *     official_only, breaker_until, the open answer's mode, relay and session, a resume once per revision, and reports
- *     that Network takes (a refusal says why, at most 500 characters, never the credential).
+ *     that Network takes (a refusal says why, at most 500 characters, never the credential);
+ *   - Network's own pause holds while it is out of reach (change paused, a health answer with paused), its health answer's
+ *     breaker_until is kept, a route it answered 404 for is not used from the cache, and a connection that comes up after
+ *     the route was refused is closed, not handed out.
  */
 const assert = require('node:assert/strict');
 const net = require('node:net');
@@ -28,9 +31,10 @@ const route = (over = {}) => ({ name: ROUTE, kind: 'tunnel', strategy: 'failover
 
 /** Network as the SDK sees it: the route, short credentials, health reports; `down` makes it unreachable. */
 function fakeNetwork(r) {
-    const n = { route: r, down: false, opens: [], bodies: [], reports: [], answer: null };
+    const n = { route: r, down: false, gone: false, opens: [], bodies: [], reports: [], answer: null, health: null };
     n.client = { json: async (o) => {
         if (n.down) throw new OpenVibeError({ code: 'sdk.network_error', message: 'unreachable' });
+        if (n.gone && o.path === `/api/v1/routes/${ROUTE}`) throw new OpenVibeError({ code: 'route.not_found', status: 404, message: 'no such route' });
         if (o.path === `/api/v1/routes/${ROUTE}`) return { route: n.route };
         if (o.path.endsWith('/open')) {
             n.opens.push(o.json.location); n.bodies.push(o.json);
@@ -39,7 +43,7 @@ function fakeNetwork(r) {
                 session_id: 'ses_01J8Z3Q4R5S6T7V8W9X0Y1Z2A3', credential: `cred-${id}`, relay_url: `wss://${id.replace(/_/g, '-')}.openvibe.link/r`,
                 expires_at: '2026-12-23T00:05:00Z' };
         }
-        if (o.path.endsWith('/health')) { n.reports.push(o.json); return {}; }
+        if (o.path.endsWith('/health')) { n.reports.push(o.json); return (n.health && n.health(o.json)) || {}; }
         throw new OpenVibeError({ code: 'not_found', status: 404 });
     } };
     return n;
@@ -511,6 +515,95 @@ run([
             at = t + 3 * 60_000;
             (await routes.open(ROUTE, target)).socket.destroy();
             assert.deepEqual(f.dialed, ['lnk_b', 'lnk_a'], 'once the breaker closes it is tried again');
+        } finally { await chat.close(); }
+    }],
+
+    ['Network pausing a route pauses it here, also when Network then cannot be reached, in revision order', async () => {
+        const chat = await chatServer();
+        const f = fakeLocations(chat.port);
+        const changed = (change, revision) => ({ event_type: 'network.route.changed', source: 'network', subject: { type: 'route', id: ROUTE },
+            payload: { name: ROUTE, change, revision, at: '2026-12-23T00:00:00Z' } });
+        const n = fakeNetwork(route({ when_none: 'direct', locations: [{ id: 'direct', kind: 'direct', label: 'official', region: 'here' }] }));
+        const routes = createRoutes({ client: n.client, direct: f.dial });
+        try {
+            (await routes.open(ROUTE, target)).socket.destroy();
+            assert.equal(routes.handleEvent(changed('paused', 2)), true);
+            n.down = true;
+            await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.paused', 'an admin pause holds while Network is out of reach');
+            assert.deepEqual(f.dialed, ['direct'], 'nothing is dialed on the paused route');
+            routes.handleEvent(changed('resumed', 3));
+            (await routes.open(ROUTE, target)).socket.destroy();
+            routes.handleEvent(changed('paused', 2));
+            (await routes.open(ROUTE, target)).socket.destroy();
+            assert.equal(routes.paused(ROUTE), null, 'a late pause older than the resume changes nothing');
+            routes.handleEvent(changed('paused', 4));
+            await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.paused');
+        } finally { await chat.close(); }
+    }],
+
+    ['a route Network answers 404 for is not used from the cache once Network is out of reach', async () => {
+        const chat = await chatServer();
+        const f = fakeLocations(chat.port);
+        const n = fakeNetwork(route({ when_none: 'direct', locations: [{ id: 'direct', kind: 'direct', label: 'official', region: 'here' }] }));
+        let t = 1_000_000;
+        const routes = createRoutes({ client: n.client, direct: f.dial, now: () => t });
+        try {
+            (await routes.open(ROUTE, target)).socket.destroy();
+            t += 2 * 60_000;
+            n.gone = true;
+            await assert.rejects(routes.open(ROUTE, target), (e) => e.status === 404);
+            n.gone = false;
+            n.down = true;
+            await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.unreachable', 'the deleted route does not come back from the cache');
+            assert.deepEqual(f.dialed, ['direct']);
+        } finally { await chat.close(); }
+    }],
+
+    ['a connection that comes up after a refusal paused the route is closed, not handed out', async () => {
+        const chat = await chatServer();
+        const n = fakeNetwork(route({ locations: [{ id: 'lnk_s', label: 'official' }, { id: 'lnk_r', label: 'official' }] }));
+        const f = fakeLocations(chat.port);
+        let release;
+        const held = new Promise((r) => { release = r; });
+        let late = null;
+        const dial = async (o) => {
+            if (o.location.id === 'lnk_r') throw Object.assign(new Error('banned'), { status: 403 });
+            const s = await f.dial(o);
+            await held;
+            late = s;
+            return s;
+        };
+        const routes = createRoutes({ client: n.client, dial, connectTimeoutMs: 60_000 });
+        try {
+            const b = routes.open(ROUTE, { ...target, exclude: ['lnk_r'] });
+            await waitFor(() => f.dialed.includes('lnk_s'));
+            await assert.rejects(routes.open(ROUTE, { ...target, exclude: ['lnk_s'] }), (e) => e.code === 'routes.refused');
+            release();
+            await assert.rejects(b.then((o) => { o.socket.destroy(); return o; }), (e) => e.code === 'routes.paused');
+            assert.ok(late && late.destroyed, 'the late connection is closed');
+        } finally { await chat.close(); }
+    }],
+
+    ['Network\'s answer to a health report is read: paused pauses the route, breaker_until skips the location', async () => {
+        const chat = await chatServer();
+        const t = Date.parse('2026-12-23T00:00:00Z');
+        const n = fakeNetwork(route({ locations: [{ id: 'lnk_a', label: 'official' }, { id: 'lnk_b', label: 'official' }, { id: 'lnk_c', label: 'official' }] }));
+        const f = fakeLocations(chat.port);
+        const routes = createRoutes({ client: n.client, dial: f.dial, now: () => t });
+        try {
+            f.loc('lnk_a').mode = 'down';
+            n.health = (r) => (r.location === 'lnk_a' ? { route: ROUTE, location: 'lnk_a', state: 'down', paused: false, breaker_until: '2026-12-23T00:05:00Z' } : null);
+            (await routes.open(ROUTE, target)).socket.destroy();
+            f.loc('lnk_a').mode = 'ok';
+            await waitFor(() => n.reports.length >= 1);
+            (await routes.open(ROUTE, target)).socket.destroy();
+            assert.deepEqual(f.dialed, ['lnk_a', 'lnk_b', 'lnk_b'], 'the breaker Network holds open is kept');
+
+            f.loc('lnk_b').mode = 'down';
+            n.health = (r) => (r.location === 'lnk_b' ? { route: ROUTE, location: 'lnk_b', state: 'down', paused: true } : null);
+            await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.paused', 'Network said the route is paused');
+            assert.ok(!f.dialed.includes('lnk_c'), 'no location is tried around it');
+            await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.paused', 'and it stays paused here');
         } finally { await chat.close(); }
     }],
 ]);

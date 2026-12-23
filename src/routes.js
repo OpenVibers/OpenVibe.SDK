@@ -21,7 +21,10 @@
  * `webSocket().refused(reason)` pauses the whole route, reports it to Network, and no other location is tried.
  * The route stays paused here until Network sends `network.route.changed` with change `resumed` (handleEvent; a late
  * or repeated one at a revision already handled lifts nothing) or `resume(name)`; a refusal stops every open already
- * under way before it tries another location. A refusal's report always says why, and no report carries the credential.
+ * under way before it tries another location, and a connection that comes up after it is closed, not handed out.
+ * Network's own pause (change `paused`, or `paused: true` in its answer to a health report) pauses the route here too,
+ * so it holds while Network cannot be reached; a route Network answers 401, 403, 404 or 410 for is dropped from the cache.
+ * A refusal's report always says why, and no report carries the credential.
  * Signed-in traffic (an Authorization or Cookie header, a user or password in the URL, `signedIn: true`, or any traffic
  * on a route marked `official_only`) goes out through `direct` or a location labelled official only; `signedIn: false`
  * cannot unsign it, and no label is not official.
@@ -47,6 +50,7 @@ const { isPublicLiteral } = require('./testing/apps');
 const { redact } = require('./redact');
 
 const REFUSAL = new Set([401, 403, 429]);
+const GONE = new Set([401, 403, 404, 410]);     // Network's answer to reading a route that is gone, switched off or not this caller's
 const MIN = 60_000;
 const DIRECT = Object.freeze({ id: 'direct', label: 'official', region: 'here' });
 const enc = encodeURIComponent;
@@ -91,7 +95,7 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
     slowMs = 2_000, overlapMs = 2_000, now = Date.now, random = Math.random } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createRoutes: pass a client from openvibe-sdk/core');
     const network = (o) => client.json({ service: 'network', audience: 'openvibe.network', ...o });
-    const cache = new Map(), paused = new Map(), health = new Map(), resumedAt = new Map();
+    const cache = new Map(), paused = new Map(), health = new Map(), pauseRevision = new Map();
 
     async function config(name) {
         const hit = cache.get(name);
@@ -101,7 +105,11 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
             cache.set(name, { route, at: now() });
             return route;
         } catch (e) {
-            if (e && e.status && e.status < 500) throw e;
+            if (e && e.status && e.status < 500) {
+                // Network said this route is gone or not ours: the last known one must not carry it later, when Network is out of reach.
+                if (GONE.has(e.status)) cache.delete(name);
+                throw e;
+            }
             if (hit) return hit.route;
             if (defaults[name]) return { name, ...defaults[name] };
             throw fail('routes.unreachable', `${name}: Network cannot be reached and no route is known`, { cause: e });
@@ -110,14 +118,21 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
 
     function stateOf(name, id) {
         const k = `${name}\n${id}`;
-        if (!health.has(k)) health.set(k, { state: 'ok', fails: [], level: 0, openUntil: 0, connectMs: null, lastGood: null });
+        if (!health.has(k)) health.set(k, { state: 'ok', fails: [], level: 0, openUntil: 0, networkUntil: 0, connectMs: null, lastGood: null });
         return health.get(k);
     }
     function report(name, id, h, detail, credential) {
         let d = detailOf(detail, credential);
         if (h.state === 'refused' && !d) d = 'the other side said stop';     // Network takes a refusal only with a why
         network({ method: 'POST', path: `/api/v1/routes/${enc(name)}/health`, retries: 0, idempotencyKey: false,
-            json: { location: id, state: h.state, connect_ms: h.connectMs, detail: d } }).catch(() => {});
+            json: { location: id, state: h.state, connect_ms: h.connectMs, detail: d } }).then((answer) => heard(name, answer), () => {});
+    }
+    /** Network's answer to a health report (network.route-health-result@1): the route paused elsewhere, the location's shared breaker. */
+    function heard(name, answer) {
+        if (!answer || typeof answer !== 'object' || (answer.route && answer.route !== name)) return;
+        if (answer.paused === true && !paused.has(name)) paused.set(name, { reason: 'Network paused the route', at: now() });
+        const until = answer.breaker_until ? Date.parse(answer.breaker_until) : NaN;
+        if (typeof answer.location === 'string' && until > now()) stateOf(name, answer.location).networkUntil = until;
     }
     function broke(name, loc, err, credential) {
         const h = stateOf(name, loc.id), t = now();
@@ -209,8 +224,12 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
             broke(route.name, loc, e, credential);
             throw e;
         } finally { clearTimeout(timer); }
+        if (paused.has(route.name)) {     // refused while this one connected: the other side said stop, so it carries nothing
+            if (socket && socket.destroy) socket.destroy();
+            stopIfPaused(route.name);
+        }
         const h = stateOf(route.name, loc.id), was = h.state;
-        Object.assign(h, { fails: [], level: 0, openUntil: 0, connectMs: now() - t0, lastGood: now() });
+        Object.assign(h, { fails: [], level: 0, openUntil: 0, networkUntil: 0, connectMs: now() - t0, lastGood: now() });
         h.state = h.connectMs > slowMs ? 'slow' : 'ok';
         if (h.state !== was) report(route.name, loc.id, h);
         return { socket, location: shown(loc) };
@@ -226,7 +245,7 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
         const t = now();
         const officialOnly = signedIn || route.official_only === true;     // a route that carries tokens or stream keys
         const pool = (route.locations || []).filter((l) => !l.drain && (!officialOnly || official(l))
-            && !exclude.includes(l.id) && stateOf(name, l.id).openUntil <= t
+            && !exclude.includes(l.id) && stateOf(name, l.id).openUntil <= t && stateOf(name, l.id).networkUntil <= t
             && !(l.breaker_until && Date.parse(l.breaker_until) > t));     // Network's breaker, from every site's reports
         let last = null;
         for (const loc of order(route, pool, key)) {
@@ -366,7 +385,7 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
         open, fetch, agent, webSocket,
         /**
          * Wire Events here: network.route.changed reads the route again (the last known one stays for when Network cannot
-         * be reached, unless it was deleted); only its change resumed lifts the local pause, once per revision.
+         * be reached, unless it was deleted); change paused pauses it here and only change resumed lifts the pause, in revision order.
          * network.route.refused pauses it. Takes an Events envelope ({ event_type, source, payload }, or { event: … }), which counts only when its
          * source is network, or the short { type, data } form. Returns true when the event was used.
          */
@@ -384,13 +403,16 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
                 const change = data.change, revision = Number.isInteger(data.revision) ? data.revision : null;
                 // Read the route again, keeping the last known one in case Network cannot be reached then.
                 if (change === 'deleted') cache.delete(name); else if (cache.has(name)) cache.get(name).at = -Infinity;
-                // Only a resume lifts a pause (the short { type, data } form, which names no change, still does). A late or repeated
-                // resume at a revision already handled lifts nothing: the route may have been refused again since.
-                if (envelope ? change === 'resumed' : (change == null || change === 'resumed')) {
-                    const last = resumedAt.get(name);
+                // Only a resume lifts a pause (the short { type, data } form, which names no change, still does), and a pause
+                // pauses here at once, so it holds when Network cannot be reached to read the route again. A late or repeated
+                // pause or resume at a revision already handled changes nothing: the route may have been refused again since.
+                const resumes = envelope ? change === 'resumed' : (change == null || change === 'resumed');
+                if (resumes || change === 'paused') {
+                    const last = pauseRevision.get(name);
                     if (revision != null && last != null && revision <= last) return true;
-                    if (revision != null) resumedAt.set(name, revision);
-                    paused.delete(name);
+                    if (revision != null) pauseRevision.set(name, revision);
+                    if (resumes) paused.delete(name);
+                    else if (!paused.has(name)) paused.set(name, { reason: 'Network paused the route', at: now() });
                 }
                 return true;
             }

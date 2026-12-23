@@ -41,8 +41,8 @@ export interface Routes {
     webSocket(name: string, url: string, opts: { WebSocket: new (url: string, o: Record<string, unknown>) => unknown;
         key?: (data: any) => string | number | null | undefined; headers?: Record<string, string>; signedIn?: boolean;
         stickyKey?: string | null; rollMs?: number | null; remember?: number; options?: Record<string, unknown> }): RoutedWebSocket;
-    /** network.route.changed reads the route again; only its change `resumed` (or the short form) lifts the local pause,
-     *  once per revision. network.route.refused pauses it. An Events envelope counts only when its source is network.
+    /** network.route.changed reads the route again; its change `paused` pauses the route here and only its change `resumed`
+     *  (or the short form) lifts the local pause, in revision order. network.route.refused pauses it. An Events envelope counts only when its source is network.
      *  True when the event was used. */
     handleEvent(event: RouteEvent | { event: RouteEvent }): boolean;
     resume(name: string): void;
