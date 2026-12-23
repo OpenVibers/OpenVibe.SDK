@@ -99,6 +99,11 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
         ['a success with no receipt', () => json(200, { things: [], sources: [], gaps: [] }), 200],
         ['a success whose receipt has no cost', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find' } }), 200],
         ['a success whose cost is text', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find', cost_usd: '0.012' } }), 200],
+        // Entries that are not whole: a page reads things[0].name and each fact's pages without looking first.
+        ...[['a thing that is null', { things: [null] }], ['a thing without a name', { things: [{ facts: [] }] }], ['a thing without facts', { things: [{ name: 'Boot' }] }],
+            ['a fact without its pages', { things: [{ name: 'Boot', facts: [{ field: 'pairs', value: 150, status: 'confirmed' }] }] }],
+            ['a source without an address', { sources: [{ n: 1 }] }], ['a gap that is no sentence', { gaps: [null] }]]
+            .map(([what, part]) => [`a success with ${what}`, () => json(200, { things: [], sources: [], gaps: [], receipt: { cost_usd: 0 }, ...part }), 200]),
         ['a success with gaps that are not a list', () => json(200, { things: [], sources: [], gaps: 'none', receipt: { cost_usd: 0 } }), 200],
     ];
     for (const [what, answerWith, wantStatus] of uncertain) {
@@ -126,6 +131,16 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
         await assert.rejects(paid.find({ q: 'boot' }), (err) => err instanceof ExchangeError && err.status === code && err.retryable === true);
         assert.equal(paidCalls.length, 1);
     }
+    // A limit that is no number is refused before anything is sent: JSON would write it as null, which is no limit.
+    paidCalls.length = 0;
+    reply = okAnswer;
+    for (const bad of [{ max_cost_usd: NaN }, { max_cost_usd: Infinity }, { max_cost_usd: 0 }, { max_cost_usd: '0.05' }, { sources: NaN }, { agree: Number('two') }, { max_things: -Infinity }]) {
+        await assert.rejects(paid.find({ q: 'boot', ...bad }), TypeError, JSON.stringify(Object.keys(bad)));
+    }
+    assert.equal(paidCalls.length, 0, 'nothing was sent');
+    const whole = { ...JSON.parse(JSON.stringify(find.FIND_FIXTURES.sonicTimberland)), receipt: { cost_usd: 0.01 } };
+    reply = () => json(200, whole);
+    assert.equal((await paid.find({ q: 'boot', max_cost_usd: 0.05 })).things[0].facts.length, whole.things[0].facts.length, 'a whole answer passes as it is');
     paidCalls.length = 0;
     reply = okAnswer;
     assert.deepEqual((await paid.find({ q: 'boot' })).gaps, ['x'], 'a well-formed answer still comes back');

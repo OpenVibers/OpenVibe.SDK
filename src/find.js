@@ -33,8 +33,9 @@ const filled = (s) => typeof s === 'string' && s.trim() !== '';
 /**
  * Checks a find request before it is sent: a url, an image or q (or a mix), an image as exactly one of { url } or
  * { data_url }, q up to 500 characters. q beside a link or a photo is a hint and may be empty, as the server takes it (a
- * form's empty hint box); q alone must say something. Everything else is the server's to check. → the input; throws a
- * TypeError.
+ * form's empty hint box); q alone must say something. A number that is none (NaN, Infinity: a conversion that failed)
+ * is refused too: JSON writes it as null, and a spending limit of null is no limit. Everything else is the server's to
+ * check. → the input; throws a TypeError.
  */
 function checkFindInput(input) {
     if (!isObj(input)) throw new TypeError('find: pass { url, image, q, profile, … }');
@@ -48,12 +49,33 @@ function checkFindInput(input) {
     }
     if (url == null && image == null && !filled(q)) throw new TypeError('find: give a url, an image or q');
     if (profile != null && !filled(profile)) throw new TypeError('find: profile is a profile id, like shoe_release');
+    for (const [name, value] of Object.entries(input)) {
+        if (typeof value === 'number' && !Number.isFinite(value)) throw new TypeError(`find: ${name} is not a number (${value})`);
+    }
+    if (input.max_cost_usd != null && !(typeof input.max_cost_usd === 'number' && input.max_cost_usd > 0)) throw new TypeError('find: max_cost_usd is a number of dollars above 0');
     if ('stream' in input) throw new TypeError('find: there is no stream; the whole answer comes at once');
     return input;
 }
 
+/**
+ * Whether this is an answer a page can read without checking each part again: every thing has a name and its facts, every
+ * fact its field, value, status and pages, every source its number and address, the gaps are sentences, and the receipt
+ * says what it cost. Parts this module does not know are left alone. exchange.find() refuses an answer that is not one.
+ */
+function isFindAnswer(answer) {
+    const all = (list, ok) => Array.isArray(list) && list.every(ok);
+    const pages = (x) => all(x.sources, Number.isInteger);
+    const fact = (f) => isObj(f) && filled(f.field) && f.value != null && filled(f.status) && pages(f)
+        && (f.others == null || all(f.others, (o) => isObj(o) && o.value != null && pages(o)));
+    return isObj(answer)
+        && all(answer.things, (t) => isObj(t) && filled(t.name) && all(t.facts, fact))
+        && all(answer.sources, (s) => isObj(s) && Number.isInteger(s.n) && filled(s.url))
+        && all(answer.gaps, (g) => typeof g === 'string')
+        && isObj(answer.receipt) && typeof answer.receipt.cost_usd === 'number' && Number.isFinite(answer.receipt.cost_usd);
+}
+
 /** True when the answer names at least one thing. An answer that names nothing says why in `gaps`. */
-const recognised = (answer) => isObj(answer) && Array.isArray(answer.things) && answer.things.length > 0;
+const recognised = (answer) => isObj(answer) && Array.isArray(answer.things) && answer.things.some((t) => isObj(t) && filled(t.name));
 
 /** One field's fact on a thing, or null. */
 function factOf(thing, field) {
@@ -177,5 +199,5 @@ function createFindFake({ answers = { timberland: SONIC_TIMBERLAND, sonic: SONIC
 
 module.exports = {
     FIND_PROFILES, FIND_STATUSES, FIND_FIXTURES,
-    checkFindInput, recognised, factOf, confirmedValue, disagreements, factText, createFindFake,
+    checkFindInput, isFindAnswer, recognised, factOf, confirmedValue, disagreements, factText, createFindFake,
 };

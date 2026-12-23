@@ -93,6 +93,8 @@ export declare const FIND_FIXTURES: { readonly sonicTimberland: Omit<FindAnswer,
 
 /** Checks a request before it is sent; throws a TypeError. */
 export function checkFindInput<T extends FindRequest>(input: T): T;
+/** Whether every part a page reads is there (names, facts, pages, gaps, the receipt's cost). */
+export function isFindAnswer(answer: unknown): answer is FindAnswer;
 /** True when the answer names at least one thing. */
 export function recognised(answer: FindAnswer | null | undefined): boolean;
 export function factOf(thing: FindThing | null | undefined, field: string): FindFact | null;
