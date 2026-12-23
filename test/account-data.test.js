@@ -130,7 +130,8 @@ run([
                 const files = rows.length ? [{ name: 'notes.json', content: rows.slice(0, rowLimit), truncated: cut }] : [];
                 if (shape === 'object') return { files: files.map(({ name, content }) => ({ name, content })), truncated: cut ? ['notes.json'] : [] };
                 if (shape === 'array') return files.map(({ name, content }) => ({ name, content }));
-                if (shape === 'stray') return { files, truncated: ['missing.json'] };
+                // A dataset left out at the reader's size budget has no file, and is still named (export-part@1).
+                if (shape === 'left-out') return { files, truncated: ['attachments.json'] };
                 return files;
             },
         });
@@ -153,14 +154,20 @@ run([
         assert.deepEqual((await accountData.exportPart(A)).truncated, ['notes.json'], 'the { files, truncated } form');
         shape = 'array';
         assert.deepEqual((await accountData.exportPart(A)).truncated, [], 'an old array callback still works and claims nothing');
-        shape = 'stray';
-        await assert.rejects(accountData.exportPart(A), /truncated "missing.json" is not an export file/);
+        shape = 'left-out';
+        part = await accountData.exportPart(A);
+        assert.deepEqual(part.truncated, ['attachments.json', 'notes.json'], 'a left-out dataset is named, not refused');
+        assert.deepEqual(part.files.map((f) => f.name), ['notes.json']);
 
         shape = 'flag';
         const { stub, calls, send } = await network();
         assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
         assert.deepEqual(calls[0].body.truncated, ['notes.json'], 'Network receives the name for the README');
         assert.deepEqual(Object.keys(calls[0].body.files[0]).sort(), ['content', 'name'], 'the part stays network.account-export-part@1');
+        shape = 'left-out';
+        const again = { ...exportEvent, payload: { ...exportEvent.payload, export_id: 'exp_01JZ0000000000000000000XFT' } };
+        assert.equal(await accountData.apply(again, { send }), 'exported', 'the part is sent, so the export is not retried forever');
+        assert.deepEqual(calls[1].body.truncated, ['attachments.json', 'notes.json']);
         await stub.close();
         await db.close();
     }],
@@ -190,7 +197,8 @@ run([
             [[{ name: 'notes.json' }], /has no content/],
             [[{ name: '../notes.json', content: [] }], /flat name ending in .json/],
             [[{ content: [] }], /flat name ending in .json/],
-            [{ files: [file], truncated: ['missing.json'] }, /truncated "missing.json" is not an export file/],
+            [{ files: [file], truncated: ['../notes.json'] }, /truncated "\.\.\/notes\.json" must be a flat <dataset>\.json name/],
+            [{ files: [file], truncated: [`${'a'.repeat(60)}.json`] }, /at most 64 characters/],
         ];
         const { stub, calls, send } = await network();
         for (const [shape, error] of invalid) {
@@ -235,6 +243,8 @@ run([
             [{ files: [file] }, [file], []],
             [{ files: [file], truncated: ['notes.json'] }, [file], ['notes.json']],
             [{ files: [{ ...file, truncated: true }], truncated: ['notes.json'] }, [file], ['notes.json']],
+            [{ files: [file], truncated: ['other-rows.json'] }, [file], ['other-rows.json']],
+            [{ files: [], truncated: ['attachments.json'] }, [], ['attachments.json']],
             [[{ name: 'empty.json', content: null }], [{ name: 'empty.json', content: null }], []],
         ];
         for (const [shape, files, truncated] of valid) {
