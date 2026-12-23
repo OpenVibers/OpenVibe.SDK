@@ -70,6 +70,7 @@
     "analytics": {
       "object": [
         "collect",
+        "forService",
         "report"
       ]
     },
@@ -905,6 +906,7 @@
   },
   "openvibe-sdk/analytics": {
     "collect": "function",
+    "forService": "function",
     "report": "function"
   },
   "openvibe-sdk/analytics-query": {
@@ -1976,6 +1978,7 @@
       ]
     },
     "DEFAULT_TOOLS_SATELLITES": "array",
+    "crawlRoutes": "function",
     "createMockPlatform": "function",
     "createTestDb": "function",
     "createTestValkey": "function",
