@@ -8,7 +8,10 @@
  *   - signed-in traffic uses official locations; Network out of reach falls back to direct only when the route says so;
  *   - a direct connection refuses a host that resolves to a private address;
  *   - signed-in traffic is seen in headers, URL credentials, agent() and webSocket(), and an unlabelled location is not official;
- *   - a refusal stops an open already under way; Network's Events envelopes pause and lift a route, other sources do not.
+ *   - a refusal stops an open already under way; Network's Events envelopes pause and lift a route, other sources do not;
+ *   - what Network serves (network.route@1, route-open-result@1, route-health-request@1, network.route.changed) is read:
+ *     official_only, breaker_until, the open answer's mode, relay and session, a resume once per revision, and reports
+ *     that Network takes (a refusal says why, at most 500 characters, never the credential).
  */
 const assert = require('node:assert/strict');
 const net = require('node:net');
@@ -25,11 +28,17 @@ const route = (over = {}) => ({ name: ROUTE, kind: 'tunnel', strategy: 'failover
 
 /** Network as the SDK sees it: the route, short credentials, health reports; `down` makes it unreachable. */
 function fakeNetwork(r) {
-    const n = { route: r, down: false, opens: [], reports: [] };
+    const n = { route: r, down: false, opens: [], bodies: [], reports: [], answer: null };
     n.client = { json: async (o) => {
         if (n.down) throw new OpenVibeError({ code: 'sdk.network_error', message: 'unreachable' });
         if (o.path === `/api/v1/routes/${ROUTE}`) return { route: n.route };
-        if (o.path.endsWith('/open')) { n.opens.push(o.json.location); return { credential: `cred-${o.json.location}` }; }
+        if (o.path.endsWith('/open')) {
+            n.opens.push(o.json.location); n.bodies.push(o.json);
+            const id = o.json.location;
+            return (n.answer && n.answer(o.json)) || { route: ROUTE, mode: 'location', location: { id, kind: 'node', label: 'official', region: 'eu' },
+                session_id: 'ses_01J8Z3Q4R5S6T7V8W9X0Y1Z2A3', credential: `cred-${id}`, relay_url: `wss://${id.replace(/_/g, '-')}.openvibe.link/r`,
+                expires_at: '2026-12-23T00:05:00Z' };
+        }
         if (o.path.endsWith('/health')) { n.reports.push(o.json); return {}; }
         throw new OpenVibeError({ code: 'not_found', status: 404 });
     } };
@@ -370,6 +379,138 @@ run([
             (await routes.open(ROUTE, target)).socket.destroy();
             routes.handleEvent({ event_type: 'network.route.refused', source: 'chat', payload: { name: ROUTE, location: 'lnk_a', code: 'x' } });
             assert.equal(routes.paused(ROUTE), null, 'a refusal from another service is ignored');
+        } finally { await chat.close(); }
+    }],
+    ['a route marked official_only carries everything through official locations', async () => {
+        const chat = await chatServer();
+        const n = fakeNetwork(route({ official_only: true, locations: [{ id: 'lnk_c', label: 'community', region: 'eu' }, { id: 'lnk_o', label: 'official', region: 'eu' }] }));
+        const f = fakeLocations(chat.port);
+        const routes = createRoutes({ client: n.client, dial: f.dial });
+        try {
+            const o = await routes.open(ROUTE, target);
+            o.socket.destroy();
+            assert.equal(o.location.id, 'lnk_o', 'a stream key in a plain TCP stream is still signed-in traffic');
+            assert.deepEqual(f.dialed, ['lnk_o'], 'the community location is never dialed');
+            n.route = route({ official_only: true, locations: [{ id: 'lnk_c', label: 'community', region: 'eu' }] });
+            const only = createRoutes({ client: n.client, dial: f.dial });
+            await assert.rejects(only.open(ROUTE, target), (e) => e.code === 'routes.none');
+            assert.deepEqual(f.dialed, ['lnk_o']);
+        } finally { await chat.close(); }
+    }],
+
+    ['a location is dialed only on a location answer for it, and dial gets its relay and session', async () => {
+        const chat = await chatServer();
+        const n = fakeNetwork(route({ locations: [{ id: 'lnk_a', label: 'official' }, { id: 'lnk_b', label: 'official' }] }));
+        const f = fakeLocations(chat.port);
+        const seen = [];
+        const dial = (o) => { seen.push(o); return f.dial(o); };
+        const routes = createRoutes({ client: n.client, dial });
+        try {
+            for (const answer of [{ route: ROUTE, mode: 'wait', retry_after: 5 }, { route: ROUTE, mode: 'direct', location: { id: 'direct', kind: 'direct', label: 'official', region: 'here' } },
+                { route: ROUTE, mode: 'location', location: { id: 'lnk_b', kind: 'node', label: 'official', region: 'eu' }, credential: 'cred-lnk_b', session_id: 'ses_x', relay_url: 'wss://b.openvibe.link/', expires_at: 'x' },
+                { route: ROUTE, mode: 'location', location: { id: 'lnk_a', kind: 'node', label: 'official', region: 'eu' } }]) {
+                n.answer = (body) => (body.location === 'lnk_a' ? answer : null);
+                const o = await routes.open(ROUTE, target);
+                o.socket.destroy();
+                assert.equal(o.location.id, 'lnk_b', `answer ${answer.mode}${answer.credential ? ' for another location' : ''}: lnk_a is not dialed`);
+            }
+            assert.deepEqual(f.dialed, ['lnk_b', 'lnk_b', 'lnk_b', 'lnk_b'], 'nothing is dialed without its own credential');
+            const one = seen[0];
+            assert.equal(one.credential, 'cred-lnk_b');
+            assert.equal(one.relay_url, 'wss://lnk-b.openvibe.link/r');
+            assert.equal(one.session_id, 'ses_01J8Z3Q4R5S6T7V8W9X0Y1Z2A3');
+            assert.equal(one.expires_at, '2026-12-23T00:05:00Z');
+        } finally { await chat.close(); }
+    }],
+
+    ['health reports are what Network takes: a refusal says why, at most 500 characters, never the credential', async () => {
+        const n = fakeNetwork(route({ locations: [{ id: 'lnk_a', label: 'official' }, { id: 'lnk_b', label: 'official' }] }));
+        const dial = async ({ location, credential }) => {
+            if (location.id === 'lnk_a') throw new Error(`relay said no to ${credential} ${'x'.repeat(900)}`);
+            throw Object.assign(new Error(''), { refused: true });
+        };
+        const routes = createRoutes({ client: n.client, dial });
+        await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.refused');
+        const down = n.reports.find((r) => r.location === 'lnk_a');
+        const refused = n.reports.find((r) => r.location === 'lnk_b');
+        assert.equal(down.state, 'down');
+        assert.ok(down.detail.length <= 500, `detail is ${down.detail.length} characters`);
+        assert.ok(!down.detail.includes('cred-lnk_a'), 'the credential never goes into a report');
+        assert.equal(refused.state, 'refused');
+        assert.ok(typeof refused.detail === 'string' && refused.detail.length > 0, 'a refusal always says why');
+        const ws = routes.webSocket(ROUTE, 'ws://chat.example.com:7000/', { WebSocket: LineSocket });
+        ws.on('stopped', () => {});
+        ws.refused();
+        assert.ok(n.reports.filter((r) => r.state === 'refused').every((r) => typeof r.detail === 'string' && r.detail.length > 0 && r.detail.length <= 500));
+        ws.close();
+    }],
+
+    ['only a resume lifts a refusal, once per revision, and a change keeps the last known route', async () => {
+        const chat = await chatServer();
+        const f = fakeLocations(chat.port);
+        const r = route({ when_none: 'direct', locations: [{ id: 'direct', kind: 'direct', label: 'official', region: 'here' }] });
+        const changed = (change, revision) => ({ event_type: 'network.route.changed', source: 'network', subject: { type: 'route', id: ROUTE },
+            payload: { name: ROUTE, change, revision, at: '2026-12-23T00:00:00Z' } });
+        try {
+            for (const networkDown of [false, true]) {
+                const n = fakeNetwork(r);
+                const routes = createRoutes({ client: n.client, direct: f.dial, defaults: { [ROUTE]: r } });
+                f.loc('direct').mode = 'refuse';
+                await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.refused');
+                f.loc('direct').mode = 'ok';
+                n.down = networkDown;
+                for (const change of ['updated', 'location', 'paused', 'created']) {
+                    assert.equal(routes.handleEvent(changed(change, 2)), true);
+                    await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.paused', `change ${change} (Network ${networkDown ? 'down' : 'up'}) keeps the pause`);
+                }
+                routes.handleEvent(changed('resumed', 3));
+                (await routes.open(ROUTE, target)).socket.destroy();
+                f.loc('direct').mode = 'refuse';
+                await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.refused');
+                f.loc('direct').mode = 'ok';
+                routes.handleEvent(changed('resumed', 3));
+                await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.paused', 'the same resume delivered again lifts nothing');
+                routes.handleEvent(changed('resumed', 4));
+                (await routes.open(ROUTE, target)).socket.destroy();
+            }
+
+            const n = fakeNetwork(route());
+            const routes = createRoutes({ client: n.client, dial: f.dial });
+            (await routes.open(ROUTE, target)).socket.destroy();
+            n.down = true;
+            routes.handleEvent(changed('updated', 5));
+            await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.none', 'the last known route still applies (not routes.unreachable)');
+            n.down = false;
+            routes.handleEvent(changed('deleted', 6));
+            n.route = null;
+            n.down = true;
+            await assert.rejects(routes.open(ROUTE, target), (e) => e.code === 'routes.unreachable', 'a deleted route is not used from the cache');
+        } finally { await chat.close(); }
+    }],
+
+    ['the open request carries the host and port as Network takes them', async () => {
+        const chat = await chatServer();
+        const n = fakeNetwork(route()), f = fakeLocations(chat.port);
+        const routes = createRoutes({ client: n.client, dial: f.dial });
+        try {
+            (await routes.open(ROUTE, { host: 'Chat.Example.COM', port: '7000' })).socket.destroy();
+            assert.deepEqual(n.bodies[0], { location: 'lnk_a', host: 'chat.example.com', port: 7000 });
+        } finally { await chat.close(); }
+    }],
+
+    ['a location whose breaker Network holds open is skipped until then', async () => {
+        const chat = await chatServer();
+        const t = Date.parse('2026-12-23T00:00:00Z');
+        const n = fakeNetwork(route({ locations: [{ id: 'lnk_a', label: 'official', state: 'down', breaker_until: '2026-12-23T00:02:00Z' }, { id: 'lnk_b', label: 'official' }] }));
+        const f = fakeLocations(chat.port);
+        let at = t;
+        const routes = createRoutes({ client: n.client, dial: f.dial, now: () => at, cacheMs: 0 });
+        try {
+            (await routes.open(ROUTE, target)).socket.destroy();
+            assert.deepEqual(f.dialed, ['lnk_b']);
+            at = t + 3 * 60_000;
+            (await routes.open(ROUTE, target)).socket.destroy();
+            assert.deepEqual(f.dialed, ['lnk_b', 'lnk_a'], 'once the breaker closes it is tried again');
         } finally { await chat.close(); }
     }],
 ]);

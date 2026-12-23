@@ -14,20 +14,25 @@
  *
  * Strategies: failover (pool order), rolling (move on a schedule, the new connection up before the old one closes),
  * nearest (lowest connect time), sticky (one location per caller key), spread (by weight). Three failures in 10 min
- * open a location's breaker for 1 min, then 2, 4, up to 30; a success closes it. A location set to drain takes nothing new.
+ * open a location's breaker for 1 min, then 2, 4, up to 30; a success closes it. A location set to drain takes nothing new,
+ * and one whose breaker Network holds open (`breaker_until`, from every site's reports) is skipped until then.
  *
  * A refusal is an answer: 401, 403 or 429 from the other side, a dial error with `refused: true`, or
  * `webSocket().refused(reason)` pauses the whole route, reports it to Network, and no other location is tried.
- * The route stays paused here until Network sends `network.route.changed` (handleEvent) or `resume(name)`; a refusal
- * stops every open already under way before it tries another location.
- * Signed-in traffic (an Authorization or Cookie header, a user or password in the URL, or `signedIn: true`) goes out
- * through `direct` or a location labelled official only; `signedIn: false` cannot unsign it, and no label is not official.
+ * The route stays paused here until Network sends `network.route.changed` with change `resumed` (handleEvent; a late
+ * or repeated one at a revision already handled lifts nothing) or `resume(name)`; a refusal stops every open already
+ * under way before it tries another location. A refusal's report always says why, and no report carries the credential.
+ * Signed-in traffic (an Authorization or Cookie header, a user or password in the URL, `signedIn: true`, or any traffic
+ * on a route marked `official_only`) goes out through `direct` or a location labelled official only; `signedIn: false`
+ * cannot unsign it, and no label is not official.
  * When Network cannot be reached the last known route (or `defaults[name]`) is used, and a route with
  * `when_none: 'direct'` connects from this process when no location can carry it. A direct connection resolves the host
  * here and refuses any address that is not public.
  *
- * `dial({ route, location, host, port, credential, signal })` carries a TCP stream through a location and resolves a
- * connected socket; Network's open call gives the short credential. Without `dial` only `direct` can carry.
+ * `dial({ route, location, host, port, credential, relay_url, session_id, expires_at, signal })` carries a TCP stream
+ * through a location and resolves a connected socket; Network's open call gives the short credential with the relay and
+ * session it belongs to. A location is dialed only on Network's `mode: 'location'` answer for that very location; a
+ * `wait` or `direct` answer moves on. Without `dial` only `direct` can carry.
  * `direct({ host, port })` replaces the in-process connection (tests; it then owns the public-address rule).
  */
 const net = require('node:net');
@@ -39,12 +44,20 @@ const { Readable } = require('node:stream');
 const { EventEmitter } = require('node:events');
 const { OpenVibeError } = require('./core/errors');
 const { isPublicLiteral } = require('./testing/apps');
+const { redact } = require('./redact');
 
 const REFUSAL = new Set([401, 403, 429]);
 const MIN = 60_000;
 const DIRECT = Object.freeze({ id: 'direct', label: 'official', region: 'here' });
 const enc = encodeURIComponent;
 const fail = (code, message, extra = {}) => Object.assign(new OpenVibeError({ code, message }), extra);
+/** A health report's detail as Network takes it: at most 500 characters, never the credential or another secret. */
+function detailOf(text, credential) {
+    let d = text == null ? '' : String(text);
+    if (credential) d = d.split(credential).join('[redacted]');
+    d = redact(d).text.trim();
+    return d ? d.slice(0, 500) : null;
+}
 
 /** Only `direct` (this server) and a location Network labels official carry signed-in traffic; no label is not official. */
 const official = (l) => l.id === 'direct' || l.label === 'official';
@@ -78,7 +91,7 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
     slowMs = 2_000, overlapMs = 2_000, now = Date.now, random = Math.random } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createRoutes: pass a client from openvibe-sdk/core');
     const network = (o) => client.json({ service: 'network', audience: 'openvibe.network', ...o });
-    const cache = new Map(), paused = new Map(), health = new Map();
+    const cache = new Map(), paused = new Map(), health = new Map(), resumedAt = new Map();
 
     async function config(name) {
         const hit = cache.get(name);
@@ -100,11 +113,13 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
         if (!health.has(k)) health.set(k, { state: 'ok', fails: [], level: 0, openUntil: 0, connectMs: null, lastGood: null });
         return health.get(k);
     }
-    function report(name, id, h, detail) {
+    function report(name, id, h, detail, credential) {
+        let d = detailOf(detail, credential);
+        if (h.state === 'refused' && !d) d = 'the other side said stop';     // Network takes a refusal only with a why
         network({ method: 'POST', path: `/api/v1/routes/${enc(name)}/health`, retries: 0, idempotencyKey: false,
-            json: { location: id, state: h.state, connect_ms: h.connectMs, detail: detail || null } }).catch(() => {});
+            json: { location: id, state: h.state, connect_ms: h.connectMs, detail: d } }).catch(() => {});
     }
-    function broke(name, loc, err) {
+    function broke(name, loc, err, credential) {
         const h = stateOf(name, loc.id), t = now();
         h.fails = h.fails.filter((at) => t - at < 10 * MIN).concat(t);
         if (h.fails.length >= 3 || h.level > 0) {     // a breaker that opened before and saw no success reopens at once
@@ -112,13 +127,13 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
             h.level++;
             h.fails = [];
         }
-        if (h.state !== 'down') { h.state = 'down'; report(name, loc.id, h, err && err.message); }
+        if (h.state !== 'down') { h.state = 'down'; report(name, loc.id, h, err && err.message, credential); }
     }
-    function refuse(name, loc, reason) {
-        paused.set(name, { reason, at: now() });
+    function refuse(name, loc, reason, credential) {
+        paused.set(name, { reason: detailOf(reason, credential) || 'the other side said stop', at: now() });
         const h = stateOf(name, loc ? loc.id : 'direct');
         h.state = 'refused';
-        report(name, loc ? loc.id : 'direct', h, reason);
+        report(name, loc ? loc.id : 'direct', h, reason, credential);
     }
 
     function order(route, pool, key) {
@@ -154,22 +169,32 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
     }
 
     async function attempt(route, loc, target, opts) {
-        let credential = null;
+        let carriage = { credential: null };
         stopIfPaused(route.name);     // a refusal seen by another open while this one moved on stops this one too
         if (loc.id !== 'direct') {
             if (!dial) throw fail('routes.no_carriage', `${loc.id}: nothing here can carry a connection to a location`, { skip: true });
+            let answer;
             try {
-                ({ credential } = await network({ method: 'POST', path: `/api/v1/routes/${enc(route.name)}/open`, retries: 0, idempotencyKey: false,
-                    json: { location: loc.id, host: target.host, port: target.port } }));
+                answer = await network({ method: 'POST', path: `/api/v1/routes/${enc(route.name)}/open`, retries: 0, idempotencyKey: false,
+                    json: { location: loc.id, host: target.host, port: target.port } });
             } catch (e) {
                 if (e && e.status && e.status < 500) throw Object.assign(e, { final: true });
                 throw Object.assign(e || new Error('Network cannot be reached'), { skip: true });
             }
+            // Only a location answer for this very location carries (network.route-open-result@1); wait, direct or
+            // another location's credential is no carriage here, and nothing is dialed without a credential.
+            if (!answer || answer.mode !== 'location' || typeof answer.credential !== 'string' || !answer.credential
+                || (answer.location && answer.location.id !== loc.id)) {
+                throw fail('routes.no_credential', `${loc.id}: Network gave no credential for this location${answer && answer.mode ? ` (${answer.mode})` : ''}`, { skip: true });
+            }
+            carriage = { credential: answer.credential, relay_url: answer.relay_url || null, session_id: answer.session_id || null,
+                expires_at: answer.expires_at || null };
             stopIfPaused(route.name);
         }
+        const { credential } = carriage;
         const ac = new AbortController(), t0 = now();
         let timer;
-        const pending = (loc.id === 'direct' ? direct || dialDirect : dial)({ route: route.name, location: shown(loc), ...target, credential, signal: ac.signal });
+        const pending = (loc.id === 'direct' ? direct || dialDirect : dial)({ route: route.name, location: shown(loc), ...target, ...carriage, signal: ac.signal });
         const late = new Promise((_, reject) => { timer = setTimeout(() => { ac.abort(); reject(fail('routes.slow', `${loc.id} did not connect within ${connectTimeoutMs} ms`)); }, connectTimeoutMs); });
         let socket;
         try {
@@ -177,11 +202,11 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
         } catch (e) {
             pending.then((s) => s && s.destroy && s.destroy(), () => {});
             if (e && (e.refused === true || REFUSAL.has(e.status))) {
-                refuse(route.name, loc, e.message);
-                throw fail('routes.refused', `${route.name}: ${loc.id} was refused (${e.message}); the route is paused`, { final: true, cause: e });
+                refuse(route.name, loc, e.message, credential);
+                throw fail('routes.refused', `${route.name}: ${loc.id} was refused (${detailOf(e.message, credential) || 'no reason given'}); the route is paused`, { final: true, cause: e });
             }
             if (e && e.final) throw e;
-            broke(route.name, loc, e);
+            broke(route.name, loc, e, credential);
             throw e;
         } finally { clearTimeout(timer); }
         const h = stateOf(route.name, loc.id), was = h.state;
@@ -192,14 +217,17 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
     }
 
     /** A TCP stream to host:port on the route: { socket, location }. */
-    async function open(name, { host, port, signedIn = false, key = null, exclude = [] } = {}) {
+    async function open(name, { host: rawHost, port: rawPort, signedIn = false, key = null, exclude = [] } = {}) {
         const route = { ...(await config(name)), name };
         if (route.enabled === false) throw fail('routes.disabled', `${name} is switched off`);
-        if (paused.has(name) || route.paused) throw fail('routes.paused', `${name} is paused: ${(paused.get(name) || {}).reason || 'the other side said stop'}`);
-        if (!hostAllowed(route, host, port)) throw fail('routes.not_allowed', `${name} does not allow ${host}:${port}`);
+        if (paused.has(name) || route.paused) throw fail('routes.paused', `${name} is paused: ${(paused.get(name) || route.paused || {}).reason || 'the other side said stop'}`);
+        const host = String(rawHost == null ? '' : rawHost).toLowerCase(), port = Number(rawPort);     // as Network takes them
+        if (!hostAllowed(route, host, port)) throw fail('routes.not_allowed', `${name} does not allow ${rawHost}:${rawPort}`);
         const t = now();
-        const pool = (route.locations || []).filter((l) => !l.drain && (!signedIn || official(l))
-            && !exclude.includes(l.id) && stateOf(name, l.id).openUntil <= t);
+        const officialOnly = signedIn || route.official_only === true;     // a route that carries tokens or stream keys
+        const pool = (route.locations || []).filter((l) => !l.drain && (!officialOnly || official(l))
+            && !exclude.includes(l.id) && stateOf(name, l.id).openUntil <= t
+            && !(l.breaker_until && Date.parse(l.breaker_until) > t));     // Network's breaker, from every site's reports
         let last = null;
         for (const loc of order(route, pool, key)) {
             try { return await attempt(route, loc, { host, port }, { key }); } catch (e) { if (e.final) throw e; last = e; }
@@ -337,20 +365,35 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
     return {
         open, fetch, agent, webSocket,
         /**
-         * Wire Events here: network.route.changed drops the cached route and the local pause; network.route.refused pauses
-         * it. Takes an Events envelope ({ event_type, source, payload }, or { event: … }), which counts only when its
+         * Wire Events here: network.route.changed reads the route again (the last known one stays for when Network cannot
+         * be reached, unless it was deleted); only its change resumed lifts the local pause, once per revision.
+         * network.route.refused pauses it. Takes an Events envelope ({ event_type, source, payload }, or { event: … }), which counts only when its
          * source is network, or the short { type, data } form. Returns true when the event was used.
          */
         handleEvent(event) {
             const e = event && event.event && event.event.event_type ? event.event : event;
             if (!e) return false;
             let type = e.event_type, data = e.payload;
-            if (type != null) { if (e.source !== 'network') return false; } else { type = e.type; data = e.data; }
+            const envelope = type != null;
+            if (envelope) { if (e.source !== 'network') return false; } else { type = e.type; data = e.data; }
             type = String(type || '').replace(/^network\./, '');
             data = data && typeof data === 'object' ? data : {};
             const name = data.name || data.route || (e.subject && e.subject.type === 'route' && e.subject.id);
             if (!name || typeof name !== 'string') return false;
-            if (type === 'route.changed') { cache.delete(name); paused.delete(name); return true; }
+            if (type === 'route.changed') {
+                const change = data.change, revision = Number.isInteger(data.revision) ? data.revision : null;
+                // Read the route again, keeping the last known one in case Network cannot be reached then.
+                if (change === 'deleted') cache.delete(name); else if (cache.has(name)) cache.get(name).at = -Infinity;
+                // Only a resume lifts a pause (the short { type, data } form, which names no change, still does). A late or repeated
+                // resume at a revision already handled lifts nothing: the route may have been refused again since.
+                if (envelope ? change === 'resumed' : (change == null || change === 'resumed')) {
+                    const last = resumedAt.get(name);
+                    if (revision != null && last != null && revision <= last) return true;
+                    if (revision != null) resumedAt.set(name, revision);
+                    paused.delete(name);
+                }
+                return true;
+            }
             if (type === 'route.refused') { paused.set(name, { reason: data.reason || data.code || 'the other side said stop', at: now() }); return true; }
             return false;
         },

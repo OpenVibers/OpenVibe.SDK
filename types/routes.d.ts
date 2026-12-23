@@ -5,17 +5,21 @@ import type { Socket } from 'node:net';
 import type { EventEmitter } from 'node:events';
 
 export type RouteStrategy = 'failover' | 'rolling' | 'nearest' | 'sticky' | 'spread';
-export type RouteLocation = { id: string; label?: 'official' | 'community' | 'yours'; region?: string; weight?: number; drain?: boolean };
+export type RouteLocation = { id: string; kind?: 'node' | 'hosted' | 'direct'; label?: 'official' | 'community' | 'yours'; region?: string;
+    weight?: number; drain?: boolean; state?: 'ok' | 'slow' | 'down' | 'refused'; breaker_until?: string | null; connect_ms?: number | null };
 export type Route = { name: string; title?: string; kind?: 'tunnel' | 'connector'; strategy?: RouteStrategy; when_none?: 'direct' | 'wait';
-    allow: { host: string; ports?: number[] }[]; locations: RouteLocation[]; enabled?: boolean; paused?: boolean; roll_minutes?: number };
+    allow: { host: string; ports?: number[] }[]; locations: RouteLocation[]; enabled?: boolean; roll_minutes?: number;
+    /** Every connection on the route goes out through official locations and direct only. */
+    official_only?: boolean; revision?: number;
+    paused?: { code: string; reason: string; at: string; status?: number | null; location?: string } | boolean | null };
 /** What a caller sees of a location: never its address or the person behind it. */
 export type ShownLocation = { id: string; label: 'official' | 'community' | 'yours' | null; region: string | null };
 export type RouteDial = (o: { route: string; location: ShownLocation; host: string; port: number; credential: string | null;
-    signal: AbortSignal }) => Promise<Socket>;
+    relay_url?: string | null; session_id?: string | null; expires_at?: string | null; signal: AbortSignal }) => Promise<Socket>;
 export type RouteHealth = { location: string; state: 'ok' | 'slow' | 'down' | 'refused'; connect_ms: number | null; failures: number;
     open_until: number | null; last_good: number | null };
 export type RouteEvent = { event_type?: string; source?: string; subject?: { type?: string; id?: string };
-    payload?: { name?: string; route?: string; reason?: string; code?: string };
+    payload?: { name?: string; route?: string; reason?: string; code?: string; change?: string; revision?: number };
     type?: string; data?: { name?: string; reason?: string } };
 export type OpenOptions = { host: string; port: number; signedIn?: boolean; key?: string | null; exclude?: string[] };
 
@@ -37,8 +41,9 @@ export interface Routes {
     webSocket(name: string, url: string, opts: { WebSocket: new (url: string, o: Record<string, unknown>) => unknown;
         key?: (data: any) => string | number | null | undefined; headers?: Record<string, string>; signedIn?: boolean;
         stickyKey?: string | null; rollMs?: number | null; remember?: number; options?: Record<string, unknown> }): RoutedWebSocket;
-    /** network.route.changed drops the cached route and the local pause; network.route.refused pauses it. An Events
-     *  envelope counts only when its source is network. True when the event was used. */
+    /** network.route.changed reads the route again; only its change `resumed` (or the short form) lifts the local pause,
+     *  once per revision. network.route.refused pauses it. An Events envelope counts only when its source is network.
+     *  True when the event was used. */
     handleEvent(event: RouteEvent | { event: RouteEvent }): boolean;
     resume(name: string): void;
     health(name: string): RouteHealth[];
