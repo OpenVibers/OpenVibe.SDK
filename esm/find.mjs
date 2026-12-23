@@ -2,7 +2,7 @@
 import cjs from '../src/find.js';
 
 export const {
-    FIND_PROFILES, FIND_STATUSES, FIND_FIXTURES, checkFindInput, recognised, factOf,
-    confirmedValue, disagreements, factText, createFindFake,
+    FIND_PROFILES, FIND_STATUSES, FIND_FIXTURES, checkFindInput, isFindAnswer, recognised,
+    factOf, confirmedValue, disagreements, factText, createFindFake,
 } = cjs;
 export default cjs;

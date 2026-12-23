@@ -278,6 +278,7 @@
         "disagreements",
         "factOf",
         "factText",
+        "isFindAnswer",
         "recognised"
       ]
     },
@@ -1388,6 +1389,7 @@
     "disagreements": "function",
     "factOf": "function",
     "factText": "function",
+    "isFindAnswer": "function",
     "recognised": "function"
   },
   "openvibe-sdk/food": {
