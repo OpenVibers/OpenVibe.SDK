@@ -208,6 +208,12 @@
       "import": "./esm/analytics.mjs",
       "default": "./src/analytics.js"
     },
+    "./routes": {
+      "types": "./types/routes.d.ts",
+      "browser": null,
+      "import": "./esm/routes.mjs",
+      "default": "./src/routes.js"
+    },
     "./analytics-query": {
       "types": "./types/analytics-query.d.ts",
       "browser": null,
