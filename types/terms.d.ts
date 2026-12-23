@@ -16,7 +16,7 @@ export interface Term {
 
 export interface TermsList { version: string; count: number; terms: Term[]; }
 export interface TermDetail { term: Term; }
-export interface OpenTermRequest { name: string; asks: number; first_at?: string; [field: string]: unknown; }
+export interface OpenTermRequest { name: string; count: number; first_at?: string; last_at?: string; [field: string]: unknown; }
 export interface TermRequests { requests: OpenTermRequest[]; }
 
 export interface TermsRequestInput { name: string; contextUrl?: string; }

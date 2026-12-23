@@ -17,7 +17,7 @@ async function network() {
         const json = body && body.length ? JSON.parse(body.toString()) : {};
         if (u.pathname === '/api/v1/terms' && req.method === 'GET') return send(res, 200, { version: 'v7', count: TERMS.length, terms: TERMS });
         if (u.pathname === '/api/v1/terms/requests' && req.method === 'GET') {
-            return send(res, 200, { requests: [{ name: 'Sigstore', asks: 3 }] });
+            return send(res, 200, { requests: [{ name: 'Sigstore', count: 3, first_at: '2026-12-18 10:00:00', last_at: '2026-12-19 10:00:00' }] });
         }
         if (u.pathname === '/api/v1/terms/request' && req.method === 'POST') {
             if (!json.name) return send(res, 400, { ok: false, error: 'name is required' });
@@ -30,9 +30,9 @@ async function network() {
         const one = u.pathname.match(/^\/api\/v1\/terms\/(.+)$/);
         if (one && req.method === 'GET') {
             const term = TERMS.find((t) => t.id === decodeURIComponent(one[1]));
-            return term ? send(res, 200, { term }) : problem(res, 404, 'terms.not_found', 'No such term.');
+            return term ? send(res, 200, { term }) : send(res, 404, { error: 'no such term' });
         }
-        return problem(res, 404, 'terms.not_found', 'Missing');
+        return send(res, 404, { error: 'no such term' });
     });
 }
 
@@ -52,6 +52,8 @@ run([
 
             const open = await terms.requests.list({ limit: 5 });
             assert.strictEqual(open.requests[0].name, 'Sigstore');
+            assert.strictEqual(open.requests[0].count, 3);
+            assert.strictEqual(open.requests[0].asks, undefined, 'no invented asks field');
             assert.match(srv.requests.at(-1).url, /limit=5/);
 
             const asked = await terms.request({ name: 'SBOM', contextUrl: 'https://openvibe.blog/post-1' });
@@ -68,7 +70,28 @@ run([
         const srv = await network();
         try {
             const terms = createTermsClient(createClient({ baseUrls: { network: srv.url }, token: 'svc' }));
-            await assert.rejects(() => terms.get('no-such-term'), (err) => err.status === 404 && err.code === 'terms.not_found');
+            await assert.rejects(() => terms.get('no-such-term'), (err) => err.status === 404 && err.code === 'http.404');
+            await assert.rejects(() => terms.get('requests'), (err) => err.status === 404 && err.code === 'http.404', 'queue route never resolves as a term');
+        } finally { await srv.close(); }
+    }],
+
+    ['writes never retry and never send an idempotency key', async () => {
+        let posts = 0;
+        const srv = await stubServer((req, res) => {
+            if (req.method === 'POST') { posts++; return send(res, 503, { error: 'unavailable' }); }
+            return send(res, 404, { error: 'no such term' });
+        });
+        try {
+            const terms = createTermsClient(createClient({ baseUrls: { network: srv.url }, token: 'svc' }));
+            for (const run of [
+                () => terms.request({ name: 'SBOM' }),
+                () => terms.requests.done({ name: 'SBOM', url: 'https://openvibe.wiki/SBOM' }),
+            ]) {
+                const before = posts;
+                await assert.rejects(run, (err) => err.status === 503);
+                assert.strictEqual(posts, before + 1, 'a write is sent once on 503');
+                assert.strictEqual(srv.requests.at(-1).headers['idempotency-key'], undefined, 'no idempotency key on a non-retried write');
+            }
         } finally { await srv.close(); }
     }],
 
