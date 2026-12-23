@@ -9,7 +9,7 @@ export interface AccountDataTable {
     value?: (subject: string) => string | string[];
     /** The export file (default '<table>.json'); null leaves the table out of the export. */
     file?: string | null;
-    /** The exported columns (default: all). A hard ceiling: never empty, and never widened when none exists in the schema. */
+    /** The exported columns (default: all, only when the key is left out). A hard ceiling: never empty or null, and never widened when none exists in the schema. */
     columns?: string[];
     /** The export order column (default created_at, else the primary key, else the first column ORDER BY accepts); when the schema lacks it or cannot sort it (json, xml, an array), the default order. The key breaks ties; a table with nothing sortable is 'incompatible'. */
     order?: string;
@@ -45,6 +45,7 @@ export function createAccountData(opts: {
     service: string;
     /** The service's tables; telemetry_samples is covered by the SDK unless it is listed here. */
     tables: AccountDataTable[];
+    /** Files a table map cannot say; a name may not reuse a table map file (telemetry.json included) or repeat, or the export throws before sending. */
     extraExport?: (db: any, subject: string, opts: { rowLimit: number }) => Promise<ExtraExportResult>;
     extraErase?: (tx: any, subjects: string[], counts: EraseCounts & { add(o: Record<string, number>, kind: string, n: number): void }) => Promise<void>;
     note?: string | null;

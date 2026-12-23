@@ -118,6 +118,10 @@ run([
         assert.deepEqual(Object.keys(part).sort(), ['files', 'subject', 'truncated']);
         assert.ok(warned.some((m) => /toys_other\.json left out/.test(m)));
         assert.throws(() => createAccountData({ db, service: 'toys', tables: [{ table: 'toys_latest', subject: 'owner', columns: [] }] }), /at least one column/);
+        // Only leaving the key out opts into the whole row: an explicit null (or undefined, or a bare string) is refused.
+        for (const columns of [null, undefined, 'label']) {
+            assert.throws(() => createAccountData({ db, service: 'toys', tables: [{ table: 'toys_other', subject: 'owner', columns }] }), /at least one column/, `columns: ${columns}`);
+        }
 
         // apply() keeps the statuses with the export, and a duplicate request stays idempotent.
         await accountData.ensureSchema();
@@ -246,6 +250,48 @@ run([
         assert.deepEqual(calls[0].body.truncated, ['toys.json', 'boxes.json']);
         const outcome = await db.value('SELECT outcome FROM account_data_events WHERE id = $1', [EXP]);
         assert.deepEqual(outcome, { result: 'exported', files: 2, tables: { 'toys.json': 'exported', 'toys_other.json': 'incompatible', 'telemetry.json': 'absent' } });
+        await stub.close();
+        await db.close();
+    }],
+
+    ['a custom reader cannot reuse a table map file name, even one left out as incompatible or absent, nor repeat a name', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE toys (id TEXT PRIMARY KEY, owner TEXT, label TEXT, internal_note TEXT, created_at TIMESTAMPTZ);
+            CREATE TABLE toys_other (id TEXT, owner TEXT, internal_note TEXT)`);
+        await db.exec(`INSERT INTO toys VALUES ('t1', '${A}', 'red ball', 'staff only', '2026-10-01T00:00:00Z');
+            INSERT INTO toys_other VALUES ('o1', '${A}', 'staff only')`);
+        let files = [];
+        const accountData = createAccountData({
+            db, service: 'toys', log: quiet,
+            tables: [
+                { table: 'toys', subject: 'owner', columns: ['label'] },
+                { table: 'toys_other', subject: 'owner', columns: ['label'] },
+                { table: 'toys_unshipped', subject: 'owner', columns: ['label'] },
+            ],
+            // The reader's rows hold the internal-only field: under a reserved name they would reach Network unchecked.
+            extraExport: async (q, subject) => {
+                const rows = await q.many('SELECT internal_note FROM toys_other WHERE owner = $1', [subject]);
+                return files.map((name) => ({ name, content: rows }));
+            },
+        });
+        await accountData.ensureSchema();
+        const { stub, calls, send } = await network();
+        for (const name of ['toys_other.json', 'toys_unshipped.json', 'telemetry.json', 'toys.json']) {
+            files = [name];
+            await assert.rejects(accountData.exportReport(A), new RegExp(`extraExport file "${name.replace('.', '\\.')}" is a table map export file`), name);
+            await assert.rejects(accountData.apply(exportEvent, { send }), /is a table map export file/, `${name} through apply`);
+        }
+        files = ['boxes.json', 'boxes.json'];
+        await assert.rejects(accountData.apply(exportEvent, { send }), /extraExport returned "boxes\.json" twice/);
+        assert.equal(calls.length, 0, 'a colliding reader file sends nothing');
+        assert.equal(await db.maybe('SELECT id FROM account_data_events WHERE id = $1', [EXP]), null, 'and records nothing, so Events redelivers');
+
+        // Its own name goes out beside the table map's files, and the incompatible table still sends nothing.
+        files = ['boxes.json'];
+        assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
+        assert.deepEqual(calls[0].body.files.map((f) => f.name), ['toys.json', 'boxes.json']);
+        assert.ok(!calls[0].body.files.some((f) => f.name === 'toys_other.json'), 'the incompatible file is not sent under any author');
+        assert.equal((await db.value('SELECT outcome FROM account_data_events WHERE id = $1', [EXP])).tables['toys_other.json'], 'incompatible');
         await stub.close();
         await db.close();
     }],

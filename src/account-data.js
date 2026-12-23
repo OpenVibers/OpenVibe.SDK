@@ -29,8 +29,9 @@
  *   columns  the exported columns (default: all). List them when a table holds anything that is not the person's to
  *            read (a token, a secret, someone else's private note). The list is a hard ceiling: a listed column the
  *            installed schema lacks is left out, and when none of them exists (an older or newer schema, N−1) the
- *            file is left out with the status 'incompatible', never widened to the whole row. An empty list is
- *            refused when the map is made; leaving `columns` out is the only way to export every column.
+ *            file is left out with the status 'incompatible', never widened to the whole row. An empty list, `null`
+ *            or any other non-list is refused when the map is made; leaving `columns` out is the only way to export
+ *            every column.
  *   order    the export order column (default: created_at when the table has it, else the primary key, else the first
  *            column ORDER BY accepts); when the installed schema lacks it or cannot sort it (json, xml, an array), the
  *            export uses the default order rather than failing. The primary key breaks ties, so the cut is stable. A
@@ -46,7 +47,8 @@
  * transaction. A custom reader cut at its cap says so: it reads rowLimit + 1 rows and marks the file `truncated: true`,
  * or returns { files, truncated: ['<name>', …] }; either way the name joins the part's truncated list, so the README
  * names the cut file. A reader that found exactly rowLimit rows is complete and marks nothing. A truncated name that is
- * not one of the part's files is a bug and throws. Any other result shape (an object without a files array, an unknown
+ * not one of the part's files is a bug and throws. A reader's file may not reuse a table map file name (telemetry.json
+ * included), even one this export left out, nor return a name twice: either throws before anything is sent. Any other result shape (an object without a files array, an unknown
  * key, a file without a flat .json name or a content, a marker that is not a boolean or a list of names) throws before
  * anything is sent, so the event is retried instead of a part without the reader's files being marked delivered.
  *
@@ -119,7 +121,9 @@ function normaliseTables(tables) {
             if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file}`);
             files.add(file);
         }
-        if (t.columns != null && !(Array.isArray(t.columns) && t.columns.length)) {
+        // Only leaving `columns` out opts into the whole row: a present key that is not a non-empty list (null, undefined,
+        // an empty list, a string) is a configuration error, refused here rather than exported as SELECT *.
+        if ('columns' in t && !(Array.isArray(t.columns) && t.columns.length)) {
             throw new TypeError(`openvibe-sdk/account-data: ${table}: columns lists at least one column (leave it out to export every column)`);
         }
         const columns = t.columns ? t.columns.map((c) => ident(c, `${table}: column`)) : null;
@@ -217,6 +221,9 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         return [first, ...cols.key.filter((c) => ok(c) && c !== first)];
     }
 
+    /** The export file names the table map (and the SDK's telemetry entry) owns; extraExport may not reuse one. */
+    const reserved = new Set(handled.map((e) => e.file).filter((f) => f !== null));
+
     const formsOf = (entry, subjects) => [...new Set(subjects.flatMap((s) => [].concat(entry.value(s))).filter((v) => v != null).map(String))];
 
     async function ensureSchema() { await db.exec(ACCOUNT_DATA_SCHEMA); }
@@ -256,6 +263,15 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         }
         if (extraExport) {
             const { list, cut } = readExtra(await extraExport(db, subject, { rowLimit: Number(rowLimit) }));
+            // Every file name the table map owns is reserved, whether or not this export sent it: a reader's file named
+            // like a table left out as 'incompatible' or 'absent' would otherwise go out under that name while the ledger
+            // records the name as not sent. A collision, or one name twice, throws before anything is sent.
+            const names = new Set();
+            for (const f of list) {
+                if (reserved.has(f.name)) throw new Error(`openvibe-sdk/account-data: extraExport file "${f.name}" is a table map export file; give it its own name`);
+                if (names.has(f.name)) throw new Error(`openvibe-sdk/account-data: extraExport returned "${f.name}" twice`);
+                names.add(f.name);
+            }
             for (const f of list) {
                 files.push({ name: f.name, content: f.content });
                 if (f.truncated === true) cut.push(f.name);
