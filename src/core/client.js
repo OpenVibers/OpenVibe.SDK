@@ -27,6 +27,11 @@ const CONTRACTS_RANGE = '>=0.5.0 <1.0.0';
 const IDEMPOTENT = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']);
 const RETRY_STATUS = new Set([408, 425, 429, 502, 503, 504]);
 
+// SDK subclients can constrain the final credentials or track whether a write reached transport.
+const beforeSend = Symbol('beforeSend');
+const coreClients = new WeakSet();
+const isCoreClient = (client) => coreClients.has(client);
+
 const trimSlash = (s) => String(s).replace(/\/+$/, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -282,6 +287,8 @@ function build(cfg, shared, ctx) {
             const remaining = deadline - Date.now();
             if (remaining <= 0) throw new OpenVibeError({ ...meta, code: 'sdk.deadline_exceeded', message: `${method} ${url.split('?')[0]}: deadline exceeded after ${attempt} attempt(s)` });
 
+            if (opts[beforeSend]) opts[beforeSend](headers);
+
             let out;
             try {
                 out = await attemptOnce(cfg.fetch, url, { method, headers, body, credentials: opts.credentials ?? cfg.credentials, redirect: opts.redirect, signal: opts.signal, responseType: opts.responseType }, Math.min(timeoutMs, remaining), meta);
@@ -294,11 +301,18 @@ function build(cfg, shared, ctx) {
                 continue;
             }
             const { res, data } = out;
-            if (res.status === 401 && !reauthed && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
-                reauthed = true;     // a rejected token was never acted on: refresh it and try once more
-                throwIfAborted(opts.signal, meta, 'token refresh');
-                await boundedPrep(cfg.invalidateToken({ service, audience, ...(scope !== undefined ? { scope } : {}) }), deadline, opts.signal, meta, 'token refresh');
-                continue;
+            if (res.status === 401 && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
+                // Every refusal drops the token it refused, so no later request starts with it; only the first is tried once more.
+                const invalidated = Promise.resolve().then(() => cfg.invalidateToken({ service, audience, ...(scope !== undefined ? { scope } : {}) }));
+                invalidated.catch(() => {});      // observed here too: an aborted call below never waits for it
+                if (!reauthed) {
+                    reauthed = true;     // a rejected token was never acted on: refresh it and try once more
+                    throwIfAborted(opts.signal, meta, 'token refresh');
+                    await boundedPrep(invalidated, deadline, opts.signal, meta, 'token refresh');
+                    continue;
+                }
+                // Retries exhausted: the caller gets the 401 below, whether or not the cache could be told.
+                await boundedPrep(invalidated, deadline, opts.signal, meta, 'token refresh').catch(() => {});
             }
             const retryable = RETRY_STATUS.has(res.status);
             if (!res.ok && retryable && canRetry && attempt < retries) {
@@ -350,6 +364,7 @@ function build(cfg, shared, ctx) {
         },
         options: cfg,
     };
+    coreClients.add(client);
     return client;
 }
 
@@ -413,4 +428,4 @@ async function parseBody(res, responseType) {
     return text;
 }
 
-module.exports = { createClient, CONTRACTS_RANGE, DEFAULT_NETWORK, IDEMPOTENT_METHODS: IDEMPOTENT, RETRY_STATUS };
+module.exports = { createClient, CONTRACTS_RANGE, DEFAULT_NETWORK, IDEMPOTENT_METHODS: IDEMPOTENT, RETRY_STATUS, beforeSend, isCoreClient };
