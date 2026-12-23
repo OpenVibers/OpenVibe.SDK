@@ -79,6 +79,33 @@ run([
         const offline = async () => { throw new Error('ENOTFOUND'); };
         await assert.rejects(() => local.fetchPinned(`${ID}@2`, { fetchImpl: offline }), /could not reach OpenVibe.Actor/);
     }],
+    ['a retired version is refused: it takes no new runs, as Actor refuses it a new install or a try', async () => {
+        // agents.blueprint@1: "retired: no new installs; existing ones keep running". A run by its address is a new one.
+        const a = actor((id, v) => doc(v, { state: 'retired' }));
+        await assert.rejects(() => local.fetchPinned(`${ID}@2`, { fetchImpl: a.fetchImpl }), /retired/);
+        const r = await quiet(() => cli.main(['run', `${ID}@2`, '--text', 'go'], { fetchImpl: a.fetchImpl }));
+        assert.equal(r.code, 2);
+        assert.match(r.err, /retired/);
+        // Only a published version runs: a state the gallery should never send is refused too.
+        await assert.rejects(() => local.fetchPinned(`${ID}@2`, { fetchImpl: actor((id, v) => doc(v, { state: undefined })).fetchImpl }), /itself/);
+    }],
+    ['--budget-usd that is not a number is refused; it never lifts the 5¢ cap', async () => {
+        const a = actor((id, v) => (v === 2 ? doc(2) : null));
+        const seen = [];
+        const real = local.runLocal;
+        local.runLocal = async (o) => { seen.push(o); return { stop: 'done', turns: 1, usage: { tokens: 1 }, cost: { usd: 0 }, model: 'm', text: '' }; };
+        try {
+            for (const bad of ['0,05', 'five', '', 'Infinity', '-1']) {
+                const r = await quiet(() => cli.main(['run', `${ID}@2`, '--text', 'go', '--budget-usd', bad], { fetchImpl: a.fetchImpl }));
+                assert.equal(r.code, 2, `--budget-usd ${JSON.stringify(bad)}: ${r.err}`);
+                assert.match(r.err, /--budget-usd/);
+            }
+            assert.equal(seen.length, 0, 'nothing ran');
+            const ok = await quiet(() => cli.main(['run', `${ID}@2`, '--text', 'go', '--budget-usd', '0.10'], { fetchImpl: a.fetchImpl }));
+            assert.equal(ok.code, 0, ok.err);
+            assert.deepEqual(seen[0].budget, { usd: 0.1 });
+        } finally { local.runLocal = real; }
+    }],
     ['a run records the version it ran', async () => {
         const ex = { async chat() { return { model: 'fake/model', choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { total_tokens: 3 } }; } };
         const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-agent-pin-'));

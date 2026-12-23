@@ -23,7 +23,7 @@
  *
  * A published version runs by its address: fetchPinned('bp_x@3') reads exactly that frozen version from
  * OpenVibe.Actor's signed-out gallery (a public or link-shared one; a private one or a draft is not found) and refuses
- * an answer that is not that id at that version. `openvibe-agent run bp_x@3` does this; a bare bp_x is refused, so
+ * an answer that is not that id at that version, published (a retired version takes no new runs). `openvibe-agent run bp_x@3` does this; a bare bp_x is refused, so
  * what runs on your machine never changes under you. Someone else's version is not installed here, so it runs as a
  * version run once (blueprint.compile's rule): runLocal({ doc, once: true }) asks first for every tool and spends at
  * most 5¢ unless the person gives a budget themselves.
@@ -269,7 +269,10 @@ async function fetchPinned(address, { fetchImpl = globalThis.fetch, actorUrl = A
     let body;
     try { body = await res.json(); } catch { throw new Error(`OpenVibe.Actor's answer for ${address} is not JSON`); }
     const doc = body && body.blueprint;
-    if (!doc || doc.id !== pin.id || doc.version !== pin.version || doc.state === 'draft') throw new Error(`OpenVibe.Actor did not answer with ${address} itself; nothing runs`);
+    // agents.blueprint@1: a retired version takes no new installs (Actor refuses it an install and a try); a run by its
+    // address is a new one. Only a published version runs.
+    if (doc && doc.id === pin.id && doc.version === pin.version && doc.state === 'retired') throw new Error(`${address} is retired: it takes no new runs (one already installed keeps running)`);
+    if (!doc || doc.id !== pin.id || doc.version !== pin.version || doc.state !== 'published') throw new Error(`OpenVibe.Actor did not answer with ${address} itself; nothing runs`);
     return { doc, asks: blueprint.asks(doc) };
 }
 

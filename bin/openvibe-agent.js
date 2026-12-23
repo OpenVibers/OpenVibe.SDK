@@ -49,6 +49,9 @@ function parseArgs(argv) {
         else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
         else out._.push(a);
     }
+    // Dollars, as a plain number: anything else (0,05, five, Infinity) would be NaN or no limit, and the run would then
+    // spend past its 5¢ or the blueprint's own cap.
+    if (out.budgetUsd != null && !/^(\d+(\.\d*)?|\.\d+)$/.test(String(out.budgetUsd).trim())) throw new Error(`--budget-usd takes dollars as a number, like 0.10, not ${JSON.stringify(out.budgetUsd)}`);
     return out;
 }
 
