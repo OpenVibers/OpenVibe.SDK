@@ -27,8 +27,15 @@
  *   value    usr_… → what that column stores (default: the id itself); may return an array of forms
  *   file     the export file name (default '<table>.json'); null leaves the table out of the export
  *   columns  the exported columns (default: all). List them when a table holds anything that is not the person's to
- *            read (a token, a secret, someone else's private note).
- *   order    the export order column (default: created_at when the table has it, else the first column)
+ *            read (a token, a secret, someone else's private note). The list is a hard ceiling: a listed column the
+ *            installed schema lacks is left out, and when none of them exists (an older or newer schema, N−1) the
+ *            file is left out with the status 'incompatible', never widened to the whole row. An empty list, `null`
+ *            or any other non-list is refused when the map is made; leaving `columns` out is the only way to export
+ *            every column.
+ *   order    the export order column (default: created_at when the table has it, else the primary key, else the first
+ *            exported column ORDER BY accepts, never one the columns list leaves out); when the installed schema lacks it or cannot sort it (json, xml, an array), the
+ *            export uses the default order rather than failing. The primary key breaks ties, so the cut is stable. A
+ *            table with no column that can be sorted is left out with the status 'incompatible'.
  *   erase    'delete' (default)
  *            | { anonymize: { <column>: <value>, … } }  the row stays, the subject column becomes NULL and the listed
  *              columns take the values (e.g. { body: '[deleted]' }): for rows other people's rows hang under
@@ -40,13 +47,21 @@
  * transaction. A custom reader cut at its cap says so: it reads rowLimit + 1 rows and marks the file `truncated: true`,
  * or returns { files, truncated: ['<name>', …] }; either way the name joins the part's truncated list, so the README
  * names the cut file. A reader that found exactly rowLimit rows is complete and marks nothing. A truncated name that is
- * not one of the part's files is a bug and throws. Any other result shape (an object without a files array, an unknown
+ * not one of the part's files is a bug and throws. A reader's file may not reuse a table map file name (telemetry.json
+ * included), even one this export left out, nor return a name twice: either throws before anything is sent. Any other result shape (an object without a files array, an unknown
  * key, a file without a flat .json name or a content, a marker that is not a boolean or a list of names) throws before
  * anything is sent, so the event is retried instead of a part without the reader's files being marked delivered.
  *
  * apply() answers 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | 'ignored:<why>', and throws when
  * Network refuses for a reason worth retrying, so Events redelivers. It is idempotent per export and deletion id
  * (account_data_events): a redelivered deletion never erases twice, and a confirmation that failed is sent again.
+ *
+ * exportReport(subject) → { part, tables } is exportPart() with a status per export file: 'exported', 'empty' (no rows
+ * for the person), 'absent' (the table is not made yet, a legitimate not-yet-shipped table) or 'incompatible' (the
+ * subject column or every listed column is missing, or no column can be sorted, so nothing is sent for that file). An
+ * 'incompatible' file whose table holds rows of the person (or has no subject column to tell) is named in the part's
+ * truncated list, a dataset incomplete in this part, so the README does not report it whole. apply() keeps those
+ * statuses with the export in account_data_events; the part itself stays network.account-export-part@1 as it was.
  *
  * Telemetry is handled once here, for every service: when the telemetry table (telemetry_samples) exists and the
  * service's table map does not list it, that person's samples are exported as telemetry.json (at, service, operation,
@@ -68,6 +83,13 @@ const DELETION_RE = /^del_[0-9A-HJKMNP-TV-Z]{26}$/;
 const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 const FILE_RE = /^[a-z0-9][a-z0-9_.-]{0,62}\.json$/;
 const MAX_FILES = 64;
+// The information_schema data types ORDER BY accepts. json, xml, the geometric types, arrays and user-defined types are
+// not listed: an export never orders by them.
+const SORTABLE_TYPES = new Set([
+    'text', 'character varying', 'character', 'name', 'smallint', 'integer', 'bigint', 'numeric', 'real', 'double precision',
+    'boolean', 'date', 'timestamp with time zone', 'timestamp without time zone', 'time with time zone',
+    'time without time zone', 'interval', 'uuid', 'bytea', 'jsonb', 'inet', 'cidr', 'macaddr', 'money', 'oid',
+]);
 
 /** The telemetry table openvibe-sdk/telemetry writes, and the sample fields a person may read (not `subject`). */
 const TELEMETRY_TABLE = 'telemetry_samples';
@@ -100,6 +122,11 @@ function normaliseTables(tables) {
             if (!FILE_RE.test(file)) throw new TypeError(`openvibe-sdk/account-data: ${table}: file "${file}" must be a flat name ending in .json`);
             if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file}`);
             files.add(file);
+        }
+        // Only leaving `columns` out opts into the whole row: a present key that is not a non-empty list (null, undefined,
+        // an empty list, a string) is a configuration error, refused here rather than exported as SELECT *.
+        if ('columns' in t && !(Array.isArray(t.columns) && t.columns.length)) {
+            throw new TypeError(`openvibe-sdk/account-data: ${table}: columns lists at least one column (leave it out to export every column)`);
         }
         const columns = t.columns ? t.columns.map((c) => ident(c, `${table}: column`)) : null;
         const order = t.order ? ident(t.order, `${table}: order column`) : null;
@@ -162,39 +189,101 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             order: 'at', erase: { anonymize: {} }, value: (s) => s, kind: TELEMETRY_TABLE,
         });
     }
-    const columnCache = new Map();
-
-    /** The table's columns, or null when the table does not exist (yet): a table a migration has not made is skipped. */
+    /**
+     * The table's columns in schema order, or null when the table does not exist (yet): a table a migration has not made
+     * is skipped. Read afresh for every export and erase, never cached: an additive migration while the service runs
+     * must reach the next export (the columns list still caps what is sent), and a dropped column must not be selected.
+     * `sortable` holds the columns PostgreSQL can ORDER BY (json, xml, geometry, arrays and user-defined types are left
+     * out, since ORDER BY on json fails with 42883), `key` the primary-key columns in key order.
+     */
     async function columnsOf(q, table) {
-        if (columnCache.has(table)) return columnCache.get(table);
-        const rows = await q.many('SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1', [table]);
-        const cols = rows.length ? rows.map((r) => r.column_name) : null;
-        if (cols) columnCache.set(table, cols);
+        const rows = await q.many(`SELECT c.column_name, c.data_type,
+                (SELECT k.ordinal_position FROM information_schema.table_constraints tc
+                    JOIN information_schema.key_column_usage k ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
+                    WHERE tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY'
+                        AND k.table_schema = c.table_schema AND k.table_name = c.table_name AND k.column_name = c.column_name) AS key_position
+            FROM information_schema.columns c WHERE c.table_schema = current_schema() AND c.table_name = $1 ORDER BY c.ordinal_position`, [table]);
+        if (!rows.length) return null;
+        const cols = rows.map((r) => r.column_name);
+        cols.sortable = new Set(rows.filter((r) => SORTABLE_TYPES.has(r.data_type)).map((r) => r.column_name));
+        cols.key = rows.filter((r) => r.key_position != null).sort((a, b) => Number(a.key_position) - Number(b.key_position)).map((r) => r.column_name);
         return cols;
     }
+
+    /**
+     * The export order: the configured column, else created_at, else the primary key, else the first exported column
+     * that can be sorted, else the subject column; each only when the installed schema has it with a type ORDER BY accepts.
+     * Sortable primary-key columns follow as tie-breakers, so the cut at rowLimit is the same on every read. Null when
+     * nothing in the table can be sorted.
+     */
+    function orderOf(e, cols, list) {
+        const ok = (c) => c && cols.sortable.has(c);
+        // The last-resort column comes from the exported ones only: ordering (and cutting at rowLimit) by a column the
+        // list leaves out would tell the person how their rows rank on a field they may not read.
+        const first = [e.order, 'created_at', ...cols.key, ...list.filter((c) => c !== e.subject), e.subject].find(ok);
+        if (!first) return null;
+        return [first, ...cols.key.filter((c) => ok(c) && c !== first)];
+    }
+
+    /** The export file names the table map (and the SDK's telemetry entry) owns; extraExport may not reuse one. */
+    const reserved = new Set(handled.map((e) => e.file).filter((f) => f !== null));
 
     const formsOf = (entry, subjects) => [...new Set(subjects.flatMap((s) => [].concat(entry.value(s))).filter((v) => v != null).map(String))];
 
     async function ensureSchema() { await db.exec(ACCOUNT_DATA_SCHEMA); }
 
-    /** The person's part: one file per table that has rows for them, newest first, cut at rowLimit. */
-    async function exportPart(subject) {
+    /** The person's part and a status per export file: one file per table that has rows for them, newest first, cut at rowLimit. */
+    async function exportReport(subject) {
         const files = [];
         const truncated = [];
+        const tables = {};
         for (const e of handled) {
             if (e.file === null) continue;
             const cols = await columnsOf(db, e.table);
-            if (!cols || !cols.includes(e.subject)) continue;
-            const order = e.order || (cols.includes('created_at') ? 'created_at' : cols[0]);
-            const list = e.columns ? e.columns.filter((c) => cols.includes(c)) : null;
-            const select = list && list.length ? list.map((c) => `"${c}"`).join(', ') : '*';
-            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) ORDER BY "${order}" DESC LIMIT ${Number(rowLimit) + 1}`, [formsOf(e, [subject])]);
+            if (!cols) { tables[e.file] = 'absent'; continue; }
+            // The allowlist is a ceiling: what survives the installed schema is exported, and nothing more, ever.
+            const list = e.columns ? e.columns.filter((c) => cols.includes(c)) : cols;
+            // A file left out as incompatible is a dataset this part does not carry: when the table holds rows of the
+            // person (or cannot say, having no subject column) its name joins the truncated list, so the README says the
+            // part is incomplete there instead of `truncated: []` reporting it whole (network.account-export-part@1).
+            const leaveOut = async (why) => {
+                tables[e.file] = 'incompatible';
+                log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} ${why}`);
+                const held = !cols.includes(e.subject)
+                    || await db.maybe(`SELECT 1 AS held FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) LIMIT 1`, [formsOf(e, [subject])]);
+                if (held) truncated.push(e.file);
+            };
+            if (!cols.includes(e.subject) || !list.length) {
+                await leaveOut(`lacks ${list.length ? 'the subject column' : 'every listed column'}`);
+                continue;
+            }
+            // A configured order column the installed schema lacks or cannot sort (an older or newer schema) falls back to
+            // created_at, the key or another sortable column, so the approved fields still go out instead of the whole export
+            // failing on the SELECT; a table with nothing sortable is left out as incompatible and the other files still go.
+            const order = orderOf(e, cols, list);
+            if (!order) {
+                await leaveOut('has no column it can be ordered by');
+                continue;
+            }
+            if (e.order && order[0] !== e.order) log.warn(`[AccountData] ${service}: ${e.file} ordered by ${order[0]}: the installed ${e.table} ${cols.includes(e.order) ? 'cannot sort' : 'lacks'} the order column ${e.order}`);
+            const select = e.columns ? list.map((c) => `"${c}"`).join(', ') : '*';   // no list: the whole row, as before
+            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) ORDER BY ${order.map((c) => `"${c}" DESC`).join(', ')} LIMIT ${Number(rowLimit) + 1}`, [formsOf(e, [subject])]);
+            tables[e.file] = rows.length ? 'exported' : 'empty';
             if (!rows.length) continue;
             if (rows.length > rowLimit) truncated.push(e.file);
             files.push({ name: e.file, content: rows.slice(0, rowLimit) });
         }
         if (extraExport) {
             const { list, cut } = readExtra(await extraExport(db, subject, { rowLimit: Number(rowLimit) }));
+            // Every file name the table map owns is reserved, whether or not this export sent it: a reader's file named
+            // like a table left out as 'incompatible' or 'absent' would otherwise go out under that name while the ledger
+            // records the name as not sent. A collision, or one name twice, throws before anything is sent.
+            const names = new Set();
+            for (const f of list) {
+                if (reserved.has(f.name)) throw new Error(`openvibe-sdk/account-data: extraExport file "${f.name}" is a table map export file; give it its own name`);
+                if (names.has(f.name)) throw new Error(`openvibe-sdk/account-data: extraExport returned "${f.name}" twice`);
+                names.add(f.name);
+            }
             for (const f of list) {
                 files.push({ name: f.name, content: f.content });
                 if (f.truncated === true) cut.push(f.name);
@@ -207,8 +296,11 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         if (files.length > MAX_FILES) throw new Error(`openvibe-sdk/account-data: ${files.length} export files; at most ${MAX_FILES}`);
         const part = { subject, files, truncated };
         if (note) part.note = String(note).slice(0, 500);
-        return part;
+        return { part, tables };
     }
+
+    /** The person's part, network.account-export-part@1. */
+    async function exportPart(subject) { return (await exportReport(subject)).part; }
 
     /** Erase everything the subjects (the account and the accounts merged into it) left here, in one transaction. */
     async function erase(subjects) {
@@ -250,14 +342,14 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             if (!EXPORT_RE.test(String(p.export_id || '')) || !SUBJECT_RE.test(String(p.subject || ''))) return 'ignored:payload';
             const seen = await db.maybe('SELECT sent_at FROM account_data_events WHERE id = $1', [p.export_id]);
             if (seen && seen.sent_at) return 'unchanged';
-            const part = await exportPart(p.subject);
+            const { part, tables: statuses } = await exportReport(p.subject);
             const res = await send(`/internal/account-exports/${p.export_id}/parts`, part);
             // 404/409: the export was built at its deadline or no longer exists; a late part has nowhere to go.
             const outcome = res.ok ? 'exported' : (res.status === 409 || res.status === 404 ? 'closed' : null);
             if (!outcome) throw new Error(`openvibe-sdk/account-data: export part refused (${res.status})`);
             await db.exec(`INSERT INTO account_data_events (id, kind, subject, outcome, sent_at) VALUES ($1, 'export', $2, $3, now())
                 ON CONFLICT (id) DO UPDATE SET outcome = excluded.outcome, sent_at = excluded.sent_at`,
-            [p.export_id, p.subject, JSON.stringify({ result: outcome, files: part.files.length })]);
+            [p.export_id, p.subject, JSON.stringify({ result: outcome, files: part.files.length, tables: statuses })]);
             return outcome;
         }
         if (!DELETION_RE.test(String(p.deletion_id || '')) || !SUBJECT_RE.test(String(p.subject || ''))) return 'ignored:payload';
@@ -328,7 +420,7 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         };
     }
 
-    return { apply, exportPart, erase, ensureSchema, consumer, TOPICS, tables: entries.map((e) => ({ table: e.table, subject: e.subject, file: e.file, erase: e.erase })) };
+    return { apply, exportPart, exportReport, erase, ensureSchema, consumer, TOPICS, tables: entries.map((e) => ({ table: e.table, subject: e.subject, file: e.file, erase: e.erase })) };
 }
 
 /**
