@@ -19,7 +19,12 @@
  *
  *   const { runLocal } = require('openvibe-sdk/agents/local');
  *   const out = await runLocal({ doc, inputs: { city: 'Lisbon' }, text: 'Plan my Saturday', developerKey, ask, log });
- *   // → { stop, text, turns, usage: { tokens }, cost: { usd }, model, tools: [names], skipped: [{ tool, why }] }
+ *   // → { stop, text, turns, usage: { tokens }, cost: { usd }, model, blueprint: 'bp_…@N', tools, skipped }
+ *
+ * A published version runs by its address: fetchPinned('bp_x@3') reads exactly that frozen version from
+ * OpenVibe.Actor's signed-out gallery (a public or link-shared one; a private one or a draft is not found) and refuses
+ * an answer that is not that id at that version. `openvibe-agent run bp_x@3` does this; a bare bp_x is refused, so
+ * what runs on your machine never changes under you.
  */
 const fs = require('fs');
 const path = require('path');
@@ -29,6 +34,8 @@ const { runLoop } = require('./loop');
 const mcp = require('../mcp');
 
 const TOOLS_MCP_URL = 'https://openvibe.tools/mcp';
+const ACTOR_URL = 'https://openvibe.actor';
+const PINNED_TIMEOUT_MS = 15_000;
 const CLIENT = { name: 'openvibe-agent', version: '1' };
 const DEFAULT_BUDGET = { usd: 0.5, turns: 24 };
 const READ_LIMIT = 200_000;
@@ -244,6 +251,27 @@ function exchangeModel(exchange, model) {
 }
 
 /**
+ * One published version, by its address (bp_…@N), from Actor's gallery: { doc, asks }. Throws when the address is not
+ * pinned, the version is not there, or the answer is not exactly that version.
+ */
+async function fetchPinned(address, { fetchImpl = globalThis.fetch, actorUrl = ACTOR_URL, signal } = {}) {
+    const pin = blueprint.parseRef(address);
+    if (!pin) throw new Error(/^bp_[A-Za-z0-9_-]{3,40}$/.test(String(address || '')) ? `pin a version: ${address}@1, not ${address}` : `${address} is not a blueprint version (bp_…@N)`);
+    const url = `${String(actorUrl).replace(/\/+$/, '')}/api/v1/gallery/${encodeURIComponent(pin.id)}?version=${pin.version}`;
+    let res;
+    try {
+        res = await fetchImpl(url, { headers: { Accept: 'application/json' }, signal: signal || AbortSignal.timeout(PINNED_TIMEOUT_MS) });
+    } catch (e) { throw new Error(`could not reach OpenVibe.Actor for ${address}: ${e.message}`); }
+    if (res.status === 404) throw new Error(`${address} is not published where you can see it (a private blueprint runs from its file)`);
+    if (!res.ok) throw new Error(`OpenVibe.Actor answered ${res.status} for ${address}`);
+    let body;
+    try { body = await res.json(); } catch { throw new Error(`OpenVibe.Actor's answer for ${address} is not JSON`); }
+    const doc = body && body.blueprint;
+    if (!doc || doc.id !== pin.id || doc.version !== pin.version || doc.state === 'draft') throw new Error(`OpenVibe.Actor did not answer with ${address} itself; nothing runs`);
+    return { doc, asks: blueprint.asks(doc) };
+}
+
+/**
  * Run a blueprint here. Options: doc (the blueprint), inputs, text (what to do; else the blueprint's own start), model
  * (overrides the pick), exchange (an Exchange client) or developerKey, root (the working folder; default cwd), ask
  * ({ tool, hand, input }) → Promise<boolean>, log (line) → void, onEvent (the loop's events), budget, toolsUrl,
@@ -291,8 +319,8 @@ async function runLocal(o = {}) {
     });
     return {
         stop: out.stop, error: out.error || null, text: last, turns: out.turns, usage: out.usage, cost: out.cost, model,
-        tools: tools.map((t) => t.name), skipped,
+        blueprint: blueprint.ref(doc), tools: tools.map((t) => t.name), skipped,
     };
 }
 
-module.exports = { runLocal, exchangeModel, createMcpClient, handsFor, mcpText, inside, TOOLS_MCP_URL, DEFAULT_BUDGET };
+module.exports = { runLocal, fetchPinned, exchangeModel, createMcpClient, handsFor, mcpText, inside, TOOLS_MCP_URL, ACTOR_URL, DEFAULT_BUDGET };

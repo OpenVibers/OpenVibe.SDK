@@ -6,6 +6,7 @@
  *
  *   OPENVIBE_KEY=… openvibe-agent run ./ov-agent.json --text "Tidy the README" --input tone=friendly
  *   openvibe-agent check ./ov-agent.json          # is it valid, what will it ask, what runs here
+ *   openvibe-agent run bp_x@3 --text "…"          # a published version, exactly that one, from OpenVibe.Actor
  *
  * Without installing: npx -y --package=https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/vX.Y.Z openvibe-agent …
  * Exit status: 0 done, 1 the run stopped on an error or the budget, 2 bad usage or an invalid blueprint.
@@ -17,9 +18,12 @@ const blueprint = require('../src/agents/blueprint');
 const local = require('../src/agents/local');
 
 const USAGE = `Usage:
-  openvibe-agent run <ov-agent.json> [--text "what to do"] [--input name=value]… [--model ID]
+  openvibe-agent run <ov-agent.json | bp_…@N> [--text "what to do"] [--input name=value]… [--model ID]
                      [--budget-usd N] [--dir DIR] [--yes] [--json]
-  openvibe-agent check <ov-agent.json>
+  openvibe-agent check <ov-agent.json | bp_…@N>
+
+bp_…@N runs that published version and no other, read from OpenVibe.Actor (public or shared by link); a bare bp_…
+is refused, so what runs here never changes under you.
 
 The model: OpenVibe.Exchange with OPENVIBE_KEY (a developer key: https://openvibe.network/developers); --model picks one
 (default: the blueprint's exact pick, else "openvibe", the Exchange's own choice).
@@ -62,14 +66,22 @@ function asker() {
     });
 }
 
-async function main(argv) {
+/** The blueprint to run: a file here, else a published version by its address (deps.fetchImpl for tests). */
+async function loadDoc(file, deps) {
+    if (fs.existsSync(path.resolve(file)) || !/^bp_[A-Za-z0-9_-]+(@[^/\\.]*)?$/.test(file)) return { doc: readDoc(file), pinned: false };
+    const { doc } = await local.fetchPinned(file, { fetchImpl: deps.fetchImpl || globalThis.fetch });
+    return { doc, pinned: true };
+}
+
+async function main(argv, deps = {}) {
     let args;
     try { args = parseArgs(argv); } catch (e) { process.stderr.write(`${e.message}\n\n${USAGE}\n`); return 2; }
     const [cmd, file] = args._;
     if (args.help || !cmd) { process.stdout.write(`${USAGE}\n`); return args.help ? 0 : 2; }
     if (!['run', 'check'].includes(cmd) || !file) { process.stderr.write(`${USAGE}\n`); return 2; }
     let doc;
-    try { doc = readDoc(file); } catch (e) { process.stderr.write(`${e.message}\n`); return 2; }
+    let pinned = false;
+    try { ({ doc, pinned } = await loadDoc(file, deps)); } catch (e) { process.stderr.write(`${e.message}\n`); return 2; }
     const v = blueprint.validate(doc);
     if (!v.ok) { process.stderr.write(`${file} is not a valid blueprint:\n${v.errors.map((e) => `  ${e.at}: ${e.why}`).join('\n')}\n`); return 2; }
 
@@ -82,6 +94,7 @@ async function main(argv) {
         return 0;
     }
 
+    if (pinned && !args.json) process.stderr.write(`${doc.name || doc.id} · ${blueprint.ref(doc)}, from OpenVibe.Actor\n`);
     const ask = asker();
     const yesToAsk = args.yes ? ({ tool, hand, input }) => (hand === 'machine:shell' || tool === 'write_file' ? (ask ? ask({ tool, hand, input }) : false) : true) : ask;
     const log = args.json ? null : (line) => process.stderr.write(`${line}\n`);
@@ -111,4 +124,4 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
-module.exports = { main, parseArgs };
+module.exports = { main, parseArgs, loadDoc };
