@@ -115,11 +115,17 @@ function validAtResult(data, object, wallMs) {
         || typeof data.in_gap !== 'boolean'
         || !(data.revision === null || isRevision(data.revision))) return false;
     if (data.elapsed_ms === null || data.range === null) return data.elapsed_ms === null && data.range === null;
-    return data.in_gap === false && isOffset(data.elapsed_ms) && record(data.range)
+    if (!(data.in_gap === false && isOffset(data.elapsed_ms) && record(data.range)
         && exact(data.range, ['from_ms', 'to_ms', 'from', 'to'])
         && isOffset(data.range.from_ms) && isOffset(data.range.to_ms) && data.range.from_ms < data.range.to_ms
         && data.elapsed_ms >= data.range.from_ms && data.elapsed_ms < data.range.to_ms
-        && isIso(data.range.from) && isIso(data.range.to) && data.range.from < data.range.to;
+        && isIso(data.range.from) && isIso(data.range.to))) return false;
+    // A located answer is one calibrated group: the asked instant lies inside its wall span and sits
+    // exactly as far from the wall start as elapsed_ms does from from_ms. The two spans may differ in
+    // length (the wall clock is calibrated capture time), so only the offset is bound, not the lengths.
+    const wallFrom = Date.parse(data.range.from), wallTo = Date.parse(data.range.to);
+    return wallFrom < wallTo && wallMs >= wallFrom && wallMs < wallTo
+        && data.elapsed_ms - data.range.from_ms === wallMs - wallFrom;
 }
 function validMarker(m) {
     return exact(m, ['id', 'at_ms', 'kind'], ['at'])
@@ -286,28 +292,46 @@ function validSearchTrack(track) {
     if (!record(track) || !exact(track, ['available'], ['reason']) || typeof track.available !== 'boolean') return false;
     return track.available || (typeof track.reason === 'string' && track.reason.length > 0);
 }
-function validSearchMatch(match) {
-    if (!record(match) || !isOffset(match.at_ms)) return false;
+// A span match (transcript, sound) is a positive span inside the answer's window; a marker is one
+// instant in [from_ms, to_ms). Media clips spans to the window, so anything outside it is not this answer.
+function validSearchMatch(match, fromMs, toMs) {
+    if (!record(match) || !isOffset(match.at_ms) || match.at_ms < fromMs) return false;
+    const span = () => isOffset(match.end_ms) && match.at_ms < match.end_ms && match.end_ms <= toMs;
     if (match.kind === 'transcript') return exact(match, ['kind', 'at_ms', 'end_ms', 'text'])
-        && isOffset(match.end_ms) && typeof match.text === 'string' && match.text.length <= 160;
+        && span() && typeof match.text === 'string' && match.text.length <= 160;
     if (match.kind === 'sound') return exact(match, ['kind', 'at_ms', 'end_ms', 'label'])
-        && isOffset(match.end_ms) && typeof match.label === 'string' && match.label.length <= 160;
+        && span() && typeof match.label === 'string' && match.label.length <= 160;
     if (match.kind === 'marker') return exact(match, ['kind', 'at_ms', 'marker_kind'], ['label', 'title'])
+        && match.at_ms < toMs
         && (match.marker_kind === null || typeof match.marker_kind === 'string')
         && (match.label === undefined || (typeof match.label === 'string' && match.label.length <= 160))
         && (match.title === undefined || (typeof match.title === 'string' && match.title.length <= 160));
     return false;
 }
-function validSearch(data, object, q) {
+const SEARCH_MATCH_KIND = { transcript: 'transcript', sound: 'sound', marker: 'markers' };
+// The answer must be for the asked search: its window starts at the asked from (0 when unset), ends
+// at the asked to when one was given, spans at most 30 days, and holds at most the asked limit of
+// matches, of asked kinds only, in time order. A stale or reused answer fails one of these.
+function validSearch(data, object, query) {
     if (!exact(data, ['object_id', 'revision', 'query', 'from_ms', 'to_ms', 'tracks', 'matches', 'truncated'])) return false;
-    if (data.object_id !== object || !isRevision(data.revision) || data.query !== q) return false;
+    if (data.object_id !== object || !isRevision(data.revision) || data.query !== query.q) return false;
     if (!isOffset(data.from_ms) || !isOffset(data.to_ms) || data.to_ms < data.from_ms) return false;
-    if (typeof data.truncated !== 'boolean' || !Array.isArray(data.matches) || data.matches.length > 50) return false;
+    if (data.from_ms !== (query.from ?? 0) || (query.to !== undefined && data.to_ms !== query.to)) return false;
+    if (data.to_ms - data.from_ms > SEARCH_MAX_SPAN_MS) return false;
+    const limit = query.limit ?? 20;
+    const kinds = query.kinds === undefined ? SEARCH_KINDS : new Set(query.kinds.split(','));
+    if (typeof data.truncated !== 'boolean' || !Array.isArray(data.matches) || data.matches.length > limit
+        || (data.truncated && data.matches.length !== limit)) return false;
     if (!record(data.tracks) || !exact(data.tracks, ['transcript', 'sound', 'markers'])) return false;
-    return data.tracks.transcript && validSearchTrack(data.tracks.transcript)
+    let previousAt = -1;
+    for (const match of data.matches) {
+        if (!validSearchMatch(match, data.from_ms, data.to_ms) || !kinds.has(SEARCH_MATCH_KIND[match.kind])
+            || match.at_ms < previousAt) return false;
+        previousAt = match.at_ms;
+    }
+    return !!data.tracks.transcript && validSearchTrack(data.tracks.transcript)
         && validSearchTrack(data.tracks.sound) && validSearchTrack(data.tracks.markers)
-        && data.tracks.markers.available === true
-        && data.matches.every(validSearchMatch);
+        && data.tracks.markers.available === true;
 }
 function markerInput(marker) {
     if (!record(marker)) throw new TypeError('marker needs { at_ms, kind }');
@@ -423,7 +447,7 @@ function createTimelineClient(client, sourceId) {
             const query = searchQuery(opts);
             const response = await call({ path: `${base}/search`, query, signal });
             const data = readJson(response, 'timeline search');
-            if (!validSearch(data, source, query.q)) invalid(response, 'timeline search');
+            if (!validSearch(data, source, query)) invalid(response, 'timeline search');
             return data;
         },
     });
