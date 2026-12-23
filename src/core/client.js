@@ -17,6 +17,7 @@ const { startSpan, contextFromHeaders } = require('./trace');
 const { newIdempotencyKey, randomHex } = require('./ids');
 const { satisfies } = require('./semver');
 const { createFramesClient } = require('../frames');
+const { createClipsClient } = require('../clips');
 const { createTranscriptClient } = require('../transcript');
 const { createTimelineClient } = require('../timeline');
 
@@ -334,6 +335,8 @@ function build(cfg, shared, ctx) {
         request,
         /** Bind the Media on-demand frames API to one canonical object. */
         frames: (objectId) => createFramesClient(client, objectId),
+        /** Timeline clip jobs on Media: create one clip from a verified window, read it back by clip object ID. */
+        clips: () => createClipsClient(client),
         /** Bind the Media transcript, translated captions and audio events API to one canonical object. */
         transcript: (objectId) => createTranscriptClient(client, objectId),
         /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
