@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.239.0 — 2026-12-22
+
+- SDK timeline: events() verified event page reads (continuity) (#372)
+
 ## 0.238.0 — 2026-12-22
 
 - migrate: several processes starting together no longer deadlock on an index built concurrently (#418)
