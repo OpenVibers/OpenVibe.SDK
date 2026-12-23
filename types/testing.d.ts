@@ -178,3 +178,111 @@ export declare function createTestDb(opts?: {
 export declare function createTestValkey(opts?: { prefix?: string }): Valkey | null;
 export declare function pgAvailable(): boolean;
 export declare function valkeyAvailable(): boolean;
+
+/** What happened in one route x method x identity cell. */
+export type CrawlOutcome = 'answered' | 'refused' | 'timed_out' | 'unreadable' | 'missed';
+export interface CrawlIdentity {
+    /** Sent as Authorization: Bearer <token> unless headers already carry an Authorization header. */
+    token?: string;
+    /** Sent as the Cookie header unless headers already carry Cookie. */
+    cookie?: string;
+    /** Extra request headers; arrays are sent as repeated headers. */
+    headers?: Record<string, string | string[]>;
+}
+export interface CrawlRoute {
+    /** Uppercase HTTP method; router.all expands to GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS. */
+    method: string;
+    /** Full path template (mount prefix + route path), or the synthesized concrete path for a RegExp route. */
+    path: string;
+    /** Concrete paths generated from fixtures (empty when a required fixture is missing). */
+    paths: string[];
+    /** The original route path string, array element or RegExp source. */
+    source?: string;
+}
+export type CrawlFixtureValue = string | number | ReadonlyArray<string | number>;
+export interface CrawlFixtures {
+    /** Path parameter values (or arrays to try variants); a function answers per parameter name. */
+    params?: Record<string, CrawlFixtureValue> | ((name: string, route: CrawlRoute) => CrawlFixtureValue | undefined);
+    /** Query string or query parameters appended to every concrete path. */
+    query?: string | Record<string, string | number | boolean>;
+    /** Common headers for every request (identity headers win; write headers are applied too). */
+    headers?: Record<string, string>;
+    /** JSON body (or raw string) for writes; defaults to {}. */
+    body?: unknown | ((route: CrawlRoute, identity: string) => unknown);
+}
+export type CrawlSecrets = Record<string, string> | Record<string, Record<string, string>> | ((identity: string) => Record<string, string>);
+export interface CrawlWritesOptions {
+    /** Origin header on writes; defaults to the temporary server's own origin. */
+    origin?: string;
+    /** Extra headers on write requests. */
+    headers?: Record<string, string>;
+    /** Write body instead of fixtures.body; a function receives the route and identity name. */
+    body?: unknown | ((route: CrawlRoute, identity: string) => unknown);
+}
+export interface CrawlRoutesOptions {
+    /** Identity name -> bearer token string, { token, cookie, headers } or null/{} for anonymous. */
+    identities?: Record<string, string | CrawlIdentity | null>;
+    fixtures?: CrawlFixtures | Record<string, CrawlFixtureValue> | ((name: string, route: CrawlRoute) => CrawlFixtureValue | undefined);
+    /** Secret name -> value (global), identity -> secret names/values, or a per-identity function. Never returned by value. */
+    secrets?: CrawlSecrets;
+    /** true/undefined crawls writes with the site's Origin; false omits write methods; object configures them. */
+    writes?: boolean | CrawlWritesOptions;
+    /** Whole-request deadline in ms (default 2000). */
+    timeoutMs?: number;
+    /** SSE body byte limit before the stream is closed (default 65536). */
+    streamLimitBytes?: number;
+    /** SSE read time limit in ms before the stream is closed (default 250). */
+    streamLimitMs?: number;
+}
+export interface CrawlLeakDetail {
+    /** Secret name only; values never appear in the report. */
+    name: string;
+    where: 'body' | 'headers';
+}
+export interface CrawlRedirect {
+    /** Location header, redacted if it contained a secret value; null when missing. */
+    location: string | null;
+    /** Whether Location resolves to the app's own origin. */
+    sameOrigin: boolean;
+    /** Missing or unparseable Location (cell outcome unreadable). */
+    malformed: boolean;
+}
+export interface CrawlStream {
+    /** True when walking stopped at a byte/time limit rather than the server ending. */
+    bounded: boolean;
+    truncated: boolean;
+    bytes: number;
+}
+export interface CrawlCell {
+    identity: string;
+    method: string;
+    /** Route path template. */
+    route: string;
+    /** Concrete path requested, or null when the cell was not really asked. */
+    path: string | null;
+    outcome: CrawlOutcome;
+    status: number | null;
+    asked: boolean;
+    /** Leaked secret names only. */
+    leaks: string[];
+    leakDetails: CrawlLeakDetail[];
+    redirect: CrawlRedirect | null;
+    stream: CrawlStream | null;
+    error: string | null;
+}
+export interface CrawlRoutesReport {
+    /** True only when every cell was really asked (no missed cells); leaks/statuses are findings, not ok. */
+    ok: boolean;
+    routes: CrawlRoute[];
+    identities: string[];
+    cells: CrawlCell[];
+    /** Unique leaked secret names across all cells. */
+    leaked: string[];
+    /** Cells that were not really asked (outcome missed), also fails ok. */
+    missed: CrawlCell[];
+    failures: string[];
+    /** Throws the failures when !ok; returns the report when ok. */
+    assert(): CrawlRoutesReport;
+}
+/** Walk every mounted route x method of an Express 4 app as every identity, checking secrets and coverage. */
+export declare function crawlRoutes(app: unknown, options?: CrawlRoutesOptions): Promise<CrawlRoutesReport>;

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.237.0 — 2026-12-22
+
+- A Contracts pin re-copies the contract types it changed (#417)
+
+## 0.236.0 — 2026-12-22
+
+- account-data: a custom export reader can say which file it cut at the row limit (#400)
+
+## 0.235.0 — 2026-12-21
+
+- SDK timeline: at() wall-clock locator reads (plan-dvr) (#375)
+- SDK timeline: search() consent-aware object search client (media-brain) (#379)
+
+## 0.234.0 — 2026-12-21
+
+- SDK timeline: ranges() projection of the validated snapshot (plan-dvr) (#377)
+- SDK types: ranges-specific type assertion for the timeline projection (#394)
+- SDK connections client: linked accounts and per-site grants (restream B1) (#397)
+- SDK: the typed analytics query client (plan-analytics-1219 module 7) (#392)
+
 ## 0.233.0 — 2026-12-19
 
 - SDK: add live.broadcasts.signals timeline signal reads (R1219-0519-1) (#364)
