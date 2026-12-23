@@ -10,6 +10,7 @@ const { run, stubServer } = require('./helpers');
 const { createDb } = require('../src/db');
 const { signDeliveryHeaders } = require('../src/events');
 const { telemetrySchema } = require('../src/telemetry');
+const { validate } = require('openvibe-contracts');
 const { createAccountData, createNetworkSender, startSubscriptions, uncovered, ACCOUNT_DATA_SCHEMA, TOPICS } = require('../src/account-data');
 
 const A = 'usr_01JZ0000000000000000000AAA';
@@ -197,7 +198,7 @@ run([
             'toys_legacy.json': 'exported', 'toys_sorted.json': 'exported', 'toys_keyed.json': 'exported', 'toys_opaque.json': 'incompatible',
             'telemetry.json': 'absent',
         });
-        assert.deepEqual(part.truncated, ['toys_legacy.json', 'toys_sorted.json', 'toys_keyed.json']);
+        assert.deepEqual(part.truncated, ['toys_legacy.json', 'toys_sorted.json', 'toys_keyed.json', 'toys_opaque.json'], 'the left-out file holding the person\'s rows is named');
         assert.ok(!JSON.stringify(part).includes('staff only'), 'the ceiling holds under the fallback order');
         assert.ok(warned.some((m) => /toys_sorted\.json ordered by label: the installed toys_sorted cannot sort the order column details/.test(m)));
         assert.ok(warned.some((m) => /toys_opaque\.json left out of the export: .*no column it can be ordered by/.test(m)));
@@ -208,6 +209,37 @@ run([
         assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
         assert.deepEqual(calls[0].body.files.map((f) => f.name), ['toys_legacy.json', 'toys_sorted.json', 'toys_keyed.json']);
         assert.equal((await db.value('SELECT outcome FROM account_data_events WHERE id = $1', [EXP])).tables['toys_opaque.json'], 'incompatible');
+        await stub.close();
+        await db.close();
+    }],
+
+    ['the fallback order never uses a column the list leaves out, and a left-out file holding the person\'s rows is named incomplete', async () => {
+        // No created_at, no key, no order configured: the hidden risk_score comes first, the approved label second.
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE toys (owner TEXT, risk_score INT, label TEXT);
+            CREATE TABLE toys_gone (owner TEXT, internal_note TEXT);
+            CREATE TABLE toys_moved (id TEXT, internal_note TEXT);
+            CREATE TABLE toys_none (owner TEXT, internal_note TEXT)`);
+        await db.exec(`INSERT INTO toys VALUES ('${A}', 1, 'a'), ('${A}', 9, 'b'), ('${A}', 5, 'c'), ('${B}', 7, 'theirs');
+            INSERT INTO toys_gone VALUES ('${A}', 'staff only'); INSERT INTO toys_moved VALUES ('m1', 'staff only');
+            INSERT INTO toys_none VALUES ('${B}', 'staff only')`);
+        const accountData = createAccountData({
+            db, service: 'toys', log: quiet, rowLimit: 2,
+            tables: ['toys', 'toys_gone', 'toys_moved', 'toys_none'].map((table) => ({ table, subject: 'owner', columns: ['label'] })),
+        });
+        const { part, tables } = await accountData.exportReport(A);
+        assert.deepEqual(part.files, [{ name: 'toys.json', content: [{ label: 'c' }, { label: 'b' }] }],
+            'ordered and cut by the exported label, never by the hidden risk_score (which would give b, c)');
+        assert.deepEqual(tables, { 'toys.json': 'exported', 'toys_gone.json': 'incompatible', 'toys_moved.json': 'incompatible', 'toys_none.json': 'incompatible', 'telemetry.json': 'absent' });
+        assert.deepEqual(part.truncated, ['toys.json', 'toys_gone.json', 'toys_moved.json'],
+            'the person\'s rows left out are named; a table that cannot tell is named; one with none of theirs is not');
+        assert.ok(!JSON.stringify(part).includes('staff only') && !JSON.stringify(part).includes('theirs'));
+
+        await accountData.ensureSchema();
+        const { stub, calls, send } = await network();
+        assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
+        assert.deepEqual(calls[0].body, part, 'the part sent is the one reported');
+        assert.equal(validate('network.account-export-part@1', calls[0].body).valid, true, 'still network.account-export-part@1');
         await stub.close();
         await db.close();
     }],
@@ -236,7 +268,7 @@ run([
         const { part, tables } = await accountData.exportReport(A);
         assert.deepEqual(seen, [1], 'the reader gets the row limit');
         assert.deepEqual(part.files, [{ name: 'toys.json', content: [{ label: 'new ball' }] }, { name: 'boxes.json', content: [{ box: 1 }] }], 'flag stripped, approved fields only');
-        assert.deepEqual(part.truncated, ['toys.json', 'boxes.json'], 'both cuts named');
+        assert.deepEqual(part.truncated, ['toys.json', 'toys_other.json', 'boxes.json'], 'both cuts and the left-out file named');
         assert.deepEqual(tables, { 'toys.json': 'exported', 'toys_other.json': 'incompatible', 'telemetry.json': 'absent' }, 'statuses cover the table map');
         assert.ok(!JSON.stringify(part).includes('staff only'));
 
@@ -247,7 +279,7 @@ run([
         assert.equal(await db.maybe('SELECT id FROM account_data_events WHERE id = $1', [EXP]), null, 'and records nothing, so Events redelivers');
         shape = 'flag';
         assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
-        assert.deepEqual(calls[0].body.truncated, ['toys.json', 'boxes.json']);
+        assert.deepEqual(calls[0].body.truncated, ['toys.json', 'toys_other.json', 'boxes.json']);
         const outcome = await db.value('SELECT outcome FROM account_data_events WHERE id = $1', [EXP]);
         assert.deepEqual(outcome, { result: 'exported', files: 2, tables: { 'toys.json': 'exported', 'toys_other.json': 'incompatible', 'telemetry.json': 'absent' } });
         await stub.close();

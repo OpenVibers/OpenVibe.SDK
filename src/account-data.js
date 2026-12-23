@@ -33,7 +33,7 @@
  *            or any other non-list is refused when the map is made; leaving `columns` out is the only way to export
  *            every column.
  *   order    the export order column (default: created_at when the table has it, else the primary key, else the first
- *            column ORDER BY accepts); when the installed schema lacks it or cannot sort it (json, xml, an array), the
+ *            exported column ORDER BY accepts, never one the columns list leaves out); when the installed schema lacks it or cannot sort it (json, xml, an array), the
  *            export uses the default order rather than failing. The primary key breaks ties, so the cut is stable. A
  *            table with no column that can be sorted is left out with the status 'incompatible'.
  *   erase    'delete' (default)
@@ -58,8 +58,10 @@
  *
  * exportReport(subject) → { part, tables } is exportPart() with a status per export file: 'exported', 'empty' (no rows
  * for the person), 'absent' (the table is not made yet, a legitimate not-yet-shipped table) or 'incompatible' (the
- * subject column or every listed column is missing, or no column can be sorted, so nothing is sent for that file). apply() keeps those statuses with the export
- * in account_data_events; the part itself stays network.account-export-part@1 as it was.
+ * subject column or every listed column is missing, or no column can be sorted, so nothing is sent for that file). An
+ * 'incompatible' file whose table holds rows of the person (or has no subject column to tell) is named in the part's
+ * truncated list, a dataset incomplete in this part, so the README does not report it whole. apply() keeps those
+ * statuses with the export in account_data_events; the part itself stays network.account-export-part@1 as it was.
  *
  * Telemetry is handled once here, for every service: when the telemetry table (telemetry_samples) exists and the
  * service's table map does not list it, that person's samples are exported as telemetry.json (at, service, operation,
@@ -209,14 +211,16 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
     }
 
     /**
-     * The export order: the configured column, else created_at, else the primary key, else the first other column that
-     * can be sorted, else the subject column; each only when the installed schema has it with a type ORDER BY accepts.
+     * The export order: the configured column, else created_at, else the primary key, else the first exported column
+     * that can be sorted, else the subject column; each only when the installed schema has it with a type ORDER BY accepts.
      * Sortable primary-key columns follow as tie-breakers, so the cut at rowLimit is the same on every read. Null when
      * nothing in the table can be sorted.
      */
-    function orderOf(e, cols) {
+    function orderOf(e, cols, list) {
         const ok = (c) => c && cols.sortable.has(c);
-        const first = [e.order, 'created_at', ...cols.key, ...cols.filter((c) => c !== e.subject), e.subject].find(ok);
+        // The last-resort column comes from the exported ones only: ordering (and cutting at rowLimit) by a column the
+        // list leaves out would tell the person how their rows rank on a field they may not read.
+        const first = [e.order, 'created_at', ...cols.key, ...list.filter((c) => c !== e.subject), e.subject].find(ok);
         if (!first) return null;
         return [first, ...cols.key.filter((c) => ok(c) && c !== first)];
     }
@@ -239,18 +243,26 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             if (!cols) { tables[e.file] = 'absent'; continue; }
             // The allowlist is a ceiling: what survives the installed schema is exported, and nothing more, ever.
             const list = e.columns ? e.columns.filter((c) => cols.includes(c)) : cols;
-            if (!cols.includes(e.subject) || !list.length) {
+            // A file left out as incompatible is a dataset this part does not carry: when the table holds rows of the
+            // person (or cannot say, having no subject column) its name joins the truncated list, so the README says the
+            // part is incomplete there instead of `truncated: []` reporting it whole (network.account-export-part@1).
+            const leaveOut = async (why) => {
                 tables[e.file] = 'incompatible';
-                log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} lacks ${list.length ? 'the subject column' : 'every listed column'}`);
+                log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} ${why}`);
+                const held = !cols.includes(e.subject)
+                    || await db.maybe(`SELECT 1 AS held FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) LIMIT 1`, [formsOf(e, [subject])]);
+                if (held) truncated.push(e.file);
+            };
+            if (!cols.includes(e.subject) || !list.length) {
+                await leaveOut(`lacks ${list.length ? 'the subject column' : 'every listed column'}`);
                 continue;
             }
             // A configured order column the installed schema lacks or cannot sort (an older or newer schema) falls back to
             // created_at, the key or another sortable column, so the approved fields still go out instead of the whole export
             // failing on the SELECT; a table with nothing sortable is left out as incompatible and the other files still go.
-            const order = orderOf(e, cols);
+            const order = orderOf(e, cols, list);
             if (!order) {
-                tables[e.file] = 'incompatible';
-                log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} has no column it can be ordered by`);
+                await leaveOut('has no column it can be ordered by');
                 continue;
             }
             if (e.order && order[0] !== e.order) log.warn(`[AccountData] ${service}: ${e.file} ordered by ${order[0]}: the installed ${e.table} ${cols.includes(e.order) ? 'cannot sort' : 'lacks'} the order column ${e.order}`);
