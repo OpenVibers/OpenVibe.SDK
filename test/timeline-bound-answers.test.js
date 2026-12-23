@@ -42,6 +42,12 @@ async function run(sdk, label) {
     assert.deepStrictEqual(await timeline.at(T0 + 5000), drifted, `${label}: a drifted calibrated group is a real answer`);
     reply = { ...drifted, at: ISO(T0), elapsed_ms: 0 };
     assert.deepStrictEqual((await timeline.at(T0)).elapsed_ms, 0, `${label}: the group start belongs to the group`);
+    // Media's answer for the last wall millisecond of a group whose ends round from 90 kHz ticks apart:
+    // anchor at tick 45, group ticks [45, 90018) is elapsed [1, 1000) over wall [T0, T0 + 1000).
+    const rounded = { object_id: OBJECT, at: ISO(T0 + 999), elapsed_ms: 1000, in_gap: false,
+        range: { from_ms: 1, to_ms: 1000, from: ISO(T0), to: ISO(T0 + 1000) }, revision: 5 };
+    reply = rounded;
+    assert.deepStrictEqual(await timeline.at(T0 + 999), rounded, `${label}: the last wall millisecond of a rounded group is a real answer`);
 
     for (const [why, body, at] of [
         ['elapsed offset differs from the wall offset', { ...drifted, elapsed_ms: 5040 }, T0 + 5000],
@@ -49,6 +55,8 @@ async function run(sdk, label) {
         ['the asked instant is before the wall span', { ...drifted, at: ISO(T0 - 1), elapsed_ms: 0 }, T0 - 1],
         ['the asked instant is at the wall end', { ...drifted, at: ISO(T0 + 9040), elapsed_ms: 8999,
             range: { ...drifted.range, from: ISO(T0 + 41) } }, T0 + 9040],
+        ['elapsed past the group end', { ...rounded, at: ISO(T0 + 1000), elapsed_ms: 1001,
+            range: { ...rounded.range, to: ISO(T0 + 1001) } }, T0 + 1000],
         ['a reversed wall span', { ...drifted, range: { ...drifted.range, from: ISO(T0 + 9040), to: ISO(T0) } }, T0 + 5000],
         ['an empty wall span', { ...drifted, range: { ...drifted.range, to: ISO(T0) } }, T0 + 5000],
     ]) {
@@ -61,6 +69,12 @@ async function run(sdk, label) {
     reply = { ...search, from_ms: 0, to_ms: 12345, matches: [] };
     assert.strictEqual((await timeline.search({ q: 'launch' })).to_ms, 12345, `${label}: an unset to lets Media pick the end`);
 
+    // Media keeps a transcript segment or sound event whose start equals its end (or rounds to it).
+    const empty = { ...search, tracks: { ...search.tracks, sound: { available: true } }, matches: [
+        { kind: 'transcript', at_ms: 2000, end_ms: 2000, text: 'launch' }, { kind: 'sound', at_ms: 4000, end_ms: 4000, label: 'launch' }] };
+    reply = empty;
+    assert.deepStrictEqual(await timeline.search({ ...asked, kinds: undefined }), empty, `${label}: an empty span inside the window is a real match`);
+
     const m = search.matches;
     for (const [why, body] of [
         ['a window that starts elsewhere', { ...search, from_ms: 0 }],
@@ -69,7 +83,8 @@ async function run(sdk, label) {
         ['truncated with room left', { ...search, matches: m.slice(0, 2), truncated: true }],
         ['a kind that was not asked', { ...search, matches: [{ kind: 'sound', at_ms: 2000, end_ms: 2500, label: 'launch' }] }],
         ['matches out of time order', { ...search, matches: [m[1], m[0]] }],
-        ['an empty span', { ...search, matches: [{ ...m[0], end_ms: 1000 }] }],
+        ['an empty span at the window end', { ...search, matches: [{ ...m[2], at_ms: 61000, end_ms: 61000 }] }],
+        ['an empty span at the window start', { ...search, matches: [{ ...m[0], end_ms: 1000 }] }],
         ['a reversed span', { ...search, matches: [{ ...m[0], at_ms: 3400, end_ms: 1200 }] }],
         ['a span before the window', { ...search, matches: [{ ...m[0], at_ms: 999 }] }],
         ['a span past the window', { ...search, matches: [{ ...m[2], end_ms: 61001 }] }],

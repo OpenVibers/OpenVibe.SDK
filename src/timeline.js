@@ -118,11 +118,12 @@ function validAtResult(data, object, wallMs) {
     if (!(data.in_gap === false && isOffset(data.elapsed_ms) && record(data.range)
         && exact(data.range, ['from_ms', 'to_ms', 'from', 'to'])
         && isOffset(data.range.from_ms) && isOffset(data.range.to_ms) && data.range.from_ms < data.range.to_ms
-        && data.elapsed_ms >= data.range.from_ms && data.elapsed_ms < data.range.to_ms
+        && data.elapsed_ms >= data.range.from_ms && data.elapsed_ms <= data.range.to_ms
         && isIso(data.range.from) && isIso(data.range.to))) return false;
     // A located answer is one calibrated group: the asked instant lies inside its wall span and sits
-    // exactly as far from the wall start as elapsed_ms does from from_ms. The two spans may differ in
-    // length (the wall clock is calibrated capture time), so only the offset is bound, not the lengths.
+    // exactly as far from the wall start as elapsed_ms does from from_ms. Media rounds the elapsed and
+    // the wall ends of a group from ticks separately, so the wall span can be a millisecond longer and
+    // the last wall millisecond then lands on to_ms itself; only the offset is bound, not the lengths.
     const wallFrom = Date.parse(data.range.from), wallTo = Date.parse(data.range.to);
     return wallFrom < wallTo && wallMs >= wallFrom && wallMs < wallTo
         && data.elapsed_ms - data.range.from_ms === wallMs - wallFrom;
@@ -292,17 +293,18 @@ function validSearchTrack(track) {
     if (!record(track) || !exact(track, ['available'], ['reason']) || typeof track.available !== 'boolean') return false;
     return track.available || (typeof track.reason === 'string' && track.reason.length > 0);
 }
-// A span match (transcript, sound) is a positive span inside the answer's window; a marker is one
-// instant in [from_ms, to_ms). Media clips spans to the window, so anything outside it is not this answer.
+// A span match (transcript, sound) starts in [from_ms, to_ms) and ends after from_ms, at or after its start
+// and at most to_ms; a marker is one instant in [from_ms, to_ms). Media clips spans to the window, so
+// anything outside it is not this answer. A span may be empty: Media keeps a segment whose start equals
+// its end (or that rounds to one millisecond), and it matches like any other.
 function validSearchMatch(match, fromMs, toMs) {
-    if (!record(match) || !isOffset(match.at_ms) || match.at_ms < fromMs) return false;
-    const span = () => isOffset(match.end_ms) && match.at_ms < match.end_ms && match.end_ms <= toMs;
+    if (!record(match) || !isOffset(match.at_ms) || match.at_ms < fromMs || match.at_ms >= toMs) return false;
+    const span = () => isOffset(match.end_ms) && match.at_ms <= match.end_ms && match.end_ms > fromMs && match.end_ms <= toMs;
     if (match.kind === 'transcript') return exact(match, ['kind', 'at_ms', 'end_ms', 'text'])
         && span() && typeof match.text === 'string' && match.text.length <= 160;
     if (match.kind === 'sound') return exact(match, ['kind', 'at_ms', 'end_ms', 'label'])
         && span() && typeof match.label === 'string' && match.label.length <= 160;
     if (match.kind === 'marker') return exact(match, ['kind', 'at_ms', 'marker_kind'], ['label', 'title'])
-        && match.at_ms < toMs
         && (match.marker_kind === null || typeof match.marker_kind === 'string')
         && (match.label === undefined || (typeof match.label === 'string' && match.label.length <= 160))
         && (match.title === undefined || (typeof match.title === 'string' && match.title.length <= 160));
