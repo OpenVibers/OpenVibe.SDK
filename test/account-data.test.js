@@ -335,17 +335,53 @@ run([
             CREATE TABLE plain (id TEXT)`);
         await db.exec(telemetrySchema());
         assert.deepEqual(await uncovered(db, {
-            tables: ['plans'],
+            tables: [{ table: 'plans', subject: 'owner' }],
             taskKeyed: ['scan_tasks'],
             exempt: { account_data_events: 'the ledger of requests itself' },
         }), ['members', 'mixed', 'notes', 'orders'], 'telemetry_samples covered, author not person-shaped, one entry per table');
         assert.deepEqual(await uncovered(db, {
-            tables: ['plans', { table: 'notes' }, 'orders', 'members', 'mixed'],
+            tables: [{ table: 'plans', subject: 'owner' }, { table: 'notes', handles: ['created_by'] }, { table: 'orders', subject: 'user_id' },
+                { table: 'members', subject: 'person' }, { table: 'mixed', handles: ['owner', 'subject'] }],
             taskKeyed: ['scan_tasks'],
             exempt: { account_data_events: 'the ledger of requests itself' },
         }), [], 'every person table covered');
-        await assert.rejects(uncovered(db, { tables: ['plans'], exempt: { notes: '' } }), /needs a reason/);
+        await assert.rejects(uncovered(db, { tables: [{ table: 'plans', subject: 'owner' }], exempt: { notes: '' } }), /needs a reason/);
         await assert.rejects(uncovered(db, { tables: 'plans' }), /must be an array/);
+        await db.close();
+    }],
+
+    ['uncovered(): a table the service\'s own code handles names its owner columns, and a bare name covers nothing', async () => {
+        const db = createDb({ pglite: true });
+        // Toy tables only: a two-role table, a role outside the common names, one with no person column at all.
+        await db.exec(`CREATE TABLE swaps (id TEXT, owner TEXT, created_by TEXT, note TEXT);
+            CREATE TABLE trades (id TEXT, buyer_id TEXT, amount INT);
+            CREATE TABLE notes (id TEXT, owner TEXT, body TEXT);
+            CREATE TABLE plain (id TEXT, body TEXT)`);
+        const check = (tables) => uncovered(db, { tables });
+        // A bare name proved nothing about which columns anyone handles: refused, with the fix in the message.
+        await assert.rejects(check(['swaps']), /tables entry "swaps" is a bare name; say which owner columns .* handles: \['owner'\]/);
+        await assert.rejects(check([{ table: 'swaps' }]), /bare name/);
+        await assert.rejects(check([{ table: 'swaps', handles: [] }]), /handles must list the owner columns/);
+        await assert.rejects(check([{ table: 'swaps', handles: 'owner' }]), /handles must list the owner columns/);
+        await assert.rejects(check([{ table: 'swaps', handles: ['Owner'] }]), /not a plain identifier/);
+        await assert.rejects(check([{ table: 'swaps', subject: 'owner', handles: ['owner'] }]), /both subject and handles/);
+        // Both person roles named: covered. One of them left unsaid: the table is reported, not covered by its name.
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner', 'created_by'] }, { table: 'notes', subject: 'owner' }]), []);
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner'] }, { table: 'notes', subject: 'owner' }]), ['swaps']);
+        // Two entries for one table add up, and a table map entry's subject counts as said.
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner'] }, { table: 'swaps', handles: ['created_by'] }, { table: 'notes', subject: 'owner' }]), []);
+        assert.deepEqual(await check([{ table: 'swaps', subject: 'owner' }, { table: 'swaps', handles: ['created_by'] }, { table: 'notes', subject: 'owner' }]), []);
+        // A column the table does not have (misspelt, or dropped by a migration) is reported, even on a table with no
+        // common person column; a role outside the common names is fine once the table has it.
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner', 'created_by', 'creator'] }, { table: 'notes', subject: 'owner' }]), ['swaps']);
+        assert.deepEqual(await check([{ table: 'trades', handles: ['seller_id'] }, { table: 'swaps', handles: ['owner', 'created_by'] }, { table: 'notes', subject: 'owner' }]), ['trades']);
+        assert.deepEqual(await check([{ table: 'trades', handles: ['buyer_id'] }, { table: 'swaps', handles: ['owner', 'created_by'] }, { table: 'notes', subject: 'owner' }]), []);
+        // A table not made yet is benign; one with no person column is never reported.
+        assert.deepEqual(await check([{ table: 'not_shipped', handles: ['owner'] }, { table: 'plain', subject: 'owner' }, { table: 'swaps', handles: ['owner', 'created_by'] }, { table: 'notes', subject: 'owner' }]), []);
+        // A person column added later turns a handled table red until the code handles it and says so.
+        await db.exec('ALTER TABLE notes ADD COLUMN updated_by TEXT; ALTER TABLE swaps ADD COLUMN user_id TEXT');
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner', 'created_by'] }, { table: 'notes', subject: 'owner' }]), ['swaps']);
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner', 'created_by', 'user_id'] }, { table: 'notes', subject: 'owner' }]), []);
         await db.close();
     }],
 

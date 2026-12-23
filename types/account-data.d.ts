@@ -50,8 +50,12 @@ export function createAccountData(opts: {
 }): AccountData;
 export function createNetworkSender(opts: { networkInternalUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch; timeoutMs?: number }): NetworkSend;
 export interface UncoveredOptions {
-    /** The service's table map, as entries or bare table names. */
-    tables?: (string | Pick<AccountDataTable, 'table'>)[];
+    /**
+     * The service's table map entries ({ table, subject }) and the tables its own code handles, each with the owner
+     * columns it handles: covered only while the table has every one and every person column it has is named. A bare
+     * name throws.
+     */
+    tables?: (Pick<AccountDataTable, 'table' | 'subject'> | { table: string; handles: string[] })[];
     /** Tables whose person column is a task's key; their rows go with the task, not the account. */
     taskKeyed?: string[];
     /** Tables left out on purpose, each with the reason. */
