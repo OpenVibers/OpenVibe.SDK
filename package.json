@@ -463,6 +463,12 @@
       "import": "./esm/timeline.mjs",
       "default": "./src/timeline.js"
     },
+    "./clips": {
+      "types": "./types/clips.d.ts",
+      "browser": "./src/clips.js",
+      "import": "./esm/clips.mjs",
+      "default": "./src/clips.js"
+    },
     "./menu": {
       "types": "./types/menu.d.ts",
       "browser": null,
