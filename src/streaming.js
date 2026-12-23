@@ -295,11 +295,12 @@ const MAX_CAPABILITIES_BYTES = 256 * 1024;
  * offers a reader, so a hostile or broken server cannot make the client
  * buffer an arbitrarily large document before the entry caps apply.
  */
-async function readCappedJson(res) {
+async function readCappedJson(res, onReader) {
     const declared = res.headers && typeof res.headers.get === 'function' ? Number(res.headers.get('content-length')) : NaN;
     if (Number.isFinite(declared) && declared > MAX_CAPABILITIES_BYTES) throw capError('response too large');
     if (res.body && typeof res.body.getReader === 'function') {
         const reader = res.body.getReader();
+        if (onReader) onReader(reader);
         const decoder = new TextDecoder();
         let total = 0;
         const parts = [];
@@ -359,9 +360,12 @@ async function capabilities(origin, { fetchImpl, timeoutMs = 10000 } = {}) {
     const doFetch = fetchImpl || globalThis.fetch;
     if (typeof doFetch !== 'function') throw capError('no fetch implementation available');
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    let doc;
-    try {
+    // The deadline is enforced here, not delegated to the transport: a fetch,
+    // reader, text() or json() that ignores the abort signal must not keep the
+    // call open past timeoutMs, and whatever it produces afterwards is dropped.
+    let reader = null;
+    let expired = false;
+    const work = (async () => {
         const res = await doFetch(url.origin + CAPABILITIES_PATH, {
             method: 'GET',
             headers: { accept: 'application/json' },
@@ -369,11 +373,33 @@ async function capabilities(origin, { fetchImpl, timeoutMs = 10000 } = {}) {
             redirect: 'manual',
             ...(controller ? { signal: controller.signal } : {}),
         });
+        if (expired) throw capError('deadline exceeded');
         if (!res || typeof res.ok !== 'boolean') throw capError('fetch returned no response');
         if (!res.ok) throw new Error(`streaming.capabilities: HTTP ${res.status}`);
-        doc = await readCappedJson(res);
-    } finally {
-        if (timer) clearTimeout(timer);
+        return readCappedJson(res, (r) => {
+            reader = r;
+            if (expired) { try { Promise.resolve(r.cancel()).catch(() => {}); } catch { /* best effort */ } }
+        });
+    })();
+    let doc;
+    if (timeoutMs > 0) {
+        let timer;
+        const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                expired = true;
+                if (controller) controller.abort();
+                if (reader) { try { Promise.resolve(reader.cancel()).catch(() => {}); } catch { /* best effort */ } }
+                reject(capError(`deadline of ${timeoutMs}ms exceeded`));
+            }, timeoutMs);
+        });
+        work.catch(() => {}); // a late failure after the deadline is not an unhandled rejection
+        try {
+            doc = await Promise.race([work, deadline]);
+        } finally {
+            clearTimeout(timer);
+        }
+    } else {
+        doc = await work;
     }
     return validateCapabilities(doc);
 }

@@ -72,7 +72,7 @@ const fetchImpl = async (url, init) => {
             init.signal.addEventListener('abort', () => { clearTimeout(t); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); });
         }),
     });
-    await assert.rejects(capabilities('https://live.example.test', { fetchImpl: slowJson, timeoutMs: 7 }), /not JSON|abort/i);
+    await assert.rejects(capabilities('https://live.example.test', { fetchImpl: slowJson, timeoutMs: 7 }), /deadline/);
     // A streamed byte cap bounds the body before parsing: an oversized stream (or text) rejects as too large,
     // while a legitimately chunked small document still validates.
     const enc = new TextEncoder();
@@ -90,6 +90,39 @@ const fetchImpl = async (url, init) => {
     assert.deepEqual(await capabilities('https://live.example.test', { fetchImpl: async () => chunked(JSON.stringify(own), 17) }), own);
     await assert.rejects(capabilities('https://live.example.test', { fetchImpl: async () => chunked('x'.repeat(300 * 1024), 65536) }), /too large/);
     await assert.rejects(capabilities('https://live.example.test', { fetchImpl: async () => ({ ok: true, status: 200, text: async () => 'x'.repeat(300 * 1024) }) }), /too large/);
+
+    // deadline-independent-transport-decoder: the deadline does not rely on the transport honouring the
+    // abort signal. Each phase below ignores the signal and settles with a valid document at 60 ms; under
+    // a 7 ms timeout the call must reject at its deadline and the late result must be dropped.
+    const late = (value) => new Promise((resolve) => setTimeout(() => resolve(value()), 60));
+    const doc = () => JSON.parse(JSON.stringify(own));
+    let cancelled = 0;
+    const inert = {
+        fetch: async () => late(() => ({ ok: true, status: 200, json: async () => doc() })),
+        json: async () => ({ ok: true, status: 200, json: () => late(doc) }),
+        text: async () => ({ ok: true, status: 200, text: () => late(() => JSON.stringify(own)) }),
+        reader: async () => ({
+            ok: true, status: 200,
+            body: { getReader: () => {
+                let sent = false;
+                return {
+                    read: () => sent ? Promise.resolve({ done: true, value: undefined })
+                        : late(() => { sent = true; return { done: false, value: enc.encode(JSON.stringify(own)) }; }),
+                    cancel: async () => { cancelled++; },
+                };
+            } },
+        }),
+    };
+    for (const [phase, impl] of Object.entries(inert)) {
+        let settled = null;
+        const call = capabilities('https://live.example.test', { fetchImpl: impl, timeoutMs: 7 })
+            .then((v) => { settled = { ok: v }; }, (e) => { settled = { err: e }; });
+        await late(() => null); // let the inert phase produce its late result
+        await call;
+        assert.ok(settled.err, `${phase}: an inert ${phase} phase must not complete past the deadline`);
+        assert.match(String(settled.err.message), /deadline/, `${phase}: rejects as a deadline, not a late success`);
+    }
+    assert.equal(cancelled, 1, 'the inert body reader is cancelled at the deadline');
 
     console.log('streaming-capabilities: all checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });
