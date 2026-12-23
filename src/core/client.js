@@ -301,11 +301,18 @@ function build(cfg, shared, ctx) {
                 continue;
             }
             const { res, data } = out;
-            if (res.status === 401 && !reauthed && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
-                reauthed = true;     // a rejected token was never acted on: refresh it and try once more
-                throwIfAborted(opts.signal, meta, 'token refresh');
-                await boundedPrep(cfg.invalidateToken({ service, audience, ...(scope !== undefined ? { scope } : {}) }), deadline, opts.signal, meta, 'token refresh');
-                continue;
+            if (res.status === 401 && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
+                // Every refusal drops the token it refused, so no later request starts with it; only the first is tried once more.
+                const invalidated = Promise.resolve().then(() => cfg.invalidateToken({ service, audience, ...(scope !== undefined ? { scope } : {}) }));
+                invalidated.catch(() => {});      // observed here too: an aborted call below never waits for it
+                if (!reauthed) {
+                    reauthed = true;     // a rejected token was never acted on: refresh it and try once more
+                    throwIfAborted(opts.signal, meta, 'token refresh');
+                    await boundedPrep(invalidated, deadline, opts.signal, meta, 'token refresh');
+                    continue;
+                }
+                // Retries exhausted: the caller gets the 401 below, whether or not the cache could be told.
+                await boundedPrep(invalidated, deadline, opts.signal, meta, 'token refresh').catch(() => {});
             }
             const retryable = RETRY_STATUS.has(res.status);
             if (!res.ok && retryable && canRetry && attempt < retries) {
