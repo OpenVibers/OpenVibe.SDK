@@ -69,7 +69,9 @@
     },
     "analytics": {
       "object": [
-        "collect"
+        "collect",
+        "forService",
+        "report"
       ]
     },
     "auth": {
@@ -246,6 +248,7 @@
         "createEventsClient",
         "createPgInbox",
         "createPgOutbox",
+        "createPgWaits",
         "createServiceOutbox",
         "inboxSchema",
         "outboxSchema",
@@ -255,7 +258,8 @@
         "signDeliveryHeaders",
         "signDeliveryV2",
         "verifyDelivery",
-        "verifyDeliveryV2"
+        "verifyDeliveryV2",
+        "waitsSchema"
       ]
     },
     "feed": {
@@ -901,7 +905,9 @@
     "tokensPerSecond": "function"
   },
   "openvibe-sdk/analytics": {
-    "collect": "function"
+    "collect": "function",
+    "forService": "function",
+    "report": "function"
   },
   "openvibe-sdk/analytics-query": {
     "createAnalyticsQueryClient": "function"
@@ -1307,6 +1313,7 @@
     "createEventsClient": "function",
     "createPgInbox": "function",
     "createPgOutbox": "function",
+    "createPgWaits": "function",
     "createServiceOutbox": "function",
     "inboxSchema": "function",
     "outboxSchema": "function",
@@ -1316,7 +1323,8 @@
     "signDeliveryHeaders": "function",
     "signDeliveryV2": "function",
     "verifyDelivery": "function",
-    "verifyDeliveryV2": "function"
+    "verifyDeliveryV2": "function",
+    "waitsSchema": "function"
   },
   "openvibe-sdk/exchange": {
     "DEFAULT_PATHS": {
@@ -1970,6 +1978,7 @@
       ]
     },
     "DEFAULT_TOOLS_SATELLITES": "array",
+    "crawlRoutes": "function",
     "createMockPlatform": "function",
     "createTestDb": "function",
     "createTestValkey": "function",
