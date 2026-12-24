@@ -81,6 +81,8 @@ const ENTRIES = {
     'db.mjs': '../src/db/index.js',
     'valkey.mjs': '../src/valkey.js',
     'cache.mjs': '../src/cache.js',
+    'job-inputs.mjs': '../src/job-inputs.js',
+    'timed-pieces.mjs': '../src/timed-pieces.js',
     'queue.mjs': '../src/queue.js',
     'pubsub.mjs': '../src/pubsub.js',
     'chat.mjs': '../src/chat.js',
