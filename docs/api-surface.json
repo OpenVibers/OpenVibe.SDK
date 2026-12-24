@@ -70,6 +70,7 @@
     "analytics": {
       "object": [
         "collect",
+        "forService",
         "report"
       ]
     },
@@ -152,6 +153,11 @@
         "verifyDiscord",
         "verifySlack",
         "verifyTelegram"
+      ]
+    },
+    "clips": {
+      "object": [
+        "createClipsClient"
       ]
     },
     "codes": {
@@ -910,6 +916,7 @@
   },
   "openvibe-sdk/analytics": {
     "collect": "function",
+    "forService": "function",
     "report": "function"
   },
   "openvibe-sdk/analytics-query": {
@@ -1077,6 +1084,9 @@
     "run": "function",
     "severityOf": "function",
     "urlsOf": "function"
+  },
+  "openvibe-sdk/clips": {
+    "createClipsClient": "function"
   },
   "openvibe-sdk/code-mode": {
     "LIMITS": {
@@ -1751,6 +1761,9 @@
   },
   "openvibe-sdk/reviews": {
     "createReviewsClient": "function"
+  },
+  "openvibe-sdk/routes": {
+    "createRoutes": "function"
   },
   "openvibe-sdk/run": {
     "RUN_JOB_STATES": "array",

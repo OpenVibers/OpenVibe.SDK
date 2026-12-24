@@ -9,9 +9,9 @@ export interface AccountDataTable {
     value?: (subject: string) => string | string[];
     /** The export file (default '<table>.json'); null leaves the table out of the export. */
     file?: string | null;
-    /** The exported columns (default: all). */
-    columns?: string[];
-    /** The export order column (default created_at, else the first column). */
+    /** The exported columns, or 'all' for the whole row on purpose. Left out: the whole row, unless requireColumns is set. A list is a hard ceiling: never empty or null, and never widened when none exists in the schema (the file is 'incompatible'). */
+    columns?: string[] | 'all';
+    /** The export order column (default created_at, else the primary key, else the first exported column ORDER BY accepts, never an unlisted one); when the schema lacks it or cannot sort it (json, xml, an array), the default order. The key breaks ties; a table with nothing sortable is 'incompatible'. */
     order?: string;
     /** 'delete' (default), { anonymize: { column: value } } (subject column NULL, row kept) or { keep: why }. */
     erase?: 'delete' | { anonymize: Record<string, unknown> } | { keep: string };
@@ -24,28 +24,35 @@ export interface ExtraExportFile extends ExportFile { truncated?: boolean }
 /** What extraExport returns: the files, or the files and the names of those cut at rowLimit. */
 export type ExtraExportResult = ExtraExportFile[] | { files: ExtraExportFile[]; truncated?: string[] } | void;
 export interface ExportPart { subject: string; files: ExportFile[]; truncated: string[]; note?: string }
+export type ExportFileStatus = 'exported' | 'empty' | 'absent' | 'incompatible';
 export interface EraseCounts { erased: Record<string, number>; retained: Record<string, number> }
 export type AccountDataOutcome = 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | `ignored:${string}`;
 export type NetworkSend = (path: string, body: unknown) => Promise<Response>;
 export interface AccountData {
     apply(event: { event_type: string; source?: string; event_id?: string; payload?: unknown }, opts: { send: NetworkSend }): Promise<AccountDataOutcome>;
     exportPart(subject: string): Promise<ExportPart>;
+    /** The part and a status per export file; 'incompatible' files (no subject column, no listed column, nothing sortable) are left out, never widened, and named in part.truncated when they hold the person's rows. */
+    exportReport(subject: string): Promise<{ part: ExportPart; tables: Record<string, ExportFileStatus> }>;
     erase(subjects: string[]): Promise<EraseCounts>;
     ensureSchema(): Promise<void>;
     /** POST /internal/events handler (no body parser before it). */
     consumer(opts: { secrets: string[]; send: NetworkSend; onEvent?: (event: any) => Promise<string | void> | string | void; now?: () => number; limit?: number }): (req: IncomingMessage & Record<string, any>, res: ServerResponse) => Promise<void>;
     TOPICS: readonly string[];
-    tables: { table: string; subject: string; file: string | null; erase: AccountDataTable['erase'] }[];
+    /** The map as made, frozen. columns is null when the entry did not say (the old whole-row default). */
+    readonly tables: ReadonlyArray<{ readonly table: string; readonly subject: string; readonly file: string | null; readonly columns: readonly string[] | 'all' | null; readonly erase: Readonly<AccountDataTable['erase']> }>;
 }
 export function createAccountData(opts: {
     db: any;
     service: string;
     /** The service's tables; telemetry_samples is covered by the SDK unless it is listed here. */
     tables: AccountDataTable[];
+    /** Files a table map cannot say; a name may not reuse a table map file (telemetry.json included) or repeat, or the export throws before sending. */
     extraExport?: (db: any, subject: string, opts: { rowLimit: number }) => Promise<ExtraExportResult>;
     extraErase?: (tx: any, subjects: string[], counts: EraseCounts & { add(o: Record<string, number>, kind: string, n: number): void }) => Promise<void>;
     note?: string | null;
     rowLimit?: number;
+    /** Refuse an exported table that neither lists its columns nor says columns: 'all', and throw (so the event is retried) when an existing table lacks its subject column (default false). */
+    requireColumns?: boolean;
     log?: { log(msg: string): void; warn(msg: string): void };
 }): AccountData;
 export function createNetworkSender(opts: { networkInternalUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch; timeoutMs?: number }): NetworkSend;
