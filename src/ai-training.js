@@ -19,16 +19,24 @@
  * Per person it keeps ONE answer, the one with the highest revision, whether it came from the event or from the check:
  * an event or an answer whose revision is not newer changes nothing, so a late or repeated event, or a check answer
  * that was on its way while a change came in, cannot bring an old answer back. A site that has not heard of a change
- * keeps the last answer it knew. It asks the check when it knows nothing about a person, when its answer is older than
- * recheckMs (5 min: an event that never came is not kept forever), or on { refresh: true }.
+ * keeps the last answer it knew. It asks the check when it knows nothing about a person, when its last check is older
+ * than recheckMs (5 min: an event that never came is not kept forever; an event, repeated or not, does not put that
+ * off), or on { refresh: true }.
+ *
+ * An "on" is believed only on top of a Network answer. An event about a person it holds no check answer for (never
+ * read, or pushed out by maxPeople, forgotten or cleared since) cannot be compared with what it no longer knows: a late
+ * "on" may be older than an opt-out it dropped. Such an "off" is kept (it only narrows); such an "on" is asked, and off
+ * while the check cannot be read. A person being read is not pushed out until the read is done, so filter() answers
+ * everybody it read; maxPeople is enforced again right after.
  *
  * It FAILS CLOSED: a person it knows nothing about and cannot read (a network error, a timeout of 2 s, a non-200, a
- * malformed answer, a token that cannot be minted, a person left out of the answer) is OFF. A failed read is never an
+ * malformed answer, a checked_at that is not an RFC 3339 date-time, a token that cannot be minted, a person left out
+ * of the answer) is OFF. A failed read is never an
  * answer: it keeps what it knew and stores nothing. After a failure it does not call Network for quietMs (10 s), except
- * on { refresh: true }, and a batch of filter() after a failed one is not asked either. A person forgotten, cleared
- * or pushed out by maxPeople while their check was on its way is not stored from that answer. A subject that is not a
+ * on { refresh: true }, and a batch of filter() after a failed one is not asked either. A person forgotten or
+ * cleared while their check was on its way is not stored from that answer. A subject that is not a
  * Network user id (a guest, a typo) is off and never asked. It logs at most once a minute, without subject ids. At
- * most maxPeople (50 000) answers are kept; the oldest go first.
+ * most maxPeople (50 000) answers are kept (plus the people being read at that moment); the oldest go first.
  */
 const USER = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const EVENT_TYPE = 'network.ai_training.changed';
@@ -41,6 +49,19 @@ const LOG_EVERY_MS = 60_000;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isRevision = (v, min) => Number.isSafeInteger(v) && v >= min;
+const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))$/;
+
+/** An RFC 3339 date-time (JSON Schema "format": "date-time"); Date.parse alone takes "2026-02-30" or a bare date. */
+function isDateTime(v) {
+    const m = typeof v === 'string' ? DATE_TIME.exec(v) : null;
+    if (!m) return false;
+    const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+    const last = new Date(0);
+    last.setUTCFullYear(year, month, 0);   // the last day of that month
+    if (month < 1 || month > 12 || day < 1 || day > last.getUTCDate()) return false;
+    if (hour > 23 || minute > 59 || second > 60) return false;   // 60: a leap second
+    return m[7] === undefined || (Number(m[7]) <= 23 && Number(m[8]) <= 59);
+}
 
 /** The payload of a network.ai_training.changed@1 envelope (or the bare payload), or null when it is not one. */
 function changeOf(event) {
@@ -78,11 +99,18 @@ function createAiTraining({
         if (!Number.isFinite(v) || v < 0 || (name !== 'quietMs' && v === 0)) throw new TypeError(`createAiTraining: ${name} must be a positive number`);
     }
     const base = networkUrl.replace(/\/+$/, '');
-    const known = new Map();   // subject -> { use, revision, at }, oldest first
-    // The checks on their way. A person forgotten, cleared or pushed out while their check was on its way is not
-    // stored from that answer: what the reader knew (maybe a newer event) is gone, so the answer cannot be compared.
+    // subject -> { use, revision, at, checked }, oldest first. at: when Network last answered for the person (or when an
+    // event first told of them); checked: this entry rests on a Network answer, so an event can be compared with it.
+    const known = new Map();
+    // The checks on their way. A person forgotten or cleared while their check was on its way is not stored from that
+    // answer: what the reader knew (maybe a newer event) is gone, so the answer cannot be compared.
     const flights = new Set();   // { subjects: Set, dropped: Set, cleared: boolean }
     const dropped = (subject) => { for (const f of flights) if (f.subjects.has(subject)) f.dropped.add(subject); };
+    // The people a read is working on, with how many reads. Their answers wait in `held`, outside maxPeople, so they
+    // are not pushed out until the read is done; then they go back to `known` as the newest.
+    const reading = new Map();
+    const held = new Map();
+    const entryOf = (subject) => (held.has(subject) ? held.get(subject) : known.get(subject));
     let quietUntil = -Infinity;
     let lastLog = -Infinity;
 
@@ -93,23 +121,42 @@ function createAiTraining({
         if (log && typeof log.warn === 'function') log.warn(`[ai-training] ${message}; keeping the answers it knew, anybody else is off`);
     };
 
-    /** Keep the newer of what is known and this answer. → 'applied' | 'stale'. */
-    function keep(subject, use, revision) {
-        const had = known.get(subject);
+    /** Push the oldest out until at most maxPeople are kept (the people being read are in `held`, not here). */
+    function trim() {
+        while (known.size > maxPeople) known.delete(known.keys().next().value);
+    }
+    function startReading(subject) {
+        reading.set(subject, (reading.get(subject) || 0) + 1);
+        if (known.has(subject)) { held.set(subject, known.get(subject)); known.delete(subject); }
+    }
+    function doneReading(subject) {
+        const n = reading.get(subject) - 1;
+        if (n > 0) { reading.set(subject, n); return; }
+        reading.delete(subject);
+        if (held.has(subject)) { known.set(subject, held.get(subject)); held.delete(subject); }
+    }
+
+    /** Keep the newer of what is known and this answer (fromCheck: Network's, else an event's). → 'applied' | 'stale'. */
+    function keep(subject, use, revision, fromCheck) {
+        const had = entryOf(subject);
         if (had && revision < had.revision) return 'stale';
         if (had && revision === had.revision) {
-            if (had.use === use) had.at = now();   // the same answer again: confirmed, not changed
+            // Network said the same again: confirmed, not changed. An event said again moves nothing, not the recheck.
+            if (fromCheck && had.use === use) { had.at = now(); had.checked = true; }
             return 'stale';
         }
-        known.delete(subject);
-        known.set(subject, { use, revision, at: now() });
-        while (known.size > maxPeople) {
-            const oldest = known.keys().next().value;
-            known.delete(oldest);
-            dropped(oldest);
-        }
+        const entry = {
+            use, revision,
+            at: fromCheck || !had ? now() : had.at,
+            checked: fromCheck || (had ? had.checked : false),
+        };
+        if (reading.has(subject)) held.set(subject, entry);
+        else { known.delete(subject); known.set(subject, entry); trim(); }
         return 'applied';
     }
+
+    /** The answer a read gives: an "on" only when it rests on a Network answer. */
+    const isOn = (had) => !!had && had.use === true && had.checked === true;
 
     /** One POST /internal/ai-training/check for at most 500 people. → { subject: {use, revision} } or null. */
     async function askBatch(subjects) {
@@ -138,7 +185,7 @@ function createAiTraining({
             const out = await Promise.race([work, deadline]);
             if (out.status !== 200) { logOnce(`the check answered ${out.status || 'nothing'}`); return null; }
             const data = out.data;
-            if (!isObject(data) || !isObject(data.subjects) || typeof data.checked_at !== 'string') {
+            if (!isObject(data) || !isObject(data.subjects) || !isDateTime(data.checked_at)) {
                 logOnce('the check answered something that is not network.ai-training-check-result@1');
                 return null;
             }
@@ -164,30 +211,33 @@ function createAiTraining({
     /** → { subject: boolean } for every string asked. */
     async function answers(subjects, { refresh = false } = {}) {
         const list = [...new Set((Array.isArray(subjects) ? subjects : [subjects]).filter((s) => typeof s === 'string' && s))];
+        const people = list.filter((subject) => USER.test(subject));
         const ask = [];
-        for (const subject of list) {
-            if (!USER.test(subject)) continue;
-            const had = known.get(subject);
-            if (refresh || !had || now() - had.at >= recheckMs) ask.push(subject);
+        for (const subject of people) {
+            const had = entryOf(subject);
+            if (refresh || !had || now() - had.at >= recheckMs || (had.use && !had.checked)) ask.push(subject);
         }
-        for (let i = 0; i < ask.length; i += MAX_SUBJECTS) {
-            if (!refresh && now() < quietUntil) break;   // after a failed batch the rest is not asked either
-            const batch = ask.slice(i, i + MAX_SUBJECTS);
-            const flight = { subjects: new Set(batch), dropped: new Set(), cleared: false };
-            flights.add(flight);
-            let got;
-            try { got = await askBatch(batch); } finally { flights.delete(flight); }
-            if (!got) { quietUntil = now() + quietMs; continue; }
-            if (flight.cleared) continue;
-            for (const [subject, a] of Object.entries(got)) if (!flight.dropped.has(subject)) keep(subject, a.use, a.revision);
+        for (const subject of people) startReading(subject);
+        try {
+            for (let i = 0; i < ask.length; i += MAX_SUBJECTS) {
+                if (!refresh && now() < quietUntil) break;   // after a failed batch the rest is not asked either
+                const batch = ask.slice(i, i + MAX_SUBJECTS);
+                const flight = { subjects: new Set(batch), dropped: new Set(), cleared: false };
+                flights.add(flight);
+                let got;
+                try { got = await askBatch(batch); } finally { flights.delete(flight); }
+                if (!got) { quietUntil = now() + quietMs; continue; }
+                if (flight.cleared) continue;
+                for (const [subject, a] of Object.entries(got)) if (!flight.dropped.has(subject)) keep(subject, a.use, a.revision, true);
+            }
+            // Read what is known only now: an event that came in while the check was on its way is not overwritten.
+            const out = {};
+            for (const subject of list) out[subject] = USER.test(subject) ? isOn(entryOf(subject)) : false;
+            return out;
+        } finally {
+            for (const subject of people) doneReading(subject);
+            trim();
         }
-        // Read what is known only now: an event that came in while the check was on its way is not overwritten.
-        const out = {};
-        for (const subject of list) {
-            const had = USER.test(subject) ? known.get(subject) : undefined;
-            out[subject] = had ? had.use : false;
-        }
-        return out;
     }
 
     const api = {
@@ -195,9 +245,9 @@ function createAiTraining({
         onEvent(event) {
             const change = changeOf(event);
             if (!change) { logOnce('an event that is not network.ai_training.changed@1 was ignored'); return 'invalid'; }
-            return keep(change.subject, change.use, change.revision);
+            return keep(change.subject, change.use, change.revision, false);
         },
-        /** True only when the newest answer known for the person is on. False on every doubt. */
+        /** True only when the newest answer known for the person is on and rests on a Network answer. False on every doubt. */
         async allowed(subject, opts) {
             if (typeof subject !== 'string' || !USER.test(subject)) return false;
             return (await answers([subject], opts))[subject] === true;
@@ -211,15 +261,20 @@ function createAiTraining({
         },
         /** What is known now, without asking: { useForTraining, revision } or null. */
         known(subject) {
-            const had = typeof subject === 'string' ? known.get(subject) : undefined;
+            const had = typeof subject === 'string' ? entryOf(subject) : undefined;
             return had ? { useForTraining: had.use, revision: had.revision } : null;
         },
         /** Forget one person: the next read asks again, a check on its way stores nothing. → whether anything was known. */
-        forget(subject) { dropped(subject); return known.delete(subject); },
+        forget(subject) {
+            dropped(subject);
+            const fromHeld = held.delete(subject);
+            return known.delete(subject) || fromHeld;
+        },
         /** Forget everybody (checks already on their way store nothing). */
         clear() {
             for (const f of flights) f.cleared = true;
             known.clear();
+            held.clear();
             quietUntil = -Infinity;
         },
     };

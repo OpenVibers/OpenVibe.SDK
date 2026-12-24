@@ -134,7 +134,8 @@ run([
     ['a site that has not heard yet keeps the last known answer, also when its read fails', async () => {
         await withReader({}, async ({ reader, state, clock }) => {
             reader.onEvent(event(A, 2, false));
-            reader.onEvent(event(B, 3, true));
+            state.switches.set(B, [true, 3]);
+            assert.equal(await reader.allowed(B), true, 'B is on, read from Network');
             state.switches.set(A, [true, 9]);   // changed at Network; this site never got the event
             state.answer = async () => ({ status: 503, body: { title: 'down' } });
             clock.t += DEFAULT_RECHECK_MS;      // old enough to ask again, but the read fails
@@ -164,9 +165,9 @@ run([
             'a 403': async () => ({ status: 403, body: { title: 'forbidden' } }),
             'not JSON': async () => 'not json',
             'not the result shape': async () => ({ status: 200, body: { allowed: {} } }),
-            'a string for the switch': async (d) => ({ status: 200, body: { subjects: { [d.subjects[0]]: { use_for_training: 'yes', revision: 1 } }, checked_at: 'x' } }),
-            'no revision': async (d) => ({ status: 200, body: { subjects: { [d.subjects[0]]: { use_for_training: true } }, checked_at: 'x' } }),
-            'the person left out': async () => ({ status: 200, body: { subjects: { [B]: { use_for_training: true, revision: 0 } }, checked_at: 'x' } }),
+            'a string for the switch': async (d) => ({ status: 200, body: { subjects: { [d.subjects[0]]: { use_for_training: 'yes', revision: 1 } }, checked_at: '2026-12-23T10:00:00Z' } }),
+            'no revision': async (d) => ({ status: 200, body: { subjects: { [d.subjects[0]]: { use_for_training: true } }, checked_at: '2026-12-23T10:00:00Z' } }),
+            'the person left out': async () => ({ status: 200, body: { subjects: { [B]: { use_for_training: true, revision: 0 } }, checked_at: '2026-12-23T10:00:00Z' } }),
             'a timeout': async () => 'hang',
         };
         for (const [why, answer] of Object.entries(failures)) {
@@ -264,7 +265,7 @@ run([
         });
     }],
 
-    ['forgotten, cleared or pushed out while the check was on its way: its older answer is not stored', async () => {
+    ['forgotten or cleared while the check was on its way: its older answer is not stored; a person being read is not pushed out', async () => {
         for (const drop of ['forget', 'clear', 'evict']) {
             await withReader({ maxPeople: 2 }, async ({ reader, state }) => {
                 let release;
@@ -282,9 +283,16 @@ run([
                 if (drop === 'forget') assert.equal(reader.forget(A), true);
                 if (drop === 'clear') reader.clear();
                 if (drop === 'evict') { reader.onEvent(event(id(8), 1, false)); reader.onEvent(event(id(9), 1, false)); }
-                assert.equal(reader.known(A), null, drop);
+                if (drop === 'evict') assert.deepEqual(reader.known(A), { useForTraining: false, revision: 3 }, 'A is being read: kept');
+                else assert.equal(reader.known(A), null, drop);
                 release();
                 assert.equal(await read, false, `${drop}: the revision 2 answer that left before revision 3 is not on`);
+                if (drop === 'evict') {
+                    assert.deepEqual(reader.known(A), { useForTraining: false, revision: 3 }, 'evict: the opt-out outranks the late answer');
+                    assert.equal(reader.known(id(8)), null, 'evict: the oldest not being read went instead');
+                    assert.ok(reader.known(id(9)), 'evict: maxPeople (2) holds');
+                    return;
+                }
                 assert.equal(reader.known(A), null, `${drop}: nothing is stored from it`);
                 state.answer = null;
                 state.switches.set(A, [false, 3]);
@@ -306,6 +314,100 @@ run([
             assert.equal(all.length, 1001, 'refresh asks every batch');
             assert.deepEqual(state.requests.slice(1).map((r) => r.body.subjects.length), [500, 500, 1]);
         });
+    }],
+
+    ['pushed out by maxPeople, forgotten or cleared: an older "on" event that comes late is not taken as the answer', async () => {
+        for (const drop of ['evict', 'forget', 'clear']) {
+            await withReader({ maxPeople: 1 }, async ({ reader, state }) => {
+                state.switches.set(A, [false, 2]);
+                assert.equal(reader.onEvent(event(A, 2, false)), 'applied');   // the opt-out
+                if (drop === 'evict') reader.onEvent(event(B, 1, false));
+                if (drop === 'forget') reader.forget(A);
+                if (drop === 'clear') reader.clear();
+                assert.equal(reader.known(A), null, drop);
+                reader.onEvent(event(A, 1, true));                              // the older "on", delivered late
+                assert.equal(await reader.allowed(A), false, `${drop}: not on from an event it cannot compare`);
+                assert.equal(state.requests.length, 1, `${drop}: it asked Network`);
+                assert.deepEqual(reader.known(A), { useForTraining: false, revision: 2 });
+            });
+        }
+        await withReader({ maxPeople: 1 }, async ({ reader, state }) => {
+            state.switches.set(A, [false, 3]);
+            reader.onEvent(event(A, 3, false));
+            reader.onEvent(event(B, 1, false));                                 // A is pushed out
+            reader.onEvent(event(A, 1, false));                                 // late: off at 1 ...
+            reader.onEvent(event(A, 2, true));                                  // ... then on at 2
+            state.answer = async () => ({ status: 503, body: { title: 'down' } });
+            assert.equal(await reader.allowed(A), false, 'Network down: an event-only "on" is not trusted');
+            assert.deepEqual(await reader.filter([A]), [], 'filter() neither');
+            state.answer = null;
+            assert.equal(await reader.allowed(A, { refresh: true }), false, 'Network has revision 3 off');
+            assert.deepEqual(reader.known(A), { useForTraining: false, revision: 3 });
+        });
+    }],
+
+    ['an "on" event about a person it has a Network answer for is still taken without asking', async () => {
+        await withReader({}, async ({ reader, state }) => {
+            state.switches.set(A, [false, 1]);
+            assert.equal(await reader.allowed(A), false);
+            assert.equal(reader.onEvent(event(A, 2, true)), 'applied');
+            assert.equal(await reader.allowed(A), true);
+            assert.equal(state.requests.length, 1);
+        });
+    }],
+
+    ['a repeated or late event does not put the recheck off', async () => {
+        for (const late of [event(A, 1, true), event(A, 2, true)]) {
+            await withReader({}, async ({ reader, state, clock }) => {
+                state.switches.set(A, [true, 1]);
+                assert.equal(await reader.allowed(A), true);
+                state.switches.set(A, [false, 3]);   // turned off; this site never got the event
+                clock.t += DEFAULT_RECHECK_MS - 1;
+                reader.onEvent(late);                // the same "on" again, or an older one that is still newer
+                reader.onEvent(late);
+                clock.t += 1;
+                assert.equal(await reader.allowed(A), false, `revision ${late.payload.revision}: asked at the deadline`);
+                assert.equal(state.requests.length, 2);
+            });
+        }
+    }],
+
+    ['filter() answers everybody it read, even past maxPeople, and keeps no more than maxPeople after', async () => {
+        await withReader({ maxPeople: 1 }, async ({ reader, state }) => {
+            assert.deepEqual(await reader.filter([A, B]), [A, B]);
+            assert.equal(state.requests.length, 1);
+            assert.equal([A, B].filter((s) => reader.known(s)).length, 1, 'trimmed once the read is done');
+        });
+        await withReader({ maxPeople: 1 }, async ({ reader, state }) => {
+            const people = Array.from({ length: 501 }, (_, i) => id(5000 + i));
+            let calls = 0;
+            state.answer = async (data) => {
+                if (++calls === 2) assert.equal(reader.onEvent(event(people[0], 1, false)), 'applied');   // during the second batch
+                return null;
+            };
+            const out = await reader.filter(people);
+            assert.deepEqual(state.requests.map((r) => r.body.subjects.length), [500, 1]);
+            assert.equal(out.length, 500);
+            assert.ok(!out.includes(people[0]), 'the opt-out that came during the call is not lost to eviction');
+            assert.equal(people.filter((s) => reader.known(s)).length, 1);
+        });
+    }],
+
+    ['a checked_at that is not an RFC 3339 date-time is a malformed answer', async () => {
+        for (const checked of ['invalid', '2026-12-23', '2026-02-30T00:00:00Z', '2026-12-23T24:00:00Z', '2026-12-23 10:00:00Z', 1798020000000]) {
+            await withReader({ quietMs: 0 }, async ({ reader, state, warnings }) => {
+                state.answer = async (d) => ({ status: 200, body: { subjects: { [d.subjects[0]]: { use_for_training: true, revision: 0 } }, checked_at: checked } });
+                assert.equal(await reader.allowed(A), false, String(checked));
+                assert.equal(reader.known(A), null, `${checked}: nothing stored`);
+                assert.equal(warnings.length, 1, `${checked}: logged`);
+            });
+        }
+        for (const checked of ['2026-12-23T10:00:00Z', '2026-12-23T10:00:00.123+01:00', '2024-02-29T23:59:60z']) {
+            await withReader({}, async ({ reader, state }) => {
+                state.answer = async (d) => ({ status: 200, body: { subjects: { [d.subjects[0]]: { use_for_training: true, revision: 0 } }, checked_at: checked } });
+                assert.equal(await reader.allowed(A), true, checked);
+            });
+        }
     }],
 
     ['the options are checked', async () => {

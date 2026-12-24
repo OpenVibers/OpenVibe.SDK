@@ -23,11 +23,11 @@ export interface AiTrainingOptions {
     log?: { warn(...a: unknown[]): void } | null;
     /** One check's deadline, the token included (default 2 s). */
     timeoutMs?: number;
-    /** A known answer older than this is asked again (default 5 min). */
+    /** A person whose last Network answer is older than this is asked again (default 5 min); events do not put it off. */
     recheckMs?: number;
     /** After a failed read, Network is not called for this long, except on refresh (default 10 s). */
     quietMs?: number;
-    /** At most this many answers are kept, the oldest go first (default 50 000). */
+    /** At most this many answers are kept, plus the people being read at that moment; the oldest go first (default 50 000). */
     maxPeople?: number;
     now?: () => number;
 }
@@ -40,11 +40,11 @@ export interface AiTrainingReadOptions {
 export interface AiTrainingReader {
     /** Keep the event when its revision is newer than what is known. Pass only an event Events verified. */
     onEvent(event: AiTrainingChangedEvent | AiTrainingChangedPayload | unknown): 'applied' | 'stale' | 'invalid';
-    /** True only when the newest answer known for the person is on; off for a person it knows nothing about and cannot read. */
+    /** True only when the newest answer known for the person is on and rests on a Network answer (an event-only "on" is asked first); off for a person it knows nothing about and cannot read. */
     allowed(subject: string, opts?: AiTrainingReadOptions): Promise<boolean>;
     /** The people whose newest answer is on, in input order, without duplicates; asked in batches of 500. */
     filter(subjects: string[], opts?: AiTrainingReadOptions): Promise<string[]>;
-    /** What is known now, without asking. */
+    /** What is known now, without asking. Not the decision: it may hold an event's "on" that allowed() still checks with Network. */
     known(subject: string): { useForTraining: boolean; revision: number } | null;
     /** Forget one person; the next read asks again. */
     forget(subject: string): boolean;
