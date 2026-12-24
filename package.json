@@ -708,6 +708,12 @@
       "import": "./esm/consent.mjs",
       "default": "./src/consent.js"
     },
+    "./ai-training": {
+      "types": "./types/ai-training.d.ts",
+      "browser": null,
+      "import": "./esm/ai-training.mjs",
+      "default": "./src/ai-training.js"
+    },
     "./vision": {
       "types": "./types/vision.d.ts",
       "import": "./esm/vision.mjs",
