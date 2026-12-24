@@ -67,7 +67,10 @@ const transcript = joinWords(pieces.map((p, i) => ({ ...p, words: wordsOf[i] }))
   so the same sound sent again after a retry or a restart is not worked out again. Two equal pieces at once make one
   run, in one process and across workers on the same Valkey, however long it takes: the worker running it renews its lock
   (`lockMs`, 2 min) and the others wait for its answer while the lock is held. A waiter takes over at once if that run
-  fails, and after `lockMs` if the worker stops renewing (it died or hangs). `waitMs` (2 min) bounds the wait only while
+  fails, and after `lockMs` if the worker stops renewing (it died or hangs). A run has `runMs` (10 min) to answer: past
+  it, the `signal` `run` was given is aborted, `of()` throws `timed_words.timeout` and a waiter takes over, so a
+  transcription that never settles does not hold every retry. Each lock carries its own token, so a worker that
+  paused past `lockMs` never renews or deletes the lock its successor took. `waitMs` (2 min) bounds the wait only while
   Valkey cannot be asked. The bytes are copied when `of()` is called; that copy is
   what is hashed and what `run` gets, so a caller may reuse its buffer straight away. A silent piece is answered `[]` with no run.
 - **Failures.** A run that throws, or answers anything but a list of valid words (`timed_words.invalid`), is thrown

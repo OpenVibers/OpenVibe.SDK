@@ -18,7 +18,9 @@
  * Result cache: words are kept 7 days by sha256 + model + language + options (piece-relative, moved to each piece's
  * own t0 when answered), one run for two equal pieces at once, in one process and across workers, however long the
  * run takes: the worker running it renews its lock (lockMs, 2 min) and the others wait while it is held, taking over
- * when the run fails or the lock runs out (waitMs, 2 min, bounds the wait only while Valkey cannot be asked). The bytes are copied when
+ * when the run fails or the lock runs out (waitMs, 2 min, bounds the wait only while Valkey cannot be asked). A run has
+ * runMs (10 min) to answer: past it, its signal is aborted, of() throws timed_words.timeout and a waiting worker takes
+ * over, so a transcription that never settles does not hold every retry. The bytes are copied when
  * of() is called and that copy is what is hashed and handed to run. A silent piece is answered [] with no run. Only a
  * list of valid words is kept: a run that throws or answers anything else is not cached and is thrown.
  */
@@ -155,9 +157,10 @@ const stable = (v) => (Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && 
     ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}` : JSON.stringify(v));
 
 /** words.of(piece, { model, language, options }) → timed words on the source clock; words.stats() → counts. */
-function createPieceWords({ run, valkey = null, cache = null, ttlSec = 7 * 86400, lockMs = 120_000, waitMs = 120_000, log = console } = {}) {
-    if (typeof run !== 'function') throw new TypeError('timed-pieces: run(piece, { model, language, options }) is required');
-    const store = cache || createCache({ valkey, namespace: 'timed-pieces', ttlSec, lockMs, waitMs, followLock: true, log });
+function createPieceWords({ run, valkey = null, cache = null, ttlSec = 7 * 86400, lockMs = 120_000, waitMs = 120_000, runMs = 600_000, log = console } = {}) {
+    if (typeof run !== 'function') throw new TypeError('timed-pieces: run(piece, { model, language, options, signal }) is required');
+    if (!(runMs > 0)) throw new RangeError('timed-pieces: runMs must be above 0');
+    const store = cache || createCache({ valkey, namespace: 'timed-pieces', ttlSec, lockMs, waitMs, followLock: true, loadMs: runMs, log });
     const stats = { pieces: 0, ran: 0, cached: 0, silent: 0, failed: 0 };
     return {
         async of(piece, { model, language = '', options = {} } = {}) {
@@ -180,13 +183,17 @@ function createPieceWords({ run, valkey = null, cache = null, ttlSec = 7 * 86400
             let ran = false;
             let rel;
             try {
-                rel = await store.getOrSet(key, ttlSec, async () => {
+                rel = await store.getOrSet(key, ttlSec, async ({ signal } = {}) => {
                     ran = true; stats.ran++;
-                    const words = await run(given, { model, language, options });
+                    const words = await run(given, { model, language, options, signal });
                     if (!Array.isArray(words) || !words.every(validWord)) throw new OpenVibeError({ code: 'timed_words.invalid', message: 'timed-pieces: the run did not answer a list of { t0, t1, text, p } words' });
                     return words.map(({ t0, t1, text, p }) => (p === undefined ? { t0, t1, text } : { t0, t1, text, p }));
                 });
-            } catch (err) { stats.failed++; throw err; }
+            } catch (err) {
+                stats.failed++;
+                if (err && err.code === 'cache.load_timeout') throw new OpenVibeError({ code: 'timed_words.timeout', message: `timed-pieces: the run did not answer within ${runMs} ms`, retryable: true, cause: err });
+                throw err;
+            }
             if (!ran) stats.cached++;
             return rel.map((w) => ({ ...w, t0: w.t0 + t0, t1: w.t1 + t0 }));
         },

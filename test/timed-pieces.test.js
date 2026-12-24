@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { run, sleep } = require('./helpers');
 const { levels, createCutter, joinWords, createPieceWords } = require('../src/timed-pieces');
+const { createCache } = require('../src/cache');
 
 const quiet = { log() {}, warn() {}, error() {} };
 // A level per 20 ms frame: [ms, loud?] runs.
@@ -21,6 +22,60 @@ const cutAll = (frames, opts) => {
     return out;
 };
 const w = (t0, t1, text) => ({ t0, t1, text });
+
+/**
+ * A virtual clock and one fake Valkey shared by every worker. Date.now() moves only when the earliest due timer fires,
+ * once nothing else is left to do, so the cache's 50 ms polls and a holder's lock renewals run in their real order over
+ * minutes of virtual time. A key set with PX runs out on the virtual clock; NX, XX and the cache's token checks are
+ * honoured. fake({ renews: false }) cannot renew; fake({ log }) records each change it makes to a lock.
+ */
+function virtualValkey() {
+    const realNow = Date.now, realSet = global.setTimeout, realClear = global.clearTimeout;
+    let clock = realNow(), timers = [], pumping = false, live = true, seq = 0;
+    const pump = () => {
+        if (pumping || !live || !timers.length) return;
+        pumping = true;
+        setImmediate(() => {
+            pumping = false;
+            if (!live || !timers.length) return;
+            timers.sort((x, y) => x.due - y.due || x.n - y.n);
+            const t = timers.shift();
+            clock = Math.max(clock, t.due);
+            t.fn(...t.a);
+            pump();
+        });
+    };
+    Date.now = () => clock;
+    global.setTimeout = (fn, ms = 0, ...a) => { const t = { due: clock + Math.max(0, ms), n: seq++, fn, a, unref: () => t, ref: () => t }; timers.push(t); pump(); return t; };
+    global.clearTimeout = (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); else realClear(t); };
+    const kv = new Map();   // key -> { v, exp }
+    const alive = (k) => { const e = kv.get(k); if (e && e.exp && e.exp <= clock) kv.delete(k); return kv.has(k); };
+    const fake = ({ renews = true, log = null } = {}) => {
+        const wrote = (op, k) => { if (log && k.includes(':lock:')) log.push(op); };
+        return { key: (...p) => p.join(':'), client: {
+            async get(k) { return alive(k) ? kv.get(k).v : null; },
+            async set(k, v, ...a) {
+                if (a.includes('NX') && alive(k)) return null;
+                if (a.includes('XX') && (!renews || !alive(k))) return null;
+                if (a.includes('XX')) wrote('renew', k);
+                const px = a.indexOf('PX');
+                kv.set(k, { v, exp: px >= 0 ? clock + a[px + 1] : 0 });
+                return 'OK';
+            },
+            async eval(script, n, k, token, ms) {   // the cache's two scripts: renew (pexpire) and unlock (del), by token
+                if (!alive(k) || kv.get(k).v !== token) return 0;
+                if (script.includes('pexpire')) { if (!renews) return 0; kv.get(k).exp = clock + Number(ms); wrote('renew', k); return 1; }
+                kv.delete(k); wrote('unlock', k); return 1;
+            },
+            async del(...ks) { let n = 0; for (const k of ks) { if (kv.delete(k)) { n++; wrote('unlock', k); } } return n; },
+            multi() { const ops = []; const m = { set: (k, v) => { ops.push(() => kv.set(k, { v, exp: 0 })); return m; }, sadd: () => m, expire: () => m, exec: async () => { ops.forEach((f) => f()); return []; } }; return m; },
+        } };
+    };
+    // Let ms of virtual time pass, or less when nothing is left waiting on a timer.
+    const until = async (ms) => { const from = clock; for (let i = 0; clock - from < ms && i < 1e7; i++) { await new Promise(setImmediate); if (!timers.length && !pumping) break; } };
+    const restore = () => { live = false; Date.now = realNow; global.setTimeout = realSet; global.clearTimeout = realClear; };
+    return { fake, until, kv, alive, now: () => clock, restore };
+}
 
 const tests = [
     ['levels: RMS per frame of 16-bit PCM', async () => {
@@ -133,44 +188,7 @@ const tests = [
         assert.deepEqual((await words.of({ t0: 5, sha256: crypto.createHash('sha256').update('AAAA').digest('hex') }, { model: 'm' })).map((x) => x.t0), [5]);
     }],
     ['words: two workers on one Valkey make one run, however long it takes, and one takes over when it fails', async () => {
-        // A virtual clock: Date.now() moves only when the earliest due timer fires, once nothing else is left to do, so
-        // the cache's 50 ms polls and the holder's lock renewals run in their real order over minutes of virtual time.
-        const realNow = Date.now, realSet = global.setTimeout, realClear = global.clearTimeout;
-        let clock = realNow(), timers = [], pumping = false, live = true;
-        const pump = () => {
-            if (pumping || !live || !timers.length) return;
-            pumping = true;
-            setImmediate(() => {
-                pumping = false;
-                if (!live || !timers.length) return;
-                timers.sort((x, y) => x.due - y.due || x.n - y.n);
-                const t = timers.shift();
-                clock = Math.max(clock, t.due);
-                t.fn(...t.a);
-                pump();
-            });
-        };
-        let seq = 0;
-        Date.now = () => clock;
-        global.setTimeout = (fn, ms = 0, ...a) => { const t = { due: clock + Math.max(0, ms), n: seq++, fn, a, unref: () => t, ref: () => t }; timers.push(t); pump(); return t; };
-        global.clearTimeout = (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); else realClear(t); };
-        // One Valkey for every worker; a key set with PX runs out on the virtual clock, NX and XX are honoured.
-        const kv = new Map();   // key -> { v, exp }
-        const alive = (k) => { const e = kv.get(k); if (e && e.exp && e.exp <= clock) kv.delete(k); return kv.has(k); };
-        const fake = ({ renews = true } = {}) => ({ key: (...p) => p.join(':'), client: {
-            async get(k) { return alive(k) ? kv.get(k).v : null; },
-            async set(k, v, ...a) {
-                if (a.includes('NX') && alive(k)) return null;
-                if (a.includes('XX') && (!renews || !alive(k))) return null;
-                const px = a.indexOf('PX');
-                kv.set(k, { v, exp: px >= 0 ? clock + a[px + 1] : 0 });
-                return 'OK';
-            },
-            async del(...ks) { let n = 0; for (const k of ks) n += kv.delete(k) ? 1 : 0; return n; },
-            multi() { const ops = []; const m = { set: (k, v) => { ops.push(() => kv.set(k, { v, exp: 0 })); return m; }, sadd: () => m, expire: () => m, exec: async () => { ops.forEach((f) => f()); return []; } }; return m; },
-        } });
-        // Let ms of virtual time pass, or less when nothing is left waiting on a timer.
-        const until = async (ms) => { const from = clock; for (let i = 0; clock - from < ms && i < 1e6; i++) { await new Promise(setImmediate); if (!timers.length && !pumping) break; } };
+        const { fake, until, now, restore } = virtualValkey();
         try {
             let runs = 0, release, gate = new Promise((r) => { release = r; });
             const worker = () => createPieceWords({ valkey: fake(), log: quiet, run: async () => { runs++; await gate; return [{ t0: 1, t1: 2, text: 'hi' }]; } });
@@ -195,11 +213,11 @@ const tests = [
             const holder = c.of({ t0: 0, bytes: other }, { model: 'm' }).catch((e) => e);
             const waiter = d.of({ t0: 0, bytes: other }, { model: 'm' });
             await until(1000);
-            const failedAt = clock;
+            const failedAt = now();
             fail(new Error('upstream 502'));
             assert.match((await holder).message, /upstream 502/);
             assert.deepEqual(await waiter, [{ t0: 0, t1: 5, text: 'ok' }]);
-            assert.ok(clock - failedAt <= 200, `the waiter took over within a few polls, not after the whole wait: ${clock - failedAt} ms`);
+            assert.ok(now() - failedAt <= 200, `the waiter took over within a few polls, not after the whole wait: ${now() - failedAt} ms`);
             assert.equal(n, 2);
             // The holder stops renewing (its process hangs or died): its lock runs out after lockMs and a waiter runs.
             let hung = 0, took = 0;
@@ -207,12 +225,82 @@ const tests = [
             const f = createPieceWords({ valkey: fake(), log: quiet, run: async () => { took++; return [{ t0: 0, t1: 5, text: 'late' }]; } });
             const third = Buffer.from('a third piece');
             e.of({ t0: 0, bytes: third }, { model: 'm' });
-            const from = clock;
+            const from = now();
             assert.deepEqual(await f.of({ t0: 0, bytes: third }, { model: 'm' }), [{ t0: 0, t1: 5, text: 'late' }]);
             assert.equal(hung, 1);
             assert.equal(took, 1);
-            assert.ok(clock - from >= 120_000 && clock - from <= 120_200, `taken over when the lock ran out: ${clock - from} ms`);
-        } finally { live = false; Date.now = realNow; global.setTimeout = realSet; global.clearTimeout = realClear; }
+            assert.ok(now() - from >= 120_000 && now() - from <= 120_200, `taken over when the lock ran out: ${now() - from} ms`);
+        } finally { restore(); }
+    }],
+    ['words: a run that never settles while its worker stays healthy is cut off at runMs and a waiter takes over', async () => {
+        const { fake, until, now, kv, restore } = virtualValkey();
+        try {
+            // Healthy Valkey: the holder renews its lock all along. Its run never answers.
+            let signal = null, took = 0;
+            const e = createPieceWords({ valkey: fake(), log: quiet, run: async (_, o) => { signal = o.signal; return new Promise(() => {}); } });
+            const f = createPieceWords({ valkey: fake(), log: quiet, run: async () => { took++; return [{ t0: 0, t1: 5, text: 'late' }]; } });
+            const piece = Buffer.from('a stalled piece');
+            const from = now();
+            const holder = e.of({ t0: 0, bytes: piece }, { model: 'm' }).catch((err) => err);
+            let answer = null;
+            f.of({ t0: 0, bytes: piece }, { model: 'm' }).then((v) => { answer = v; });
+            await until(590_000);
+            assert.equal(took, 0, 'within runMs the waiter follows the renewed lock');
+            assert.ok([...kv.keys()].some((k) => k.includes(':lock:')), 'the holder kept its lock');
+            await until(30_000);
+            assert.ok(answer, 'the waiter has an answer once runMs is past');
+            assert.deepEqual(answer, [{ t0: 0, t1: 5, text: 'late' }]);
+            assert.equal(took, 1);
+            const err = await holder;
+            assert.equal(err.code, 'timed_words.timeout');
+            assert.ok(signal && signal.aborted, 'the stalled run was told to stop');
+            assert.ok(now() - from >= 600_000 && now() - from <= 600_200, `taken over when runMs ran out: ${now() - from} ms`);
+            assert.equal(e.stats().failed, 1);
+            // A holder with no deadline (a custom cache) that renews forever: the waiter stops following at runMs + waitMs.
+            const old = createCache({ valkey: fake(), namespace: 'timed-pieces', lockMs: 120_000, followLock: true, log: quiet });
+            const g = createPieceWords({ valkey: fake(), log: quiet, cache: old, run: async () => new Promise(() => {}) });
+            let ranAt = null;
+            const h = createPieceWords({ valkey: fake(), log: quiet, run: async () => { ranAt = now(); return [{ t0: 0, t1: 5, text: 'own' }]; } });
+            const other = Buffer.from('a piece held forever');
+            g.of({ t0: 0, bytes: other }, { model: 'm' });
+            const since = now();
+            let own = null;
+            h.of({ t0: 0, bytes: other }, { model: 'm' }).then((v) => { own = v; });
+            await until(730_000);
+            assert.deepEqual(own, [{ t0: 0, t1: 5, text: 'own' }], 'the waiter ran once runMs + waitMs had passed');
+            assert.ok(ranAt - since >= 720_000 && ranAt - since <= 720_200, `ran when runMs + waitMs had passed: ${ranAt - since} ms`);
+        } finally { restore(); }
+    }],
+    ['words: a worker that paused past its lock never renews or deletes the lock its successor took', async () => {
+        const { fake, until, kv, alive, restore } = virtualValkey();
+        try {
+            let releaseA, releaseB;
+            const gateA = new Promise((r) => { releaseA = r; }), gateB = new Promise((r) => { releaseB = r; });
+            const logA = [];
+            const a = createPieceWords({ valkey: fake({ log: logA }), log: quiet, run: async () => { await gateA; return [{ t0: 0, t1: 5, text: 'a' }]; } });
+            const b = createPieceWords({ valkey: fake(), log: quiet, run: async () => { await gateB; return [{ t0: 0, t1: 5, text: 'b' }]; } });
+            const piece = Buffer.from('a piece two workers ran');
+            const first = a.of({ t0: 0, bytes: piece }, { model: 'm' });
+            await until(1000);
+            const lock = [...kv.keys()].find((k) => k.includes(':lock:'));
+            assert.ok(lock, 'a holds the lock');
+            const tokenA = kv.get(lock).v;
+            // a's process pauses past lockMs: its lock runs out and b takes it.
+            kv.delete(lock);
+            logA.length = 0;   // a's renewals of its own lock until now were fine
+            const second = b.of({ t0: 0, bytes: piece }, { model: 'm' });
+            // a resumes: its renewals come due (every lockMs / 3) and its run answers.
+            await until(100_000);
+            assert.ok(alive(lock), 'b holds the lock');
+            assert.deepEqual(logA, [], 'a did not renew the lock b holds');
+            releaseA();
+            assert.deepEqual(await first, [{ t0: 0, t1: 5, text: 'a' }]);
+            assert.deepEqual(logA, [], 'a did not delete the lock b holds');
+            assert.ok(alive(lock) && kv.get(lock).v !== tokenA, 'b still holds its own lock');
+            releaseB();
+            await second;
+            assert.ok(!alive(lock), 'b let go of its own lock');
+        } finally { restore(); }
     }],
     ['words: a silent piece is answered with no run', async () => {
         let runs = 0;
