@@ -309,6 +309,18 @@
       "import": "./esm/cache.mjs",
       "default": "./src/cache.js"
     },
+    "./job-inputs": {
+      "types": "./types/job-inputs.d.ts",
+      "browser": null,
+      "import": "./esm/job-inputs.mjs",
+      "default": "./src/job-inputs.js"
+    },
+    "./timed-pieces": {
+      "types": "./types/timed-pieces.d.ts",
+      "browser": null,
+      "import": "./esm/timed-pieces.mjs",
+      "default": "./src/timed-pieces.js"
+    },
     "./queue": {
       "types": "./types/queue.d.ts",
       "browser": null,

@@ -1481,6 +1481,13 @@
   "openvibe-sdk/inventory": {
     "createInventoryClient": "function"
   },
+  "openvibe-sdk/job-inputs": {
+    "LONG_BYTES": "number",
+    "TTL_SEC": "number",
+    "createJobInputs": "function",
+    "identity": "function",
+    "isInput": "function"
+  },
   "openvibe-sdk/jobs": {
     "TERMINAL_STATES": "array",
     "createJobsClient": "function",
@@ -2033,6 +2040,12 @@
     "onColor": "function",
     "readTheme": "function",
     "seasonOn": "function"
+  },
+  "openvibe-sdk/timed-pieces": {
+    "createCutter": "function",
+    "createPieceWords": "function",
+    "joinWords": "function",
+    "levels": "function"
   },
   "openvibe-sdk/timeline": {
     "createTimelineClient": "function"
