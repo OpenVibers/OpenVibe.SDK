@@ -155,6 +155,11 @@
         "verifyTelegram"
       ]
     },
+    "clips": {
+      "object": [
+        "createClipsClient"
+      ]
+    },
     "codes": {
       "object": [
         "createCodesClient"
@@ -1075,6 +1080,9 @@
     "severityOf": "function",
     "urlsOf": "function"
   },
+  "openvibe-sdk/clips": {
+    "createClipsClient": "function"
+  },
   "openvibe-sdk/code-mode": {
     "LIMITS": {
       "object": [
@@ -1748,6 +1756,9 @@
   },
   "openvibe-sdk/reviews": {
     "createReviewsClient": "function"
+  },
+  "openvibe-sdk/routes": {
+    "createRoutes": "function"
   },
   "openvibe-sdk/run": {
     "RUN_JOB_STATES": "array",

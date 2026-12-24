@@ -1,5 +1,6 @@
 import type { Problem } from './contracts';
 import type { FramesClient } from './frames';
+import type { ClipsClient } from './clips';
 import type { TranscriptClient } from './transcript';
 import type { TimelineClient } from './timeline';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
@@ -111,23 +112,25 @@ export interface Discovery {
     raw: any;
 }
 
-/** Every Media per-object capability bound to one canonical object (client.media). */
+/** Every Media object API bound to one canonical object (client.media). */
 export interface MediaObjectClient {
-    objectId: string;
-    timeline: TimelineClient;
-    frames: FramesClient;
-    transcript: TranscriptClient;
+    readonly objectId: string;
+    readonly timeline: TimelineClient;
+    readonly frames: FramesClient;
+    readonly transcript: TranscriptClient;
 }
 
 export interface OpenVibeClient {
     request<T = any>(opts: RequestOptions): Promise<ClientResponse<T>>;
     /** Bind the Media on-demand frames API to one canonical object. */
     frames(objectId: string): FramesClient;
+    /** Timeline clip jobs on Media: create one clip from a verified window, read it back by clip object ID. */
+    clips(): ClipsClient;
     /** Bind the Media transcript, translation and sound-events API to one canonical object. */
     transcript(objectId: string): TranscriptClient;
     /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
     timeline(objectId: string): TimelineClient;
-    /** Bind every Media per-object capability (timeline, frames, transcript) to one canonical object. */
+    /** Bind every Media object API (timeline, frames, transcript) to one canonical object at once. */
     media(objectId: string): MediaObjectClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
     discover(opts?: { force?: boolean }): Promise<Discovery>;

@@ -79,6 +79,8 @@ const snapshot = {
     const browserClient = bundle.createClient({ baseUrls: { media: 'https://media.example' }, token: 'owner-token', retries: 0 });
     assert.strictEqual(typeof browserClient.media, 'function', 'browser bundle client.media exists');
     const browserMedia = browserClient.media(OBJECT);
+    assert.strictEqual(browserMedia.objectId, OBJECT, 'the browser facade carries its objectId too');
+    assert.ok(Object.isFrozen(browserMedia));
     assert.strictEqual(browserMedia.frames.objectId, OBJECT);
     assert.strictEqual(browserMedia.transcript.objectId, OBJECT);
     assert.strictEqual(browserMedia.timeline.objectId, OBJECT);
