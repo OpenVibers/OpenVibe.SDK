@@ -91,6 +91,18 @@ const tests = [
         await assert.rejects(inputs.put(Buffer.alloc(0), { scope: 's' }), code('job_input.invalid'));
         assert.equal(TTL_SEC, 7200);
     }],
+    ['memory: a ttlSec above two hours is cut to two hours, however it is configured or asked', async () => {
+        const { inputs, clock, wait } = memory({ ttlSec: 10_800 });
+        const input = await inputs.put(sound(), { scope: 'svc:live' });
+        assert.equal(Date.parse(input.expires_at) - clock(), TTL_SEC * 1000);
+        const asked = await inputs.put(sound(), { scope: 'svc:live', ttlSec: 20_000 });
+        assert.equal(Date.parse(asked.expires_at) - clock(), TTL_SEC * 1000);
+        await wait(TTL_SEC * 1000 - 1000);
+        assert.ok(await inputs.open(input, { scope: 'svc:live' }));
+        await wait(1000);
+        await assert.rejects(inputs.open(input, { scope: 'svc:live' }), code('job_input.gone'));
+        await assert.rejects(inputs.open(asked, { scope: 'svc:live' }), code('job_input.gone'));
+    }],
     ['a store that fails is its own error, not "gone"', async () => {
         const down = Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' });
         const inputs = createJobInputs({ store: { put: async () => true, get: async () => { throw down; }, del: async () => { throw down; } } });

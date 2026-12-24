@@ -5,6 +5,7 @@
  * by hash + model + language + options and moved to each piece's own time; a failed or empty-handed run is not cached.
  */
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { run, sleep } = require('./helpers');
 const { levels, createCutter, joinWords, createPieceWords } = require('../src/timed-pieces');
 
@@ -76,6 +77,15 @@ const tests = [
         ]);
         assert.deepEqual(near.map((x) => [x.text, x.t0]), [['know', 13_550], ['no', 13_820]]);
     }],
+    ['joinWords: a spoken "no" is not lost when the word before it is also within reach of the only one heard', async () => {
+        // A heard "no" at 13540 and 13790 (50 ms each); B, starting at 13500, heard only the second, at 13800.
+        const out = joinWords([
+            { t0: 0, t1: 14_000, words: [w(13_540, 13_590, 'no'), w(13_790, 13_840, 'no')] },
+            { t0: 13_500, t1: 20_000, words: [w(13_800, 13_850, 'no')] },
+        ]);
+        assert.equal(out.length, 2, 'two spoken words stay two');
+        assert.deepEqual(out.map((x) => x.t0), [13_540, 13_800], "the first word, and the second once");
+    }],
     ['joinWords: a word right on the middle of the overlap is kept once whatever its times', async () => {
         for (const [ta, tb] of [[13_740, 13_760], [13_760, 13_740]]) {
             const out = joinWords([{ t0: 0, t1: 14_000, words: [w(ta - 100, ta + 100, 'hello')] }, { t0: 13_500, t1: 20_000, words: [w(tb - 100, tb + 100, 'hello')] }]);
@@ -98,6 +108,65 @@ const tests = [
         assert.equal((await words.of({ t0: 0, bytes }, { model: 'm', options: { a: 1, b: 2 } })).length, 1);
         await words.of({ t0: 0, bytes }, { model: 'm', options: { b: 2, a: 1 } });
         assert.equal(runs, 5, 'options are compared, not their key order');
+    }],
+    ['words: bytes the caller reuses while the cache is asked are hashed and run as they were', async () => {
+        const seen = [];
+        const words = createPieceWords({ log: quiet, run: async (p) => { seen.push(Buffer.from(p.bytes).toString()); return [{ t0: 0, t1: 10, text: Buffer.from(p.bytes).toString() }]; } });
+        const ring = Buffer.from('AAAA');
+        const pending = words.of({ t0: 0, bytes: ring }, { model: 'm' });
+        ring.write('BBBB');   // the ring moves on before of() has asked the cache
+        assert.deepEqual((await pending).map((x) => x.text), ['AAAA']);
+        const fresh = await words.of({ t0: 0, bytes: Buffer.from('AAAA') }, { model: 'm' });
+        assert.deepEqual(fresh.map((x) => x.text), ['AAAA'], 'fresh A is A, not B');
+        assert.deepEqual(seen, ['AAAA']);
+        await assert.rejects(words.of({ t0: 0, bytes: Buffer.from('AAAA'), sha256: 'a'.repeat(64) }, { model: 'm' }), (e) => e.code === 'timed_words.invalid');
+        assert.deepEqual((await words.of({ t0: 5, sha256: crypto.createHash('sha256').update('AAAA').digest('hex') }, { model: 'm' })).map((x) => x.t0), [5]);
+    }],
+    ['words: two workers on one Valkey make one run, however long it takes, and one takes over when it fails', async () => {
+        const kv = new Map();
+        const fake = () => ({ key: (...p) => p.join(':'), client: {
+            async get(k) { return kv.has(k) ? kv.get(k) : null; },
+            async set(k, v, ...a) { if (a.includes('NX') && kv.has(k)) return null; kv.set(k, v); return 'OK'; },
+            async del(...ks) { let n = 0; for (const k of ks) n += kv.delete(k) ? 1 : 0; return n; },
+            multi() { const ops = []; const m = { set: (k, v) => { ops.push(() => kv.set(k, v)); return m; }, sadd: () => m, expire: () => m, exec: async () => { ops.forEach((f) => f()); return []; } }; return m; },
+        } });
+        // The cache polls every 50 ms of real time for up to waitMs; a clock moved on 50 ms per poll stands in for seconds.
+        const realNow = Date.now, realSet = global.setTimeout;
+        let clock = realNow();
+        Date.now = () => clock;
+        global.setTimeout = (fn, ms, ...a) => realSet(() => { clock += ms; fn(...a); }, 0, ...a);
+        try {
+            let runs = 0, release, gate = new Promise((r) => { release = r; }), polls = 0;
+            const worker = () => createPieceWords({ valkey: fake(), log: quiet, run: async () => { runs++; await gate; return [{ t0: 1, t1: 2, text: 'hi' }]; } });
+            const a = worker(), b = worker();
+            const bytes = Buffer.from('same ten seconds');
+            const first = a.of({ t0: 0, bytes }, { model: 'm' });
+            const second = b.of({ t0: 100, bytes }, { model: 'm' });
+            const tick = clock;
+            // Let worker b poll past the cache's old 1.5 s wait (30 polls of 50 ms), then the run finishes.
+            while (clock - tick < 3000) { await new Promise(setImmediate); polls++; if (polls > 1e5) throw new Error('b never polled'); }
+            assert.equal(runs, 1, 'b is still waiting after 3 s, not running the same sound again');
+            release();
+            assert.deepEqual(await first, [{ t0: 1, t1: 2, text: 'hi' }]);
+            assert.deepEqual(await second, [{ t0: 101, t1: 102, text: 'hi' }]);
+            assert.equal(runs, 1);
+            assert.equal(b.stats().cached, 1);
+            // The holder's run fails: the waiting worker takes over at once, not after the whole wait.
+            let n = 0, fail;
+            const failing = new Promise((_, rej) => { fail = rej; }); failing.catch(() => {});
+            const c = createPieceWords({ valkey: fake(), log: quiet, run: async () => { n++; await failing; } });
+            const d = createPieceWords({ valkey: fake(), log: quiet, run: async () => { n++; return [{ t0: 0, t1: 5, text: 'ok' }]; } });
+            const other = Buffer.from('another piece');
+            const holder = c.of({ t0: 0, bytes: other }, { model: 'm' }).catch((e) => e);
+            const waiter = d.of({ t0: 0, bytes: other }, { model: 'm' });
+            for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+            const failedAt = clock;
+            fail(new Error('upstream 502'));
+            assert.match((await holder).message, /upstream 502/);
+            assert.deepEqual(await waiter, [{ t0: 0, t1: 5, text: 'ok' }]);
+            assert.ok(clock - failedAt <= 200, `the waiter took over within a few polls, not after the whole wait: ${clock - failedAt} ms`);
+            assert.equal(n, 2);
+        } finally { Date.now = realNow; global.setTimeout = realSet; }
     }],
     ['words: a silent piece is answered with no run', async () => {
         let runs = 0;

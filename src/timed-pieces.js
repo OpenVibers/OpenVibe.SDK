@@ -15,7 +15,9 @@
  * sits in the middle of, so a word cut at a piece's edge is dropped there.
  *
  * Result cache: words are kept 7 days by sha256 + model + language + options (piece-relative, moved to each piece's
- * own t0 when answered), one run for two equal pieces at once. A silent piece is answered [] with no run. Only a
+ * own t0 when answered), one run for two equal pieces at once, in one process and across workers (the lock and the
+ * wait are lockMs and waitMs, 2 min: a transcription takes seconds, not the cache's 1.5 s). The bytes are copied when
+ * of() is called and that copy is what is hashed and handed to run. A silent piece is answered [] with no run. Only a
  * list of valid words is kept: a run that throws or answers anything else is not cached and is thrown.
  */
 const crypto = require('crypto');
@@ -67,6 +69,37 @@ const mid = (w) => (w.t0 + w.t1) / 2;
 const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}']+/gu, '');
 const byTime = (a, b) => a.t0 - b.t0 || a.t1 - b.t1;
 
+/**
+ * Which words of a and b are the same word: in order, each used once, equal text and mids within toleranceMs. Of all
+ * such matchings the one with the most pairs wins, and among those the smallest total distance, so an earlier word
+ * never takes the match a later word is closer to (a spoken "no" is not lost to the "no" before it).
+ */
+function matchWords(a, b, toleranceMs) {
+    const cost = (i, j) => {
+        const d = Math.abs(mid(a[i]) - mid(b[j]));
+        return d <= toleranceMs && norm(a[i].text) === norm(b[j].text) ? d : -1;
+    };
+    const better = (x, y) => x.n > y.n || (x.n === y.n && x.d < y.d);
+    const best = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(null));
+    for (let i = 0; i <= a.length; i++) for (let j = 0; j <= b.length; j++) {
+        if (!i || !j) { best[i][j] = { n: 0, d: 0, how: '' }; continue; }
+        let cur = best[i - 1][j], how = 'a';
+        if (better(best[i][j - 1], cur)) { cur = best[i][j - 1]; how = 'b'; }
+        const c = cost(i - 1, j - 1);
+        if (c >= 0) {
+            const both = { n: best[i - 1][j - 1].n + 1, d: best[i - 1][j - 1].d + c };
+            if (better(both, cur)) { cur = both; how = 'ab'; }
+        }
+        best[i][j] = { n: cur.n, d: cur.d, how };
+    }
+    const pairs = [];
+    for (let i = a.length, j = b.length; i && j;) {
+        const { how } = best[i][j];
+        if (how === 'ab') { pairs.push([i - 1, j - 1]); i--; j--; } else if (how === 'a') i--; else j--;
+    }
+    return pairs;
+}
+
 /** One list of words from pieces in order ([{ t0, t1, words }], source clock), each overlap's words kept once. */
 function joinWords(pieces, { toleranceMs = 300 } = {}) {
     let out = [], end = -Infinity;
@@ -76,18 +109,16 @@ function joinWords(pieces, { toleranceMs = 300 } = {}) {
         if (to <= from) out.push(...words);
         else {
             const m = (from + to) / 2;
-            const before = out.filter((w) => w.t1 <= from), a = out.filter((w) => w.t1 > from);
+            const before = out.filter((w) => w.t1 <= from), a = out.filter((w) => w.t1 > from).sort(byTime);
             const b = words.filter((w) => w.t0 < to), after = words.filter((w) => w.t0 >= to);
-            const used = new Set(), kept = [];
-            for (const w of a) {
-                let best = -1;
-                b.forEach((v, i) => {
-                    const d = Math.abs(mid(v) - mid(w));
-                    if (!used.has(i) && d <= toleranceMs && norm(v.text) === norm(w.text) && (best < 0 || d < Math.abs(mid(b[best]) - mid(w)))) best = i;
-                });
-                if (best >= 0) { used.add(best); kept.push((mid(w) + mid(b[best])) / 2 < m ? w : b[best]); } else if (mid(w) < m) kept.push(w);
-            }
-            b.forEach((v, i) => { if (!used.has(i) && mid(v) >= m) kept.push(v); });
+            const kept = [];
+            const pairs = matchWords(a, b, toleranceMs);   // [i of a, j of b] of the same word heard by both
+            const aTo = new Map(pairs), bUsed = new Set(pairs.map(([, j]) => j));
+            a.forEach((w, i) => {
+                if (aTo.has(i)) kept.push((mid(w) + mid(b[aTo.get(i)])) / 2 < m ? w : b[aTo.get(i)]);
+                else if (mid(w) < m) kept.push(w);
+            });
+            b.forEach((v, j) => { if (!bUsed.has(j) && mid(v) >= m) kept.push(v); });
             out = [...before, ...kept.sort(byTime), ...after];
         }
         end = Math.max(end, piece.t1);
@@ -101,9 +132,9 @@ const stable = (v) => (Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && 
     ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}` : JSON.stringify(v));
 
 /** words.of(piece, { model, language, options }) → timed words on the source clock; words.stats() → counts. */
-function createPieceWords({ run, valkey = null, cache = null, ttlSec = 7 * 86400, log = console } = {}) {
+function createPieceWords({ run, valkey = null, cache = null, ttlSec = 7 * 86400, lockMs = 120_000, waitMs = 120_000, log = console } = {}) {
     if (typeof run !== 'function') throw new TypeError('timed-pieces: run(piece, { model, language, options }) is required');
-    const store = cache || createCache({ valkey, namespace: 'timed-pieces', ttlSec, log });
+    const store = cache || createCache({ valkey, namespace: 'timed-pieces', ttlSec, lockMs, waitMs, log });
     const stats = { pieces: 0, ran: 0, cached: 0, silent: 0, failed: 0 };
     return {
         async of(piece, { model, language = '', options = {} } = {}) {
@@ -111,20 +142,30 @@ function createPieceWords({ run, valkey = null, cache = null, ttlSec = 7 * 86400
             if (!piece || !Number.isFinite(piece.t0)) throw new TypeError('timed-pieces: a piece needs its t0 on the source clock');
             stats.pieces++;
             if (piece.silent) { stats.silent++; return []; }
-            const sha = piece.sha256 || crypto.createHash('sha256').update(piece.bytes).digest('hex');
+            // The caller may reuse its buffer (a ring of sound) while the cache is asked and while run works: one copy,
+            // taken now, is what is hashed and what run is given, so a key never names bytes it did not hash.
+            let sha = piece.sha256, bytes;
+            if (piece.bytes !== undefined) {
+                if (!(piece.bytes instanceof Uint8Array)) throw new TypeError('timed-pieces: a piece\'s bytes are a Buffer or Uint8Array');
+                bytes = Buffer.from(piece.bytes);
+                const hash = crypto.createHash('sha256').update(bytes).digest('hex');
+                if (sha !== undefined && sha !== hash) throw new OpenVibeError({ code: 'timed_words.invalid', message: 'timed-pieces: the piece\'s sha256 is not the hash of its bytes' });
+                sha = hash;
+            } else if (typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) throw new TypeError('timed-pieces: a piece needs its bytes or its sha256');
+            const t0 = piece.t0, given = bytes ? { ...piece, bytes, sha256: sha } : { ...piece };
             const key = crypto.createHash('sha256').update(stable([sha, model, language, options])).digest('hex');
             let ran = false;
             let rel;
             try {
                 rel = await store.getOrSet(key, ttlSec, async () => {
                     ran = true; stats.ran++;
-                    const words = await run(piece, { model, language, options });
+                    const words = await run(given, { model, language, options });
                     if (!Array.isArray(words) || !words.every(validWord)) throw new OpenVibeError({ code: 'timed_words.invalid', message: 'timed-pieces: the run did not answer a list of { t0, t1, text, p } words' });
                     return words.map(({ t0, t1, text, p }) => (p === undefined ? { t0, t1, text } : { t0, t1, text, p }));
                 });
             } catch (err) { stats.failed++; throw err; }
             if (!ran) stats.cached++;
-            return rel.map((w) => ({ ...w, t0: w.t0 + piece.t0, t1: w.t1 + piece.t0 }));
+            return rel.map((w) => ({ ...w, t0: w.t0 + t0, t1: w.t1 + t0 }));
         },
         stats: () => ({ ...stats }),
     };

@@ -116,7 +116,8 @@ function createJobInputs({ valkey = null, store = null, ttlSec = TTL_SEC, maxByt
             // descriptor must describe the bytes that were stored.
             const buf = Buffer.from(bytes);
             const digest = sha256(buf);
-            const sec = Math.min(ttlSec, Math.floor(Number(life)));
+            // Never longer than TTL_SEC (2 h), whatever ttlSec the service configured: a bigger one is cut to it.
+            const sec = Math.min(TTL_SEC, ttlSec, Math.floor(Number(life)));
             if (!(sec >= 1)) throw fail('job_input.invalid', 400, 'ttlSec must be at least 1');
             const t = now();
             const exp = t + sec * 1000;

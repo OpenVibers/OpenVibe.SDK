@@ -64,14 +64,21 @@ function createCache({ valkey = null, namespace = 'default', ttlSec = 60, lockMs
         stats.misses++;
         if (inflight.has(key)) return inflight.get(key);
         const p = (async () => {
-            const locked = await safe(() => store.lock(key, lockMs), true);
+            let locked = await safe(() => store.lock(key, lockMs), true);
             if (!locked) {
-                // Another process is loading it: wait briefly for its value.
+                // Another process is loading it: wait briefly for its value. When it lets go without one (its loader
+                // failed), the first waiter to take the lock loads; the others keep waiting for that one.
                 const until = Date.now() + waitMs;
                 while (Date.now() < until) {
                     await new Promise((r) => setTimeout(r, 50));
                     const v = await safe(() => store.get(key), undefined);
                     if (v !== undefined) { stats.hits++; return v; }
+                    if (await safe(() => store.lock(key, lockMs), false)) {
+                        locked = true;
+                        const late = await safe(() => store.get(key), undefined);   // set between our read and the lock
+                        if (late !== undefined) { await safe(() => store.unlock(key)); stats.hits++; return late; }
+                        break;
+                    }
                 }
             }
             try {

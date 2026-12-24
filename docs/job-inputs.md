@@ -23,7 +23,7 @@ await inputs.remove(job.args.audio, { scope: job.caller });   // when the job en
 
 | Rule | What happens |
 | --- | --- |
-| Lifetime | `ttlSec`, 2 h by default; `put` may ask for less, never more. |
+| Lifetime | `ttlSec`, 2 h by default; `put` may ask for less, never more. A `ttlSec` configured above 2 h is cut to 2 h. |
 | Scope | The bytes are kept under their caller's scope (hashed in the key name). Opening with another scope finds nothing. |
 | Gone | Expired, removed or another caller's: `job_input.gone` (410), the same answer for all three so a ref cannot be probed. Send the job again with fresh bytes; never run it on nothing. |
 | Hash | `open` hashes what it read; a different SHA-256 or size is `job_input.mismatch` (409). |
@@ -58,12 +58,15 @@ const transcript = joinWords(pieces.map((p, i) => ({ ...p, words: wordsOf[i] }))
   6 s is no cut. With no pause by 14 s the piece ends there and the next starts 0.5 s earlier. A long silence becomes
   silent pieces of 6 s or more. `flush()` closes the last piece, which may be shorter.
 - **Join.** In each overlap the same word heard by both pieces is matched by its text and time (nearest first, within
-  `toleranceMs`), so "no no" stays two words and each is kept once. A word only one piece heard is kept by the piece
+  `toleranceMs`), so "no no" stays two words and each is kept once. Of the possible matchings, the one with the most pairs and then the
+  smallest total distance wins, so an earlier word never takes the match a later word is closer to. A word only one piece heard is kept by the piece
   it sits in the middle of, so a word cut at a piece's edge is dropped there and kept from the other.
 - **Cache.** `run` answers words relative to the piece's start: `[{ t0, t1, text, p }]`. They are kept 7 days under
   SHA-256 + model + language + options (key order does not matter) and moved to each piece's own `t0` when answered,
   so the same sound sent again after a retry or a restart is not worked out again. Two equal pieces at once make one
-  run. A silent piece is answered `[]` with no run.
+  run, in one process and across workers on the same Valkey (`lockMs` and `waitMs`, 2 min each: a worker waits for the
+  other's answer, and takes over at once if that run fails). The bytes are copied when `of()` is called; that copy is
+  what is hashed and what `run` gets, so a caller may reuse its buffer straight away. A silent piece is answered `[]` with no run.
 - **Failures.** A run that throws, or answers anything but a list of valid words (`timed_words.invalid`), is thrown
   and never cached, so a failure is never kept as "no words".
 - **Counts.** `words.stats()` → `{ pieces, ran, cached, silent, failed }` for each stream's numbers.

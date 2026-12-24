@@ -25,5 +25,5 @@ export interface PieceWords {
 export function createPieceWords(opts: {
     /** Words relative to the piece's start, in ms. */
     run: (piece: { t0: number; bytes?: Uint8Array }, opts: Required<PieceWordsOptions>) => Promise<TimedWord[]>;
-    valkey?: Valkey | null; cache?: Cache | null; ttlSec?: number; log?: { warn(msg: string): void };
+    valkey?: Valkey | null; cache?: Cache | null; ttlSec?: number; lockMs?: number; waitMs?: number; log?: { warn(msg: string): void };
 }): PieceWords;
