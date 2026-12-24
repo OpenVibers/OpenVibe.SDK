@@ -12,5 +12,5 @@ export interface Cache {
 export function createCache(opts?: { valkey?: Valkey | null; namespace?: string; ttlSec?: number; lockMs?: number; waitMs?: number;
     /** Off by default. On: the loader's lock is renewed while it runs and others wait while it is held, not for waitMs. */
     followLock?: boolean;
-    /** 0 (none) by default. Above 0: the loader's signal is aborted and getOrSet throws cache.load_timeout at loadMs; a waiter follows a held lock for at most loadMs + waitMs. */
+    /** 0 (none) by default. Above 0: the loader's signal is aborted and getOrSet throws cache.load_timeout at loadMs; a waiter follows each holder of the lock for at most loadMs + waitMs from when that holder took it. */
     loadMs?: number; memoryMax?: number; log?: { warn(msg: string): void } }): Cache;

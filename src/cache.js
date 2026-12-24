@@ -18,7 +18,8 @@
  *
  * loadMs (0, none, by default) bounds a load that never settles while its process stays healthy: at loadMs the holder
  * aborts the signal its loader was given, fails with cache.load_timeout, stops renewing and lets go, so a waiter takes
- * over. A waiter follows a held lock for at most loadMs + waitMs, then loads without it.
+ * over. A waiter follows each holder for at most loadMs + waitMs from when it saw that holder's token, then loads
+ * without it; a new holder (the last one timed out or failed and another took the lock) starts that bound again.
  *
  * Each lock is taken with a token of its own; renewing and letting go act only on a lock that still has that token, so a
  * holder that paused past lockMs never extends or deletes the lock its successor took.
@@ -39,6 +40,7 @@ function memoryStore(max = 5000) {
         },
         async del(keys) { let n = 0; for (const k of keys) n += map.delete(k) ? 1 : 0; return n; },
         async lock() { return true; },
+        async holder() { return null; },
         async renew() { return true; },
         async unlock() {},
         async invalidateTag(t) { const ks = tags.get(t); tags.delete(t); return ks ? this.del([...ks]) : 0; },
@@ -62,6 +64,7 @@ function valkeyStore(valkey, ns) {
         },
         async del(keys) { return keys.length ? c.del(...keys.map(k)) : 0; },
         async lock(key, ms, token) { return (await c.set(k(`lock:${key}`), token, 'PX', ms, 'NX')) === 'OK'; },
+        async holder(key) { return c.get(k(`lock:${key}`)); },
         async renew(key, ms, token) { return Number(await c.eval(RENEW, 1, k(`lock:${key}`), token, ms)) === 1; },
         async unlock(key, token) { await c.eval(UNLOCK, 1, k(`lock:${key}`), token); },
         async invalidateTag(t) {
@@ -91,8 +94,12 @@ function createCache({ valkey = null, namespace = 'default', ttlSec = 60, lockMs
                 // Another process is loading it: wait briefly for its value (with followLock, for as long as it holds
                 // the lock). When it lets go without one (its loader failed), the first waiter to take the lock loads;
                 // the others keep waiting for that one.
+                // The cap is for the holder now loading, not for the wait as a whole: each holder has its own loadMs, so
+                // when another takes the lock (the last one timed out or failed) the cap starts again from then.
                 let until = Date.now() + waitMs;
-                const cap = followLock && loadMs > 0 ? Date.now() + loadMs + waitMs : Infinity;   // a holder past its deadline
+                const bounded = followLock && loadMs > 0;
+                let cap = bounded ? Date.now() + loadMs + waitMs : Infinity;   // a holder past its deadline
+                let holder = bounded ? await safe(() => store.holder(key), null) : null;
                 while (Date.now() < until) {
                     await new Promise((r) => setTimeout(r, 50));
                     const v = await safe(() => store.get(key), undefined);
@@ -103,6 +110,10 @@ function createCache({ valkey = null, namespace = 'default', ttlSec = 60, lockMs
                         const late = await safe(() => store.get(key), undefined);   // set between our read and the lock
                         if (late !== undefined) { await safe(() => store.unlock(key, token)); stats.hits++; return late; }
                         break;
+                    }
+                    if (got === false && bounded) {
+                        const now = await safe(() => store.holder(key), null);
+                        if (now && now !== holder) { holder = now; cap = Date.now() + loadMs + waitMs; }   // a new holder
                     }
                     if (got === false && followLock) until = Math.min(cap, Date.now() + waitMs);   // still held, so still loading
                 }

@@ -256,19 +256,90 @@ const tests = [
             assert.ok(signal && signal.aborted, 'the stalled run was told to stop');
             assert.ok(now() - from >= 600_000 && now() - from <= 600_200, `taken over when runMs ran out: ${now() - from} ms`);
             assert.equal(e.stats().failed, 1);
-            // A holder with no deadline (a custom cache) that renews forever: the waiter stops following at runMs + waitMs.
-            const old = createCache({ valkey: fake(), namespace: 'timed-pieces', lockMs: 120_000, followLock: true, log: quiet });
-            const g = createPieceWords({ valkey: fake(), log: quiet, cache: old, run: async () => new Promise(() => {}) });
+            // A cache passed in with no deadline of its own that renews forever: runMs still cuts its run off, so the
+            // waiter takes over at runMs.
+            const custom = createCache({ valkey: fake(), namespace: 'timed-pieces', lockMs: 120_000, followLock: true, log: quiet });
+            let gSignal = null;
+            const g = createPieceWords({ valkey: fake(), log: quiet, cache: custom, run: async (_, o) => { gSignal = o.signal; return new Promise(() => {}); } });
             let ranAt = null;
             const h = createPieceWords({ valkey: fake(), log: quiet, run: async () => { ranAt = now(); return [{ t0: 0, t1: 5, text: 'own' }]; } });
             const other = Buffer.from('a piece held forever');
-            g.of({ t0: 0, bytes: other }, { model: 'm' });
+            const gave = g.of({ t0: 0, bytes: other }, { model: 'm' }).catch((err) => err);
             const since = now();
             let own = null;
             h.of({ t0: 0, bytes: other }, { model: 'm' }).then((v) => { own = v; });
+            await until(610_000);
+            assert.deepEqual(own, [{ t0: 0, t1: 5, text: 'own' }], 'the waiter ran once runMs had passed');
+            assert.ok(ranAt - since >= 600_000 && ranAt - since <= 600_200, `ran when runMs had passed: ${ranAt - since} ms`);
+            assert.equal((await gave).code, 'timed_words.timeout');
+            assert.ok(gSignal && gSignal.aborted, 'the run under the given cache was told to stop');
+            // A holder from a release before runMs (no deadline, renews forever): the waiter stops following at
+            // runMs + waitMs.
+            const before = createCache({ valkey: fake(), namespace: 'timed-pieces', lockMs: 120_000, followLock: true, log: quiet });
+            const oldRelease = createPieceWords({ valkey: fake(), log: quiet, cache: { getOrSet: (key, ttl) => before.getOrSet(key, ttl, () => new Promise(() => {})) }, run: async () => [] });
+            let lateAt = null, late = null;
+            const i = createPieceWords({ valkey: fake(), log: quiet, run: async () => { lateAt = now(); return [{ t0: 0, t1: 5, text: 'mine' }]; } });
+            const third = Buffer.from('a piece an old release holds');
+            oldRelease.of({ t0: 0, bytes: third }, { model: 'm' });
+            const start = now();
+            i.of({ t0: 0, bytes: third }, { model: 'm' }).then((v) => { late = v; });
             await until(730_000);
-            assert.deepEqual(own, [{ t0: 0, t1: 5, text: 'own' }], 'the waiter ran once runMs + waitMs had passed');
-            assert.ok(ranAt - since >= 720_000 && ranAt - since <= 720_200, `ran when runMs + waitMs had passed: ${ranAt - since} ms`);
+            assert.deepEqual(late, [{ t0: 0, t1: 5, text: 'mine' }], 'the waiter ran once runMs + waitMs had passed');
+            assert.ok(lateAt - start >= 720_000 && lateAt - start <= 720_200, `ran when runMs + waitMs had passed: ${lateAt - start} ms`);
+        } finally { restore(); }
+    }],
+    ['words: runMs holds with a cache passed in: a stalled run is cut off and its retry runs', async () => {
+        const { until, now, restore } = virtualValkey();
+        try {
+            let n = 0, signal = null, err = null;
+            const words = createPieceWords({ cache: createCache({ log: quiet }), runMs: 20, log: quiet, run: async (_, o) => {
+                n++;
+                if (n === 1) { signal = o.signal; return new Promise(() => {}); }
+                return [{ t0: 0, t1: 5, text: 'retried' }];
+            } });
+            const piece = { t0: 0, bytes: Buffer.from('a stalled piece') };
+            const from = now();
+            words.of(piece, { model: 'm' }).catch((e) => { err = e; });
+            await until(1000);
+            assert.ok(err, 'the stalled call settled');
+            assert.equal(err.code, 'timed_words.timeout');
+            assert.ok(now() - from >= 20 && now() - from <= 100, `cut off at runMs: ${now() - from} ms`);
+            assert.ok(signal && signal.aborted, 'the stalled run was told to stop');
+            let retry = null;
+            words.of(piece, { model: 'm' }).then((v) => { retry = v; });
+            await until(1000);
+            assert.deepEqual(retry, [{ t0: 0, t1: 5, text: 'retried' }], 'the retry ran, not waited on the stalled call');
+            assert.equal(n, 2);
+            assert.equal(words.stats().failed, 1);
+        } finally { restore(); }
+    }],
+    ['words: two waiters behind a stalled holder: one takes over, the other waits for its answer', async () => {
+        const { fake, until, now, restore } = virtualValkey();
+        try {
+            let runs = 0;
+            const piece = Buffer.from('three workers, one piece');
+            const a = createPieceWords({ valkey: fake(), log: quiet, run: async () => { runs++; return new Promise(() => {}); } });
+            // b and c each take 5 min to answer, each with words of its own, so two runs would show.
+            const slow = (text) => createPieceWords({ valkey: fake(), log: quiet, run: async () => {
+                runs++;
+                await new Promise((r) => setTimeout(r, 300_000));
+                return [{ t0: 0, t1: 5, text }];
+            } });
+            const b = slow('b'), c = slow('c');
+            const held = a.of({ t0: 0, bytes: piece }, { model: 'm' }).catch((err) => err);
+            await until(1000);
+            const from = now();
+            const answers = [];
+            b.of({ t0: 0, bytes: piece }, { model: 'm' }).then((v) => answers.push(v));
+            c.of({ t0: 0, bytes: piece }, { model: 'm' }).then((v) => answers.push(v));
+            // a is cut off at runMs (10 min); one of b and c takes over and answers 5 min later.
+            await until(1_000_000);
+            assert.equal((await held).code, 'timed_words.timeout');
+            assert.equal(answers.length, 2, `both waiters answered by ${now() - from} ms`);
+            assert.deepEqual(answers[0], answers[1], 'b and c answer the same words');
+            assert.equal(runs, 2, 'a, then one run of b or c');
+            assert.equal(b.stats().ran + c.stats().ran, 1);
+            assert.equal(b.stats().cached + c.stats().cached, 1);
         } finally { restore(); }
     }],
     ['words: a worker that paused past its lock never renews or deletes the lock its successor took', async () => {

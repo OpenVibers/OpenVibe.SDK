@@ -26,6 +26,6 @@ export function createPieceWords(opts: {
     /** Words relative to the piece's start, in ms. */
     run: (piece: { t0: number; bytes?: Uint8Array }, opts: Required<PieceWordsOptions> & { signal?: AbortSignal }) => Promise<TimedWord[]>;
     valkey?: Valkey | null; cache?: Cache | null; ttlSec?: number; lockMs?: number; waitMs?: number;
-    /** 10 min: past it the run's signal is aborted, of() throws timed_words.timeout and a waiting worker takes over. */
+    /** 10 min, with this module's cache or a given one: past it the run's signal is aborted, of() throws timed_words.timeout and a waiting worker takes over. */
     runMs?: number; log?: { warn(msg: string): void };
 }): PieceWords;

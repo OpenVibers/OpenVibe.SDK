@@ -69,7 +69,9 @@ const transcript = joinWords(pieces.map((p, i) => ({ ...p, words: wordsOf[i] }))
   (`lockMs`, 2 min) and the others wait for its answer while the lock is held. A waiter takes over at once if that run
   fails, and after `lockMs` if the worker stops renewing (it died or hangs). A run has `runMs` (10 min) to answer: past
   it, the `signal` `run` was given is aborted, `of()` throws `timed_words.timeout` and a waiter takes over, so a
-  transcription that never settles does not hold every retry. Each lock carries its own token, so a worker that
+  transcription that never settles does not hold every retry. That deadline holds with a `cache` you pass in too. A
+  waiter follows each worker that takes the lock for at most `runMs + waitMs` from when it took it, so when a stalled
+  run is cut off and another worker takes over, the rest wait for that worker's answer instead of running their own. Each lock carries its own token, so a worker that
   paused past `lockMs` never renews or deletes the lock its successor took. `waitMs` (2 min) bounds the wait only while
   Valkey cannot be asked. The bytes are copied when `of()` is called; that copy is
   what is hashed and what `run` gets, so a caller may reuse its buffer straight away. A silent piece is answered `[]` with no run.

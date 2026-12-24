@@ -19,8 +19,9 @@
  * own t0 when answered), one run for two equal pieces at once, in one process and across workers, however long the
  * run takes: the worker running it renews its lock (lockMs, 2 min) and the others wait while it is held, taking over
  * when the run fails or the lock runs out (waitMs, 2 min, bounds the wait only while Valkey cannot be asked). A run has
- * runMs (10 min) to answer: past it, its signal is aborted, of() throws timed_words.timeout and a waiting worker takes
- * over, so a transcription that never settles does not hold every retry. The bytes are copied when
+ * runMs (10 min) to answer, with this module's cache or one given as `cache`: past it, its signal is aborted, of() throws
+ * timed_words.timeout and a waiting worker takes over, so a transcription that never settles does not hold every retry.
+ * A waiter follows each worker that takes the lock for at most runMs + waitMs, counted from when that worker took it. The bytes are copied when
  * of() is called and that copy is what is hashed and handed to run. A silent piece is answered [] with no run. Only a
  * list of valid words is kept: a run that throws or answers anything else is not cached and is thrown.
  */
@@ -183,9 +184,29 @@ function createPieceWords({ run, valkey = null, cache = null, ttlSec = 7 * 86400
             let ran = false;
             let rel;
             try {
-                rel = await store.getOrSet(key, ttlSec, async ({ signal } = {}) => {
+                rel = await store.getOrSet(key, ttlSec, async ({ signal: outer } = {}) => {
                     ran = true; stats.ran++;
-                    const words = await run(given, { model, language, options, signal });
+                    // runMs is kept here, whatever cache was given: a cache made elsewhere may have no loadMs, and a run
+                    // that never settles would then hold its key (and every retry of it) for good. The cache's own
+                    // signal, when it has one, is passed on.
+                    const ctl = new AbortController();
+                    const pass = () => ctl.abort(outer.reason);
+                    if (outer) { if (outer.aborted) pass(); else outer.addEventListener('abort', pass, { once: true }); }
+                    let deadline;
+                    const overdue = new Promise((_, reject) => {
+                        deadline = setTimeout(() => {
+                            const err = new OpenVibeError({ code: 'timed_words.timeout', message: `timed-pieces: the run did not answer within ${runMs} ms`, retryable: true });
+                            ctl.abort(err);
+                            reject(err);
+                        }, runMs);
+                    });
+                    let words;
+                    try {
+                        words = await Promise.race([(async () => run(given, { model, language, options, signal: ctl.signal }))(), overdue]);
+                    } finally {
+                        clearTimeout(deadline);
+                        if (outer) outer.removeEventListener('abort', pass);
+                    }
                     if (!Array.isArray(words) || !words.every(validWord)) throw new OpenVibeError({ code: 'timed_words.invalid', message: 'timed-pieces: the run did not answer a list of { t0, t1, text, p } words' });
                     return words.map(({ t0, t1, text, p }) => (p === undefined ? { t0, t1, text } : { t0, t1, text, p }));
                 });
