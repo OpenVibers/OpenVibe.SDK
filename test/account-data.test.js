@@ -955,6 +955,30 @@ run([
         await db.close();
     }],
 
+    ['two-role descriptors: a per-role default name too long for the truncated list is refused when the map is made', async () => {
+        const db = createDb({ pglite: true });
+        const T = 'marketplace_counterparty_trade';
+        const buyer = 'buyer_counterparty_account_x';
+        const seller = 'seller_counterparty_account_x'; // T.seller.json is 65 characters, T.buyer.json 64
+        await db.exec(`CREATE TABLE ${T} (id TEXT PRIMARY KEY, ${buyer} TEXT, ${seller} TEXT, created_at TIMESTAMPTZ DEFAULT now());
+            INSERT INTO ${T} (id, ${buyer}, ${seller}) VALUES ('t1', '${B}', '${A}'), ('t2', '${B}', '${A}')`);
+        const make = (tables) => createAccountData({ db, service: 'trade', log: quiet, rowLimit: 1, tables });
+        // Left as it was, the seller's rows are cut at rowLimit, its 65-character name joins truncated and the Network
+        // refuses every part of this export: the person never gets this service's data.
+        assert.throws(() => make([{ table: T, subject: buyer }, { table: T, subject: seller }]),
+            /the default file "marketplace_counterparty_trade\.seller_counterparty_account_x\.json" is longer than 64 characters.*give the entry a file/);
+        // A name of its own clears it, and the part, cut and all, is a valid network.account-export-part@1.
+        const named = make([{ table: T, subject: buyer }, { table: T, subject: seller, file: 'trades_sold.json' }]);
+        assert.deepEqual(named.tables.map((t) => t.file), [`${T}.json`, 'trades_sold.json']);
+        const part = await named.exportPart(A);
+        assert.deepEqual(part.truncated, ['trades_sold.json']);
+        assert.equal(validate('network.account-export-part@1', part).valid, true);
+        // A 64-character per-role default still fits.
+        const fits = make([{ table: T, subject: buyer }, { table: T, subject: 'seller_counterparty_account' }]);
+        assert.equal(fits.tables[0].file.length, 64);
+        await db.close();
+    }],
+
     ['uncovered() proves a task child goes with its parent: only an ON DELETE CASCADE link holds, and the erase removes the children', async () => {
         const db = createDb({ pglite: true });
         await db.exec(`CREATE TABLE scan_tasks (id TEXT PRIMARY KEY, owner TEXT, created_at TIMESTAMPTZ DEFAULT now());

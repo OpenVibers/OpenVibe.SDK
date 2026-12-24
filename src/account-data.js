@@ -155,6 +155,11 @@ function normaliseTables(tables, requireColumns) {
             if (!FILE_RE.test(file)) {
                 throw new TypeError(`openvibe-sdk/account-data: ${table}: file "${file}" must be a flat name ending in .json${implicit ? ' (the default; give the entry a file)' : ''}`);
             }
+            // A per-role default joins the part's truncated list when the rows are cut or left out, and that list takes
+            // names of at most MAX_NAME characters: a longer one would make every export part refused, so it is refused here.
+            if (implicit && defaults.get(table) > 1 && file.length > MAX_NAME) {
+                throw new TypeError(`openvibe-sdk/account-data: ${table}: the default file "${file}" is longer than ${MAX_NAME} characters, the longest name an export part's truncated list takes; give the entry a file`);
+            }
             if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file} (${files.get(file)} and ${table}.${subject}); give each its own file`);
             files.set(file, `${table}.${subject}`);
         }
