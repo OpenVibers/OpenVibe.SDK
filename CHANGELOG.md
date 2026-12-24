@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.241.0 — 2026-12-23
+
+- account-data: a columns list is a hard ceiling on the export, never widened (#401)
+
 ## 0.240.0 — 2026-12-23
 
 - SDK: terms registry client (link graph piece 6 slice) (#370)
