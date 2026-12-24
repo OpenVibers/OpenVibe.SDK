@@ -53,6 +53,7 @@ module.exports = {
     agentsApi: require('./src/agents/api'),
     frame: require('./src/frame'),
     frames: require('./src/frames'),
+    clips: require('./src/clips'),
     broadcasts: require('./src/broadcasts'),
     transcript: require('./src/transcript'),
     timeline: require('./src/timeline'),
