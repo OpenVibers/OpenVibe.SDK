@@ -11,7 +11,7 @@ export interface AccountDataTable {
      * more of a table's entries do, one entry per person role; an entry with its own file or null does not count); null
      * leaves the entry out of the export. */
     file?: string | null;
-    /** The exported columns, or 'all' for the whole row on purpose. A list is a hard ceiling: never empty or null, and never widened when none exists in the schema. Left out: the whole row, unless requireColumns is set. */
+    /** The exported columns, or 'all' for the whole row on purpose. Left out: the whole row, unless requireColumns is set. A list is a hard ceiling: never empty or null, and never widened when none exists in the schema (the file is 'incompatible'). */
     columns?: string[] | 'all';
     /** The export order column (default created_at, else the primary key, else the first exported column ORDER BY accepts, never an unlisted one); when the schema lacks it or cannot sort it (json, xml, an array), the default order. The key breaks ties; a table with nothing sortable is 'incompatible'. */
     order?: string;

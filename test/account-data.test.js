@@ -518,8 +518,11 @@ run([
         assert.deepEqual(make(toy()).tables[0].columns, null);
         // On: an exported table must list its columns or say 'all'.
         assert.throws(() => make(toy(), { requireColumns: true }), /toys: list the columns a person may read, or say columns: 'all'/);
-        assert.throws(() => make(toy({ columns: 'everything' })), /columns is a list of column names or 'all'/);
-        assert.throws(() => make(toy({ columns: '*' }), { requireColumns: true }), /columns is a list of column names or 'all'/);
+        // Any other value is refused (main's #401 rule): only the key left out, 'all' or a non-empty list.
+        for (const columns of ['everything', '*', null, undefined]) {
+            assert.throws(() => make(toy({ columns })), /toys: columns lists at least one column, or says 'all'/, `columns: ${columns}`);
+            assert.throws(() => make(toy({ columns }), { requireColumns: true }), /toys: columns lists at least one column, or says 'all'/, `columns: ${columns}`);
+        }
         // A table left out of the export (file: null) sends no columns, so it needs none; the SDK's telemetry entry lists its own.
         assert.doesNotThrow(() => make(toy({ file: null }), { requireColumns: true }));
 
@@ -589,10 +592,12 @@ run([
         assert.throws(() => make({ columns: [] }, { requireColumns: true }), /toys: columns lists at least one column/);
 
         const listed = make({ columns: ['label', 'colour'] }, { requireColumns: true });
-        let part = await listed.exportPart(A);
+        let { part, tables } = await listed.exportReport(A);
         assert.deepEqual(part.files, [], 'no approved field installed: the file is left out, not the whole row');
         assert.ok(!JSON.stringify(part).includes('staff only'));
-        assert.match(warned.join('\n'), /toys\.json left out of the export: the installed toys has none of its listed columns/);
+        assert.equal(tables['toys.json'], 'incompatible');
+        assert.deepEqual(part.truncated, ['toys.json'], 'the left-out file holding the person\'s rows is named');
+        assert.match(warned.join('\n'), /toys\.json left out of the export: the installed toys lacks every listed column/);
         // A migration while the service runs adds one approved field: the next export has it, and still nothing more.
         await db.exec(`ALTER TABLE toys ADD COLUMN label TEXT; UPDATE toys SET label = 'blue kite'`);
         part = await listed.exportPart(A);
@@ -642,7 +647,13 @@ run([
         await db.exec(`CREATE TABLE toys (id TEXT PRIMARY KEY, label TEXT, created_at TIMESTAMPTZ DEFAULT now())`);
         const warned = [];
         const accountData = createAccountData({ db, service: 'toy', log: { log() {}, warn: (m) => warned.push(m) }, tables: [{ table: 'toys', subject: 'owner', columns: ['id', 'label'] }] });
-        assert.deepEqual((await accountData.exportPart(A)).files, []);
+        const early = await accountData.exportReport(A);
+        assert.deepEqual(early.part.files, []);
+        assert.equal(early.tables['toys.json'], 'incompatible');
+        assert.deepEqual(early.part.truncated, ['toys.json'], 'an unscoped table cannot say it holds nothing of the person');
+        assert.match(warned.join('\n'), /toys\.json left out of the export: the installed toys lacks the subject column/);
+        // The erase cannot find the person there either: it skips the table with a warning, and counts nothing.
+        assert.deepEqual(await accountData.erase([A]), { erased: {}, retained: {} });
         assert.match(warned.join('\n'), /toys skipped: the installed toys has no subject column owner/);
         // The migration adds the owner column while the service runs: the next export and erase find the person's rows.
         await db.exec(`ALTER TABLE toys ADD COLUMN owner TEXT;
@@ -975,7 +986,7 @@ run([
         assert.deepEqual(accountData.tables.map((t) => [t.file, t.columns]),
             [['swaps.author_id.json', ['id', 'label', 'gone_field']], ['swaps.owner_id.json', ['gone_field']], ['notes.json', 'all'], ['later.json', ['id']]]);
         assert.ok(Object.isFrozen(accountData.tables[0].columns));
-        assert.throws(() => make({ tables: [...map.slice(0, 3), { table: 'later', subject: 'owner', columns: null }] }), /later: columns is a list of column names or 'all'/);
+        assert.throws(() => make({ tables: [...map.slice(0, 3), { table: 'later', subject: 'owner', columns: null }] }), /later: columns lists at least one column, or says 'all'/);
         assert.throws(() => make({ tables: [...map.slice(0, 3), { table: 'later', subject: 'owner' }] }), /later: list the columns a person may read/);
         // Coverage: both roles and the whole-row table are covered by the frozen map; the control is never reported.
         const exempt = { account_data_events: 'the ledger of requests itself' };
