@@ -25,8 +25,10 @@
  * It FAILS CLOSED: a person it knows nothing about and cannot read (a network error, a timeout of 2 s, a non-200, a
  * malformed answer, a token that cannot be minted, a person left out of the answer) is OFF. A failed read is never an
  * answer: it keeps what it knew and stores nothing. After a failure it does not call Network for quietMs (10 s), except
- * on { refresh: true }. A subject that is not a Network user id (a guest, a typo) is off and never asked. It logs at
- * most once a minute, without subject ids. At most maxPeople (50 000) answers are kept; the oldest go first.
+ * on { refresh: true }, and a batch of filter() after a failed one is not asked either. A person forgotten, cleared
+ * or pushed out by maxPeople while their check was on its way is not stored from that answer. A subject that is not a
+ * Network user id (a guest, a typo) is off and never asked. It logs at most once a minute, without subject ids. At
+ * most maxPeople (50 000) answers are kept; the oldest go first.
  */
 const USER = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const EVENT_TYPE = 'network.ai_training.changed';
@@ -77,6 +79,10 @@ function createAiTraining({
     }
     const base = networkUrl.replace(/\/+$/, '');
     const known = new Map();   // subject -> { use, revision, at }, oldest first
+    // The checks on their way. A person forgotten, cleared or pushed out while their check was on its way is not
+    // stored from that answer: what the reader knew (maybe a newer event) is gone, so the answer cannot be compared.
+    const flights = new Set();   // { subjects: Set, dropped: Set, cleared: boolean }
+    const dropped = (subject) => { for (const f of flights) if (f.subjects.has(subject)) f.dropped.add(subject); };
     let quietUntil = -Infinity;
     let lastLog = -Infinity;
 
@@ -97,7 +103,11 @@ function createAiTraining({
         }
         known.delete(subject);
         known.set(subject, { use, revision, at: now() });
-        while (known.size > maxPeople) known.delete(known.keys().next().value);
+        while (known.size > maxPeople) {
+            const oldest = known.keys().next().value;
+            known.delete(oldest);
+            dropped(oldest);
+        }
         return 'applied';
     }
 
@@ -160,12 +170,16 @@ function createAiTraining({
             const had = known.get(subject);
             if (refresh || !had || now() - had.at >= recheckMs) ask.push(subject);
         }
-        if (ask.length && (refresh || now() >= quietUntil)) {
-            for (let i = 0; i < ask.length; i += MAX_SUBJECTS) {
-                const got = await askBatch(ask.slice(i, i + MAX_SUBJECTS));
-                if (!got) { quietUntil = now() + quietMs; continue; }
-                for (const [subject, a] of Object.entries(got)) keep(subject, a.use, a.revision);
-            }
+        for (let i = 0; i < ask.length; i += MAX_SUBJECTS) {
+            if (!refresh && now() < quietUntil) break;   // after a failed batch the rest is not asked either
+            const batch = ask.slice(i, i + MAX_SUBJECTS);
+            const flight = { subjects: new Set(batch), dropped: new Set(), cleared: false };
+            flights.add(flight);
+            let got;
+            try { got = await askBatch(batch); } finally { flights.delete(flight); }
+            if (!got) { quietUntil = now() + quietMs; continue; }
+            if (flight.cleared) continue;
+            for (const [subject, a] of Object.entries(got)) if (!flight.dropped.has(subject)) keep(subject, a.use, a.revision);
         }
         // Read what is known only now: an event that came in while the check was on its way is not overwritten.
         const out = {};
@@ -200,10 +214,14 @@ function createAiTraining({
             const had = typeof subject === 'string' ? known.get(subject) : undefined;
             return had ? { useForTraining: had.use, revision: had.revision } : null;
         },
-        /** Forget one person (the next read asks again); → whether anything was known. */
-        forget(subject) { return known.delete(subject); },
-        /** Forget everybody. */
-        clear() { known.clear(); quietUntil = -Infinity; },
+        /** Forget one person: the next read asks again, a check on its way stores nothing. → whether anything was known. */
+        forget(subject) { dropped(subject); return known.delete(subject); },
+        /** Forget everybody (checks already on their way store nothing). */
+        clear() {
+            for (const f of flights) f.cleared = true;
+            known.clear();
+            quietUntil = -Infinity;
+        },
     };
     return api;
 }

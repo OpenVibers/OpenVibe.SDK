@@ -264,6 +264,50 @@ run([
         });
     }],
 
+    ['forgotten, cleared or pushed out while the check was on its way: its older answer is not stored', async () => {
+        for (const drop of ['forget', 'clear', 'evict']) {
+            await withReader({ maxPeople: 2 }, async ({ reader, state }) => {
+                let release;
+                let arrived;
+                const held = new Promise((r) => { release = r; });
+                const there = new Promise((r) => { arrived = r; });
+                state.answer = async (data) => {
+                    arrived();
+                    await held;
+                    return { status: 200, body: { subjects: Object.fromEntries(data.subjects.map((s) => [s, { use_for_training: true, revision: 2 }])), checked_at: new Date().toISOString() } };
+                };
+                const read = reader.allowed(A);
+                await there;
+                assert.equal(reader.onEvent(event(A, 3, false)), 'applied');   // turned off (or the account was deleted)
+                if (drop === 'forget') assert.equal(reader.forget(A), true);
+                if (drop === 'clear') reader.clear();
+                if (drop === 'evict') { reader.onEvent(event(id(8), 1, false)); reader.onEvent(event(id(9), 1, false)); }
+                assert.equal(reader.known(A), null, drop);
+                release();
+                assert.equal(await read, false, `${drop}: the revision 2 answer that left before revision 3 is not on`);
+                assert.equal(reader.known(A), null, `${drop}: nothing is stored from it`);
+                state.answer = null;
+                state.switches.set(A, [false, 3]);
+                assert.equal(await reader.allowed(A), false, `${drop}: the next read asks again`);
+                assert.deepEqual(reader.known(A), { useForTraining: false, revision: 3 });
+            });
+        }
+    }],
+
+    ['a slow or failing Network: after a failed batch filter() asks no more batches, except on refresh', async () => {
+        await withReader({ timeoutMs: 20 }, async ({ reader, state }) => {
+            const people = Array.from({ length: 1001 }, (_, i) => id(3000 + i));
+            state.answer = async () => 'hang';
+            assert.deepEqual(await reader.filter(people), []);
+            assert.equal(state.requests.length, 1, 'one call, not one timeout per batch');
+            assert.equal(reader.known(people[0]), null);
+            state.answer = null;
+            const all = await reader.filter(people, { refresh: true });
+            assert.equal(all.length, 1001, 'refresh asks every batch');
+            assert.deepEqual(state.requests.slice(1).map((r) => r.body.subjects.length), [500, 500, 1]);
+        });
+    }],
+
     ['the options are checked', async () => {
         assert.throws(() => createAiTraining({ token: () => 't' }), /networkUrl/);
         assert.throws(() => createAiTraining({ networkUrl: 'http://n' }), /token/);
