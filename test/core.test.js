@@ -198,8 +198,12 @@ run([
         assert.deepEqual(seen, [{ service: 'media', audience: 'openvibe.media' }, { invalidated: 'openvibe.media' }, { service: 'media', audience: 'openvibe.media' }]);
         assert.equal(srv.requests.length, 2);
         good = 'never';
+        const before = seen.length;
         await assert.rejects(client.json({ service: 'media', path: '/b' }), { status: 401 });
         assert.equal(srv.requests.length, 4, 'only one refresh per call');
+        // every refusal drops its token, the last one too: the next call never starts with a token already refused
+        assert.deepEqual(seen.slice(before).filter((x) => x.invalidated).length, 2);
+        assert.deepEqual(seen.at(-1), { invalidated: 'openvibe.media' });
         const noAuth = await srv.requests.length;
         await client.json({ service: 'media', path: '/c', auth: false }).catch(() => null);
         assert.equal(srv.requests[noAuth].headers.authorization, undefined);
@@ -268,6 +272,25 @@ run([
         assert.equal(new TextDecoder().decode((await reader.read()).value), 'start;');
         setTimeout(() => ctrl.abort(), 10);
         await assert.rejects(reader.read());
+        await srv.close();
+    }],
+
+    ['media(objectId) binds timeline, frames and transcript to the one object', async () => {
+        const srv = await stubServer((req, res) => send(res, 200, { ok: true }));
+        const client = createClient({ baseUrls: { media: srv.url }, ...fast });
+        const OBJECT = 'med_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        const media = client.media(OBJECT);
+        assert.equal(media.timeline.objectId, OBJECT);
+        assert.equal(media.frames.objectId, OBJECT);
+        assert.equal(media.transcript.objectId, OBJECT);
+        assert.equal(typeof media.timeline.get, 'function');
+        assert.equal(typeof media.frames.at, 'function');
+        assert.equal(typeof media.transcript.get, 'function');
+        assert.ok(Object.isFrozen(media), 'the bound media object is frozen');
+        assert.throws(() => client.media('med_bad'), TypeError);
+        assert.throws(() => client.media(''), TypeError);
+        // Derived clients (withContext) carry the same binding factory.
+        assert.equal(client.withContext({}).media(OBJECT).frames.objectId, OBJECT);
         await srv.close();
     }],
 ]);

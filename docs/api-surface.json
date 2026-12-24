@@ -69,7 +69,9 @@
     },
     "analytics": {
       "object": [
-        "collect"
+        "collect",
+        "forService",
+        "report"
       ]
     },
     "auth": {
@@ -151,6 +153,11 @@
         "verifyDiscord",
         "verifySlack",
         "verifyTelegram"
+      ]
+    },
+    "clips": {
+      "object": [
+        "createClipsClient"
       ]
     },
     "codes": {
@@ -903,7 +910,9 @@
     "tokensPerSecond": "function"
   },
   "openvibe-sdk/analytics": {
-    "collect": "function"
+    "collect": "function",
+    "forService": "function",
+    "report": "function"
   },
   "openvibe-sdk/analytics-query": {
     "createAnalyticsQueryClient": "function"
@@ -1070,6 +1079,9 @@
     "run": "function",
     "severityOf": "function",
     "urlsOf": "function"
+  },
+  "openvibe-sdk/clips": {
+    "createClipsClient": "function"
   },
   "openvibe-sdk/code-mode": {
     "LIMITS": {
@@ -1745,6 +1757,9 @@
   "openvibe-sdk/reviews": {
     "createReviewsClient": "function"
   },
+  "openvibe-sdk/routes": {
+    "createRoutes": "function"
+  },
   "openvibe-sdk/run": {
     "RUN_JOB_STATES": "array",
     "createRunClient": "function"
@@ -1974,6 +1989,7 @@
       ]
     },
     "DEFAULT_TOOLS_SATELLITES": "array",
+    "crawlRoutes": "function",
     "createMockPlatform": "function",
     "createTestDb": "function",
     "createTestValkey": "function",

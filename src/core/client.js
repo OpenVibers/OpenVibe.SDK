@@ -17,6 +17,7 @@ const { startSpan, contextFromHeaders } = require('./trace');
 const { newIdempotencyKey, randomHex } = require('./ids');
 const { satisfies } = require('./semver');
 const { createFramesClient } = require('../frames');
+const { createClipsClient } = require('../clips');
 const { createTranscriptClient } = require('../transcript');
 const { createTimelineClient } = require('../timeline');
 const { createViewsClient } = require('../views');
@@ -301,11 +302,18 @@ function build(cfg, shared, ctx) {
                 continue;
             }
             const { res, data } = out;
-            if (res.status === 401 && !reauthed && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
-                reauthed = true;     // a rejected token was never acted on: refresh it and try once more
-                throwIfAborted(opts.signal, meta, 'token refresh');
-                await boundedPrep(cfg.invalidateToken({ service, audience, ...(scope !== undefined ? { scope } : {}) }), deadline, opts.signal, meta, 'token refresh');
-                continue;
+            if (res.status === 401 && opts.auth !== false && opts.token === undefined && cfg.invalidateToken) {
+                // Every refusal drops the token it refused, so no later request starts with it; only the first is tried once more.
+                const invalidated = Promise.resolve().then(() => cfg.invalidateToken({ service, audience, ...(scope !== undefined ? { scope } : {}) }));
+                invalidated.catch(() => {});      // observed here too: an aborted call below never waits for it
+                if (!reauthed) {
+                    reauthed = true;     // a rejected token was never acted on: refresh it and try once more
+                    throwIfAborted(opts.signal, meta, 'token refresh');
+                    await boundedPrep(invalidated, deadline, opts.signal, meta, 'token refresh');
+                    continue;
+                }
+                // Retries exhausted: the caller gets the 401 below, whether or not the cache could be told.
+                await boundedPrep(invalidated, deadline, opts.signal, meta, 'token refresh').catch(() => {});
             }
             const retryable = RETRY_STATUS.has(res.status);
             if (!res.ok && retryable && canRetry && attempt < retries) {
@@ -328,10 +336,18 @@ function build(cfg, shared, ctx) {
         request,
         /** Bind the Media on-demand frames API to one canonical object. */
         frames: (objectId) => createFramesClient(client, objectId),
+        /** Timeline clip jobs on Media: create one clip from a verified window, read it back by clip object ID. */
+        clips: () => createClipsClient(client),
         /** Bind the Media transcript, translated captions and audio events API to one canonical object. */
         transcript: (objectId) => createTranscriptClient(client, objectId),
         /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
         timeline: (objectId) => createTimelineClient(client, objectId),
+        /** Bind every Media object API (timeline, frames, transcript) to one canonical object at once. */
+        media: (objectId) => Object.freeze({
+            timeline: createTimelineClient(client, objectId),
+            frames: createFramesClient(client, objectId),
+            transcript: createTranscriptClient(client, objectId),
+        }),
         /** request() but resolves to the parsed body only. */
         async json(opts) { return (await request(opts)).data; },
         discover,
