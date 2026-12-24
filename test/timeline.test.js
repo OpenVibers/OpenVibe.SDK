@@ -17,6 +17,43 @@ const snapshot = {
         event_ids: ['evt_00000000000000000000000000'], playback: { from_ms: 1000, to_ms: 30000 },
     }] },
 };
+const eventPage = {
+    object_id: OBJECT, head_revision: 14,
+    events: [
+        { event_id: 'evt_00000000000000000000000000', object_id: OBJECT, revision: 5, source: { kind: 'ingest', event_id: 'part_1' },
+            part_id: 'part_1', at_ms: 0, at: T0, playback: { state: 'playable', at_ms: 0 }, provenance: 'declared', kind: 'part_boundary',
+            payload: { device: 'desktop', client: 'studio' } },
+        { event_id: 'evt_11111111111111111111111111', object_id: OBJECT, revision: 6, source: { kind: 'ingest', event_id: 'gap_1' },
+            at_ms: 120000, playback: { state: 'gap' }, provenance: 'confirmed', kind: 'gap', payload: { to_ms: 125000, reason: 'restart' } },
+        { event_id: 'evt_22222222222222222222222222', object_id: OBJECT, revision: 7, source: { kind: 'vision', event_id: 'scene_1' },
+            at_ms: 126000, playback: { state: 'playable', at_ms: 126000 }, provenance: 'detected', kind: 'frame_scene',
+            payload: { frame_id: 'frame_9', score: 0.87 } },
+        { event_id: 'evt_33333333333333333333333333', object_id: OBJECT, revision: 8, source: { kind: 'creator', event_id: 'switch_1' },
+            at_ms: 130000, playback: { state: 'playable', at_ms: 130000 }, provenance: 'declared', kind: 'part_boundary',
+            payload: { device: 'phone', orientation: 'portrait', os_family: 'android', client: 'studio', capture: 'back_camera', network: 'cellular' } },
+        { event_id: 'evt_44444444444444444444444444', object_id: OBJECT, revision: 9, source: { kind: 'vision', event_id: 'app_1' },
+            at_ms: 140000, playback: { state: 'playable', at_ms: 140000 }, provenance: 'detected', kind: 'app', payload: { kind: 'game', label: 'Scraplandia' } },
+        { event_id: 'evt_55555555555555555555555555', object_id: OBJECT, revision: 10, source: { kind: 'rundown', event_id: 'topic_1' },
+            at_ms: 150000, playback: { state: 'unavailable' }, provenance: 'detected', kind: 'rundown_topic', payload: { label: 'Building the robot arm' } },
+        { event_id: 'evt_66666666666666666666666666', object_id: OBJECT, revision: 11, source: { kind: 'chat', event_id: 'voice_1' },
+            at_ms: 160000, playback: { state: 'playable', at_ms: 160000 }, provenance: 'detected', kind: 'speaker', payload: { ordinal: 2, label: 'Alex' } },
+        { event_id: 'evt_77777777777777777777777777', object_id: OBJECT, revision: 12, source: { kind: 'chat', event_id: 'raid_1' },
+            at_ms: 170000, playback: { state: 'playable', at_ms: 170000 }, provenance: 'confirmed', kind: 'raid', payload: { count: 42 } },
+        { event_id: 'evt_88888888888888888888888888', object_id: OBJECT, revision: 13, source: { kind: 'media', event_id: 'brb_1' },
+            at_ms: 180000, playback: { state: 'gap' }, provenance: 'declared', kind: 'brb', payload: { state: 'start' } },
+        { event_id: 'evt_99999999999999999999999999', object_id: OBJECT, revision: 14, source: { kind: 'media', event_id: 'health_1' },
+            at_ms: 190000, playback: { state: 'playable', at_ms: 190000 }, provenance: 'detected', kind: 'health', payload: { state: 'degraded' } },
+    ],
+    next_cursor: 'abc12345.def-6789',
+};
+const AT_WALL = '2026-12-17T10:00:02.500Z';
+const AT_MS = Date.parse(AT_WALL);
+const atFound = {
+    object_id: OBJECT, at: AT_WALL, elapsed_ms: 2500, in_gap: false,
+    range: { from_ms: 0, to_ms: 9000, from: '2026-12-17T10:00:00.000Z', to: '2026-12-17T10:00:09.000Z' },
+    revision: 3,
+};
+const atGap = { object_id: OBJECT, at: '2026-12-17T10:00:15.000Z', elapsed_ms: null, in_gap: true, range: null, revision: 3 };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
 const text = (body, type = 'text/plain') => new Response(body, { status: 200, headers: { 'content-type': `${type}; charset=utf-8` } });
 
@@ -51,6 +88,96 @@ async function runSuite(mod, label) {
         assert.strictEqual(seen[0].init.redirect, 'manual');
         assert.strictEqual(seen[0].init.headers.get('authorization'), 'Bearer owner-token');
         assert.strictEqual(seen[0].init.headers.get('accept'), 'application/json');
+    }
+
+    // Verified events page: the timeline twin route, limit/cursor passed as query, owner token, strict page validation.
+    {
+        seen.length = 0;
+        const client = make(() => json(eventPage));
+        const api = client.timeline(OBJECT);
+        assert.strictEqual(typeof api.events, 'function');
+        const out = await api.events({ limit: 2, cursor: 'abc12345.def-6789' });
+        assert.deepStrictEqual(out, eventPage);
+        const url = new URL(seen[0].url);
+        assert.strictEqual(url.origin + url.pathname, `https://media.example/v1/timelines/${OBJECT}/events`);
+        assert.strictEqual(url.searchParams.get('limit'), '2');
+        assert.strictEqual(url.searchParams.get('cursor'), 'abc12345.def-6789');
+        assert.strictEqual(seen[0].init.method, 'GET');
+        assert.strictEqual(seen[0].init.redirect, 'manual');
+        assert.strictEqual(seen[0].init.headers.get('authorization'), 'Bearer owner-token');
+        // null next_cursor and an empty page are valid contracts too.
+        const empty = make(() => json({ object_id: OBJECT, head_revision: 1, events: [], next_cursor: null }));
+        assert.deepStrictEqual(await empty.timeline(OBJECT).events(), { object_id: OBJECT, head_revision: 1, events: [], next_cursor: null });
+        // Bad inputs are refused before any request leaves.
+        const callsBefore = seen.length;
+        await assert.rejects(api.events({ limit: 0 }), TypeError);
+        await assert.rejects(api.events({ limit: 101 }), TypeError);
+        await assert.rejects(api.events({ limit: 1.5 }), TypeError);
+        await assert.rejects(api.events({ cursor: 'short' }), TypeError);
+        await assert.rejects(api.events({ cursor: 'has space in it ok' }), TypeError);
+        assert.strictEqual(seen.length, callsBefore, 'invalid events input must not fetch');
+        // Malformed pages are bad responses, never data: extra envelope key, foreign object, bad event kind, gap with playback position.
+        const bad = (mutate) => { const page = JSON.parse(JSON.stringify(eventPage)); mutate(page); return page; };
+        for (const reply of [
+            bad((x) => { x.extra = 1; }),
+            bad((x) => { x.object_id = OTHER; }),
+            bad((x) => { x.events[0].kind = 'mystery'; }),
+            bad((x) => { x.events[1].playback = { state: 'gap', at_ms: 5 }; }),
+            bad((x) => { x.events[2].payload.score = 1.5; }),
+            bad((x) => { x.next_cursor = 42; }),
+            bad((x) => { x.events[3].payload.device = 'toaster'; }),
+            bad((x) => { x.events[4].payload.label = ''; }),
+            bad((x) => { x.events[6].payload.ordinal = 0; }),
+            bad((x) => { x.events[7].payload.count = 0; }),
+            bad((x) => { x.events[8].payload.state = 'pause'; }),
+            bad((x) => { x.events[9].payload.state = 'fine'; }),
+            bad((x) => { x.head_revision = 0; }),
+        ]) {
+            const c = make(() => json(reply));
+            await assert.rejects(c.timeline(OBJECT).events(), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+        }
+    }
+
+    // Wall-clock locator: epoch ms, RFC 3339 and Date forms canonicalise to one /at query; gaps and bad shapes refuse.
+    {
+        seen.length = 0;
+        const client = make((req) => json(new URL(req.url).searchParams.get('at') === String(Date.parse(atGap.at)) ? atGap : atFound));
+        const api = client.timeline(OBJECT);
+        assert.strictEqual(typeof api.at, 'function');
+        assert.deepStrictEqual(await api.at(AT_MS), atFound);
+        assert.deepStrictEqual(await api.at(AT_WALL), atFound, 'RFC 3339 form locates the same instant');
+        assert.deepStrictEqual(await api.at(new Date(AT_MS)), atFound, 'Date form locates the same instant');
+        assert.deepStrictEqual(await api.at('2026-12-17T12:00:02.500+02:00'), atFound, 'offset form locates the same instant');
+        const url = new URL(seen[0].url);
+        assert.strictEqual(url.origin + url.pathname, `https://media.example/v1/timelines/${OBJECT}/at`);
+        assert.strictEqual(url.searchParams.get('at'), String(AT_MS));
+        assert.strictEqual(seen[0].init.method, 'GET');
+        assert.strictEqual(seen[0].init.headers.get('authorization'), 'Bearer ' + 'owner-token');
+        assert.deepStrictEqual(await api.at(Date.parse(atGap.at)), atGap, 'a gap instant answers in_gap with no position');
+        const callsBefore = seen.length;
+        for (const bad of [-1, 1.5, NaN, 'banana', '2026-02-30T00:00:00Z', '2026-12-17T25:00:00Z', '2026-12-17', null, undefined, new Date('nope')]) {
+            await assert.rejects(api.at(bad), TypeError);
+        }
+        assert.strictEqual(seen.length, callsBefore, 'invalid at input must not fetch');
+        const bad = (mutate) => { const v = JSON.parse(JSON.stringify(atFound)); mutate(v); return v; };
+        for (const reply of [
+            bad((x) => { x.extra = 1; }),
+            bad((x) => { x.object_id = OTHER; }),
+            bad((x) => { x.at = '2026-12-17T10:00:03.000Z'; }),
+            bad((x) => { x.range = null; }),
+            bad((x) => { x.elapsed_ms = null; }),
+            bad((x) => { x.elapsed_ms = 9000; }),
+            bad((x) => { x.elapsed_ms = -1; }),
+            bad((x) => { x.in_gap = 'yes'; }),
+            bad((x) => { x.in_gap = true; }),
+            bad((x) => { x.revision = 0; }),
+            bad((x) => { x.range.from = x.range.to; }),
+        ]) {
+            const c = make(() => json(reply));
+            await assert.rejects(c.timeline(OBJECT).at(AT_MS), (err) => err instanceof OpenVibeError && err.code === 'sdk.bad_response');
+        }
+        const nullRevision = make(() => json({ ...atFound, revision: null }));
+        assert.deepStrictEqual(await nullRevision.timeline(OBJECT).at(AT_MS), { ...atFound, revision: null });
     }
 
     // Ranges projection: the watchable ranges, gaps and live edge out of the validated snapshot, nothing else.

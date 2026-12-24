@@ -2324,6 +2324,25 @@ export interface Capability {
            * Whether this route requires a request body when its input contract defines one. False or omitted leaves the body optional.
            */
           requestBodyRequired?: boolean;
+          /**
+           * Whether this route also accepts the resource's own ticket credential (for example a Live publish ticket, Authorization: Bearer wpt_…) in place of a Network token. False or omitted keeps the route token-only.
+           */
+          ticketAuth?: boolean;
+          /**
+           * Success schema only for a resource ticket; outputSchema remains the response to ordinary credentials.
+           */
+          ticketOutputSchema?: string;
+          /**
+           * Accept the person’s bearer or session cookie alongside capability authentication, or only these person credentials.
+           */
+          personAuth?: "additional" | "only";
+          description?: string;
+          successStatus?: number;
+          errorSchema?: string;
+          /**
+           * With errorSchema: the route also answers RFC 9457 problem details (errors.problem@1, application/problem+json), for example its token guard's 401 and 403. False or omitted documents errorSchema alone.
+           */
+          problemErrors?: boolean;
         }
       | undefined;
   };

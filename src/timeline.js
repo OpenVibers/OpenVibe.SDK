@@ -6,6 +6,21 @@ const READ = 'media.timeline.read';
 const WRITE = 'media.timeline.clip.create';
 const MEDIA_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MARKER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const EVENT_ID = /^evt_[0-9A-HJKMNP-TV-Z]{26}$/;
+const CURSOR = /^[A-Za-z0-9._~-]{8,512}$/;
+const EVENT_KINDS = new Set(['part_boundary', 'gap', 'frame_scene', 'app', 'rundown_topic', 'speaker', 'raid', 'brb', 'health']);
+const EVENT_SOURCES = new Set(['ingest', 'vision', 'rundown', 'chat', 'creator', 'media']);
+const PROVENANCE = new Set(['declared', 'detected', 'confirmed']);
+const GAP_REASONS = new Set(['restart', 'network', 'away', 'unknown']);
+const HEALTH_STATES = new Set(['stabilized', 'degraded', 'recovered']);
+const BOUNDARY_PAYLOAD = {
+    device: ['phone', 'tablet', 'desktop', 'camera', 'robot', 'other', 'unknown'],
+    orientation: ['portrait', 'landscape', 'square', 'unknown'],
+    os_family: ['android', 'ios', 'windows', 'macos', 'linux', 'other', 'unknown'],
+    client: ['studio', 'obs_rtmp', 'whip', 'cam', 'bot', 'link', 'unknown'],
+    capture: ['front_camera', 'back_camera', 'screen', 'window', 'other', 'unknown'],
+    network: ['wired', 'wifi', 'cellular', 'unknown'],
+};
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const HTTPS = /^https:\/\//;
 const MARKER_KINDS = new Set(['highlight', 'chapter', 'restart']);
@@ -68,12 +83,91 @@ function validGap(g) {
         && isOffset(g.from_ms) && isOffset(g.to_ms) && g.from_ms < g.to_ms
         && validWallPair(g) && (g.reason === 'restart' || g.reason === 'unavailable');
 }
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})$/;
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+// Epoch milliseconds, a strict RFC 3339 instant, or a Date — canonicalised to epoch ms for the
+// /at query. Calendar overflow (2026-02-30) is refused here instead of rolling over.
+function wallMsOf(value) {
+    if (value instanceof Date) {
+        const ms = value.getTime();
+        if (Number.isFinite(ms) && ms >= 0) return ms;
+    } else if (typeof value === 'number') {
+        if (isOffset(value)) return value;
+    } else if (typeof value === 'string') {
+        const m = RFC3339.exec(value);
+        if (m) {
+            const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+            const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+            const off = /([+-])(\d{2}):(\d{2})/.exec(m[8]);
+            if (mo >= 1 && mo <= 12 && d >= 1 && d <= MONTH_DAYS[mo - 1] + (mo === 2 && leap ? 1 : 0)
+                && Number(m[4]) <= 23 && Number(m[5]) <= 59 && Number(m[6]) <= 59
+                && (!off || (Number(off[2]) <= 23 && Number(off[3]) <= 59))) {
+                const ms = Date.parse(value);
+                if (Number.isFinite(ms) && ms >= 0) return ms;
+            }
+        }
+    }
+    throw new TypeError('at time must be epoch milliseconds, an RFC 3339 instant, or a Date');
+}
+function validAtResult(data, object, wallMs) {
+    if (!exact(data, ['object_id', 'at', 'elapsed_ms', 'in_gap', 'range', 'revision'])
+        || data.object_id !== object || !isIso(data.at) || Date.parse(data.at) !== wallMs
+        || typeof data.in_gap !== 'boolean'
+        || !(data.revision === null || isRevision(data.revision))) return false;
+    if (data.elapsed_ms === null || data.range === null) return data.elapsed_ms === null && data.range === null;
+    return data.in_gap === false && isOffset(data.elapsed_ms) && record(data.range)
+        && exact(data.range, ['from_ms', 'to_ms', 'from', 'to'])
+        && isOffset(data.range.from_ms) && isOffset(data.range.to_ms) && data.range.from_ms < data.range.to_ms
+        && data.elapsed_ms >= data.range.from_ms && data.elapsed_ms < data.range.to_ms
+        && isIso(data.range.from) && isIso(data.range.to) && data.range.from < data.range.to;
+}
 function validMarker(m) {
     return exact(m, ['id', 'at_ms', 'kind'], ['at'])
         && typeof m.id === 'string' && MARKER_ID.test(m.id)
         && isOffset(m.at_ms)
         && MARKER_KINDS.has(m.kind)
         && (!Object.hasOwn(m, 'at') || isIso(m.at));
+}
+const stringLen = (v, min, max) => typeof v === 'string' && v.length >= min && v.length <= max;
+function validPlayback(p, gapOnly) {
+    if (!record(p)) return false;
+    if (gapOnly) return exact(p, ['state']) && p.state === 'gap';
+    return (exact(p, ['state', 'at_ms']) && p.state === 'playable' && isOffset(p.at_ms))
+        || (exact(p, ['state']) && (p.state === 'gap' || p.state === 'unavailable'));
+}
+function validEventPayload(kind, p) {
+    if (!record(p)) return false;
+    switch (kind) {
+        case 'part_boundary': return Object.keys(p).every((k) => Object.hasOwn(BOUNDARY_PAYLOAD, k) && BOUNDARY_PAYLOAD[k].includes(p[k]));
+        case 'gap': return exact(p, ['to_ms', 'reason']) && isOffset(p.to_ms) && GAP_REASONS.has(p.reason);
+        case 'frame_scene': return exact(p, ['frame_id', 'score']) && MARKER_ID.test(p.frame_id)
+            && typeof p.score === 'number' && p.score >= 0 && p.score <= 1;
+        case 'app': return exact(p, ['kind', 'label']) && (p.kind === 'app' || p.kind === 'game') && stringLen(p.label, 1, 80);
+        case 'rundown_topic': return exact(p, ['label']) && stringLen(p.label, 1, 100);
+        case 'speaker': return exact(p, ['ordinal'], ['label']) && Number.isSafeInteger(p.ordinal) && p.ordinal >= 1 && p.ordinal <= 128
+            && (!Object.hasOwn(p, 'label') || stringLen(p.label, 1, 80));
+        case 'raid': return exact(p, ['count']) && Number.isSafeInteger(p.count) && p.count >= 1 && p.count <= 1000000;
+        case 'brb': return exact(p, ['state']) && (p.state === 'start' || p.state === 'end');
+        case 'health': return exact(p, ['state']) && HEALTH_STATES.has(p.state);
+        default: return false;
+    }
+}
+function validEvent(e, object) {
+    return exact(e, ['event_id', 'object_id', 'revision', 'source', 'at_ms', 'playback', 'provenance', 'kind', 'payload'], ['part_id', 'at'])
+        && EVENT_ID.test(e.event_id) && e.object_id === object && isRevision(e.revision)
+        && exact(e.source, ['kind', 'event_id']) && EVENT_SOURCES.has(e.source.kind) && MARKER_ID.test(e.source.event_id)
+        && (!Object.hasOwn(e, 'part_id') || MARKER_ID.test(e.part_id))
+        && isOffset(e.at_ms) && (!Object.hasOwn(e, 'at') || isIso(e.at))
+        && EVENT_KINDS.has(e.kind) && PROVENANCE.has(e.provenance)
+        && validPlayback(e.playback, e.kind === 'gap')
+        && validEventPayload(e.kind, e.payload);
+}
+function validEventPage(data, object) {
+    return exact(data, ['object_id', 'head_revision', 'events', 'next_cursor'])
+        && data.object_id === object && isRevision(data.head_revision)
+        && Array.isArray(data.events) && data.events.length <= 100
+        && (data.next_cursor === null || (typeof data.next_cursor === 'string' && CURSOR.test(data.next_cursor)))
+        && data.events.every((e) => validEvent(e, object));
 }
 function validFrameAssetUrl(value, object) {
     return typeof value === 'string'
@@ -157,6 +251,64 @@ function validSnapshot(data, object) {
     if (Object.hasOwn(data, 'chapters') && !validChapters(data.chapters)) return false;
     return true;
 }
+const SEARCH_KINDS = new Set(['transcript', 'sound', 'markers']);
+const SEARCH_MAX_SPAN_MS = 30 * 24 * 60 * 60 * 1000;
+function searchQuery(opts) {
+    if (!record(opts)) throw new TypeError('search needs an options object with q');
+    const q = typeof opts.q === 'string' ? opts.q.trim() : '';
+    if (!q || q.length > 120) throw new TypeError('search.q must be 1..120 characters');
+    const query = { q };
+    if (opts.kinds !== undefined) {
+        const kinds = opts.kinds;
+        if (!Array.isArray(kinds) || !kinds.length || new Set(kinds).size !== kinds.length
+            || kinds.some((k) => typeof k !== 'string' || !SEARCH_KINDS.has(k))) {
+            throw new TypeError('search.kinds must be a nonempty subset of transcript, sound, markers');
+        }
+        query.kinds = kinds.join(',');
+    }
+    for (const name of ['from', 'to']) {
+        if (opts[name] !== undefined) {
+            if (!Number.isSafeInteger(opts[name]) || opts[name] < 0) throw new TypeError(`search.${name} must be a nonnegative integer millisecond offset`);
+            query[name] = opts[name];
+        }
+    }
+    if (query.from !== undefined && query.to !== undefined) {
+        if (query.to <= query.from) throw new TypeError('search.to must be greater than from');
+        if (query.to - query.from > SEARCH_MAX_SPAN_MS) throw new TypeError('search range must be at most 30 days');
+    }
+    if (opts.limit !== undefined) {
+        if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > 50) throw new TypeError('search.limit must be an integer between 1 and 50');
+        query.limit = opts.limit;
+    }
+    return query;
+}
+function validSearchTrack(track) {
+    if (!record(track) || !exact(track, ['available'], ['reason']) || typeof track.available !== 'boolean') return false;
+    return track.available || (typeof track.reason === 'string' && track.reason.length > 0);
+}
+function validSearchMatch(match) {
+    if (!record(match) || !isOffset(match.at_ms)) return false;
+    if (match.kind === 'transcript') return exact(match, ['kind', 'at_ms', 'end_ms', 'text'])
+        && isOffset(match.end_ms) && typeof match.text === 'string' && match.text.length <= 160;
+    if (match.kind === 'sound') return exact(match, ['kind', 'at_ms', 'end_ms', 'label'])
+        && isOffset(match.end_ms) && typeof match.label === 'string' && match.label.length <= 160;
+    if (match.kind === 'marker') return exact(match, ['kind', 'at_ms', 'marker_kind'], ['label', 'title'])
+        && (match.marker_kind === null || typeof match.marker_kind === 'string')
+        && (match.label === undefined || (typeof match.label === 'string' && match.label.length <= 160))
+        && (match.title === undefined || (typeof match.title === 'string' && match.title.length <= 160));
+    return false;
+}
+function validSearch(data, object, q) {
+    if (!exact(data, ['object_id', 'revision', 'query', 'from_ms', 'to_ms', 'tracks', 'matches', 'truncated'])) return false;
+    if (data.object_id !== object || !isRevision(data.revision) || data.query !== q) return false;
+    if (!isOffset(data.from_ms) || !isOffset(data.to_ms) || data.to_ms < data.from_ms) return false;
+    if (typeof data.truncated !== 'boolean' || !Array.isArray(data.matches) || data.matches.length > 50) return false;
+    if (!record(data.tracks) || !exact(data.tracks, ['transcript', 'sound', 'markers'])) return false;
+    return data.tracks.transcript && validSearchTrack(data.tracks.transcript)
+        && validSearchTrack(data.tracks.sound) && validSearchTrack(data.tracks.markers)
+        && data.tracks.markers.available === true
+        && data.matches.every(validSearchMatch);
+}
 function markerInput(marker) {
     if (!record(marker)) throw new TypeError('marker needs { at_ms, kind }');
     if (Object.keys(marker).some((key) => key !== 'at_ms' && key !== 'kind')) throw new TypeError('marker body must be { at_ms, kind }');
@@ -220,6 +372,30 @@ function createTimelineClient(client, sourceId) {
         get,
         /** Alias for get(). */
         snapshot: get,
+        /** Verified timeline events page in commit order (media.timeline-event-list@1); cursor-paged. */
+        async events({ limit, cursor, signal } = {}) {
+            if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)) {
+                throw new TypeError('events limit must be an integer between 1 and 100');
+            }
+            if (cursor !== undefined && (typeof cursor !== 'string' || !CURSOR.test(cursor))) {
+                throw new TypeError('events cursor must match [A-Za-z0-9._~-]{8,512}');
+            }
+            const query = {};
+            if (limit !== undefined) query.limit = String(limit);
+            if (cursor !== undefined) query.cursor = cursor;
+            const response = await call({ path: `${base}/events`, query, signal });
+            const data = readJson(response, 'timeline events');
+            if (!validEventPage(data, source)) invalid(response, 'timeline events');
+            return data;
+        },
+        /** The elapsed position of one wall-clock instant: inside a verified range, in a gap, or outside the anchored span. */
+        async at(time, { signal } = {}) {
+            const wallMs = wallMsOf(time);
+            const response = await call({ path: `${base}/at`, query: { at: wallMs }, signal });
+            const data = readJson(response, 'timeline at result');
+            if (!validAtResult(data, source, wallMs)) invalid(response, 'timeline at result');
+            return data;
+        },
         /** The watchable ranges and gaps with the live edge, projected from the validated snapshot. */
         async ranges({ signal } = {}) {
             const snap = await get({ signal });
@@ -242,6 +418,14 @@ function createTimelineClient(client, sourceId) {
         },
         /** Creator marker writes (PUT/DELETE /v1/timelines/:objectId/markers/:markerId). */
         markers,
+        /** Consent-aware search over the object's transcript text, sound events and timeline markers. */
+        async search(opts = {}, { signal } = {}) {
+            const query = searchQuery(opts);
+            const response = await call({ path: `${base}/search`, query, signal });
+            const data = readJson(response, 'timeline search');
+            if (!validSearch(data, source, query.q)) invalid(response, 'timeline search');
+            return data;
+        },
     });
 }
 
