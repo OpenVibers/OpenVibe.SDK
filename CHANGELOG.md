@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.245.0 — 2026-12-24
+
+- SDK timeline: at() and search() accept only the answer to the question asked (#439)
+
 ## 0.244.0 — 2026-12-24
 
 - SDK connections: expose status and next_step fields and lists (#415)
