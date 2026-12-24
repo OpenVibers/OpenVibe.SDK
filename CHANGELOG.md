@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.242.0 — 2026-12-23
+
+- account-data: a whole-row export is asked for by name; export and erase share one owner rule (#412)
+- SDK routes: open a connection on a route from the best healthy location (#426)
+- account-data: a custom reader may name a left-out dataset in truncated (#431)
+
+## 0.241.0 — 2026-12-23
+
+- account-data: a columns list is a hard ceiling on the export, never widened (#401)
+
 ## 0.240.0 — 2026-12-23
 
 - SDK: terms registry client (link graph piece 6 slice) (#370)

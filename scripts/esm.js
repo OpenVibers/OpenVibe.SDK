@@ -134,6 +134,7 @@ const ENTRIES = {
     'operator.mjs': '../src/operator.js',
     'data-rights.mjs': '../src/data-rights.js',
     'consent.mjs': '../src/consent.js',
+    'ai-training.mjs': '../src/ai-training.js',
     'vision.mjs': '../src/vision.js',
     'front-page.mjs': '../src/front-page.js',
     'food.mjs': '../src/food.js',
