@@ -155,6 +155,11 @@
         "verifyTelegram"
       ]
     },
+    "clips": {
+      "object": [
+        "createClipsClient"
+      ]
+    },
     "codes": {
       "object": [
         "createCodesClient"
@@ -904,6 +909,14 @@
     "startCall": "function",
     "tokensPerSecond": "function"
   },
+  "openvibe-sdk/ai-training": {
+    "DEFAULT_MAX_PEOPLE": "number",
+    "DEFAULT_QUIET_MS": "number",
+    "DEFAULT_RECHECK_MS": "number",
+    "DEFAULT_TIMEOUT_MS": "number",
+    "MAX_SUBJECTS": "number",
+    "createAiTraining": "function"
+  },
   "openvibe-sdk/analytics": {
     "collect": "function",
     "forService": "function",
@@ -1074,6 +1087,9 @@
     "run": "function",
     "severityOf": "function",
     "urlsOf": "function"
+  },
+  "openvibe-sdk/clips": {
+    "createClipsClient": "function"
   },
   "openvibe-sdk/code-mode": {
     "LIMITS": {
@@ -1748,6 +1764,9 @@
   },
   "openvibe-sdk/reviews": {
     "createReviewsClient": "function"
+  },
+  "openvibe-sdk/routes": {
+    "createRoutes": "function"
   },
   "openvibe-sdk/run": {
     "RUN_JOB_STATES": "array",

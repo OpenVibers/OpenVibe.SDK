@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.243.0 — 2026-12-23
+
+- ai-training: a reader for the AI training switch that keeps the newest answer per person (#445)
+
+## 0.242.0 — 2026-12-23
+
+- account-data: a whole-row export is asked for by name; export and erase share one owner rule (#412)
+- SDK routes: open a connection on a route from the best healthy location (#426)
+- account-data: a custom reader may name a left-out dataset in truncated (#431)
+
+## 0.241.0 — 2026-12-23
+
+- account-data: a columns list is a hard ceiling on the export, never widened (#401)
+
+## 0.240.0 — 2026-12-23
+
+- SDK: terms registry client (link graph piece 6 slice) (#370)
+- SDK clips client: create and read Media timeline clip jobs (#390)
+
+## 0.239.0 — 2026-12-22
+
+- SDK timeline: events() verified event page reads (continuity) (#372)
+
+## 0.238.0 — 2026-12-22
+
+- migrate: several processes starting together no longer deadlock on an index built concurrently (#418)
+- CI: the macOS leg runs on main, not on every pull request (#419)
+- events: createPgWaits, a durable wait that wakes once on a verified event, a time or the person (#410)
+- SDK: an app or an agent can report one analytics event (#384)
+- account-data: repair this service's own Events subscriptions at boot (#407)
+- SDK testing: crawlRoutes route walker for security fixtures (#404)
+- analytics.forService: one call wires a site's request counting (#402)
+- SDK timeline: at() wall-clock locator client (plan-dvr) (#374)
+- SDK core: media(objectId) binds timeline, frames and transcript (media brain) (#376)
+
 ## 0.237.0 — 2026-12-22
 
 - A Contracts pin re-copies the contract types it changed (#417)
