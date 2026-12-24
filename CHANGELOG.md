@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.243.0 — 2026-12-23
+
+- ai-training: a reader for the AI training switch that keeps the newest answer per person (#445)
+
 ## 0.242.0 — 2026-12-23
 
 - account-data: a whole-row export is asked for by name; export and erase share one owner rule (#412)
