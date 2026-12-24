@@ -3783,6 +3783,13 @@ const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PLATFORM_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const SITE_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const STATES = ['linked', 'needs_sign_in', 'error', 'disabled'];
+// What a connection can do right now (Network connections.linkStatusOf): every status carries the one plain
+// next step a person or site should offer. Unrecognised stored states are unknown, never authorized.
+const STATUSES = Object.freeze(['authorized', 'needs_sign_in', 'error', 'disabled', 'unconfigured', 'unknown']);
+const NEXT_STEPS = Object.freeze({
+    authorized: 'none', needs_sign_in: 'sign_in_again', error: 'sign_in_again', disabled: 'turn_on',
+    unconfigured: 'wait_for_operator', unknown: 'sign_in_again',
+});
 
 function requiredSubject(value) {
     if (typeof value !== 'string' || !SUBJECT_RE.test(value)) throw new TypeError('connections: subject is a usr_ subject id');
@@ -3803,6 +3810,18 @@ function requireServiceBearer(headers) {
     if (!(service && audience && granted)) {
         throw new OpenVibeError({ status: 403, code: 'connections.service_capability', message: `forPerson requires a Network service token with ${SERVICE_CAP}` });
     }
+}
+
+function stampConnection(c) {
+    if (!c || typeof c !== 'object' || Array.isArray(c)) return c;
+    const status = STATUSES.includes(c.status) ? c.status : 'unknown';
+    const next_step = Object.values(NEXT_STEPS).includes(c.next_step) ? c.next_step : NEXT_STEPS[status];
+    return { ...c, status, next_step };
+}
+function stampConnections(body) {
+    if (body && Array.isArray(body.connections)) return { ...body, connections: body.connections.map(stampConnection) };
+    if (body && body.connection && typeof body.connection === 'object') return { ...body, connection: stampConnection(body.connection) };
+    return body;
 }
 
 function createConnectionsClient(client, { baseUrl, subject } = {}) {
@@ -3871,7 +3890,7 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
 
     return {
         /** The caller's linked accounts (or, with forPerson, the granted ones), one platform or all: { connections }. */
-        list: ({ platform: p, signal } = {}) => call({ path: '/api/v1/connections', query: p === undefined ? undefined : { platform: platform(p) }, signal }),
+        list: ({ platform: p, signal } = {}) => call({ path: '/api/v1/connections', query: p === undefined ? undefined : { platform: platform(p) }, signal }).then(stampConnections),
         /** Link an account: { platform, account_id, secret, label?, avatar?, scopes?, state? } → { connection } (201). */
         create: (fields = {}, { signal } = {}) => {
             const body = pick(fields, ['platform', 'account_id', 'label', 'avatar', 'scopes', 'state', 'secret']);
@@ -3883,14 +3902,14 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
             }
             if (typeof body.secret !== 'string' || !body.secret) throw new TypeError('connections.create: secret is required (write-only: sent once, never read back)');
             if (body.state != null && !STATES.includes(body.state)) throw new TypeError(`connections.create: state must be one of ${STATES.join(', ')}`);
-            return call({ method: 'POST', path: '/api/v1/connections', json: body, idempotencyKey: false, signal });
+            return call({ method: 'POST', path: '/api/v1/connections', json: body, idempotencyKey: false, signal }).then(stampConnections);
         },
         /** Change a link in place: label, avatar, scopes, state, secret (replace) or clear_secret (drop it) → { connection }. */
         update: (connectionId, patch = {}, { signal } = {}) => {
             const body = pick(patch, ['label', 'avatar', 'scopes', 'state', 'secret', 'clear_secret']);
             if (!Object.keys(body).length) throw new TypeError('connections.update: patch at least one of label, avatar, scopes, state, secret, clear_secret');
             if (body.state !== undefined && body.state !== null && !STATES.includes(body.state)) throw new TypeError(`connections.update: state must be one of ${STATES.join(', ')}`);
-            return call({ method: 'PATCH', path: `/api/v1/connections/${id(connectionId)}`, json: body, idempotencyKey: false, signal });
+            return call({ method: 'PATCH', path: `/api/v1/connections/${id(connectionId)}`, json: body, idempotencyKey: false, signal }).then(stampConnections);
         },
         /** Unlink an account → { deleted: true, id }. */
         remove: (connectionId, { signal } = {}) => {
@@ -3922,7 +3941,7 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
     };
 }
 
-module.exports = { createConnectionsClient };
+module.exports = { createConnectionsClient, STATUSES, NEXT_STEPS };
 },
 // ── 30: src/friends.js ──────────────────────────────────────────────
 function (module, exports) {
