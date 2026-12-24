@@ -5,9 +5,15 @@ import type { OpenVibeClient } from './core';
 
 type Opts = { signal?: AbortSignal };
 export type ConnectionState = 'linked' | 'needs_sign_in' | 'error' | 'disabled';
+export type ConnectionStatus = 'authorized' | 'needs_sign_in' | 'error' | 'disabled' | 'unconfigured' | 'unknown';
+export type ConnectionNextStep = 'none' | 'sign_in_again' | 'turn_on' | 'wait_for_operator';
+export const STATUSES: readonly ConnectionStatus[];
+export const NEXT_STEPS: Readonly<Record<ConnectionStatus, ConnectionNextStep>>;
 export interface Connection {
     id: number; platform: string; account_id: string; label: string | null; avatar: string | null;
     scopes: string[]; state: ConnectionState; has_secret: boolean;
+    /** What the connection can do right now, and the one plain step to offer next. */
+    status: ConnectionStatus; next_step: ConnectionNextStep;
     /** Older Network servers can omit the credential state fields. */
     secret_state?: 'present' | 'cleared' | 'unreadable';
     secret_unreadable?: boolean;
