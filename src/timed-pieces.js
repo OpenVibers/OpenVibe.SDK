@@ -189,17 +189,20 @@ function createPieceWords({ run, valkey = null, cache = null, ttlSec = 7 * 86400
                     // runMs is kept here, whatever cache was given: a cache made elsewhere may have no loadMs, and a run
                     // that never settles would then hold its key (and every retry of it) for good. The cache's own
                     // signal, when it has one, is passed on.
+                    // When the cache aborts first, the race settles at once, so its runMs timer is cleared and does not
+                    // keep the process alive after the caller has its error.
                     const ctl = new AbortController();
-                    const pass = () => ctl.abort(outer.reason);
-                    if (outer) { if (outer.aborted) pass(); else outer.addEventListener('abort', pass, { once: true }); }
-                    let deadline;
+                    let deadline, stop;
                     const overdue = new Promise((_, reject) => {
+                        stop = reject;
                         deadline = setTimeout(() => {
                             const err = new OpenVibeError({ code: 'timed_words.timeout', message: `timed-pieces: the run did not answer within ${runMs} ms`, retryable: true });
                             ctl.abort(err);
                             reject(err);
                         }, runMs);
                     });
+                    const pass = () => { ctl.abort(outer.reason); stop(outer.reason); };
+                    if (outer) { if (outer.aborted) pass(); else outer.addEventListener('abort', pass, { once: true }); }
                     let words;
                     try {
                         words = await Promise.race([(async () => run(given, { model, language, options, signal: ctl.signal }))(), overdue]);

@@ -96,10 +96,12 @@ function createCache({ valkey = null, namespace = 'default', ttlSec = 60, lockMs
                 // the others keep waiting for that one.
                 // The cap is for the holder now loading, not for the wait as a whole: each holder has its own loadMs, so
                 // when another takes the lock (the last one timed out or failed) the cap starts again from then.
-                let until = Date.now() + waitMs;
+                // Both windows start once the holder's token is read, so a slow read never uses up the wait before
+                // the first look for a value.
                 const bounded = followLock && loadMs > 0;
-                let cap = bounded ? Date.now() + loadMs + waitMs : Infinity;   // a holder past its deadline
                 let holder = bounded ? await safe(() => store.holder(key), null) : null;
+                let until = Date.now() + waitMs;
+                let cap = bounded ? Date.now() + loadMs + waitMs : Infinity;   // a holder past its deadline
                 while (Date.now() < until) {
                     await new Promise((r) => setTimeout(r, 50));
                     const v = await safe(() => store.get(key), undefined);

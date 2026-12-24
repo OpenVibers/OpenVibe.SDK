@@ -27,7 +27,8 @@ const w = (t0, t1, text) => ({ t0, t1, text });
  * A virtual clock and one fake Valkey shared by every worker. Date.now() moves only when the earliest due timer fires,
  * once nothing else is left to do, so the cache's 50 ms polls and a holder's lock renewals run in their real order over
  * minutes of virtual time. A key set with PX runs out on the virtual clock; NX, XX and the cache's token checks are
- * honoured. fake({ renews: false }) cannot renew; fake({ log }) records each change it makes to a lock.
+ * honoured. fake({ renews: false }) cannot renew; fake({ log }) records each change it makes to a lock; fake({ lockReadMs })
+ * takes that long to read a lock's token.
  */
 function virtualValkey() {
     const realNow = Date.now, realSet = global.setTimeout, realClear = global.clearTimeout;
@@ -50,10 +51,13 @@ function virtualValkey() {
     global.clearTimeout = (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); else realClear(t); };
     const kv = new Map();   // key -> { v, exp }
     const alive = (k) => { const e = kv.get(k); if (e && e.exp && e.exp <= clock) kv.delete(k); return kv.has(k); };
-    const fake = ({ renews = true, log = null } = {}) => {
+    const fake = ({ renews = true, log = null, lockReadMs = 0 } = {}) => {
         const wrote = (op, k) => { if (log && k.includes(':lock:')) log.push(op); };
         return { key: (...p) => p.join(':'), client: {
-            async get(k) { return alive(k) ? kv.get(k).v : null; },
+            async get(k) {
+                if (lockReadMs && k.includes(':lock:')) await new Promise((r) => setTimeout(r, lockReadMs));
+                return alive(k) ? kv.get(k).v : null;
+            },
             async set(k, v, ...a) {
                 if (a.includes('NX') && alive(k)) return null;
                 if (a.includes('XX') && (!renews || !alive(k))) return null;
@@ -311,6 +315,42 @@ const tests = [
             assert.deepEqual(retry, [{ t0: 0, t1: 5, text: 'retried' }], 'the retry ran, not waited on the stalled call');
             assert.equal(n, 2);
             assert.equal(words.stats().failed, 1);
+        } finally { restore(); }
+    }],
+    ['words: a cache passed in that times out first takes the run\'s own timer with it', async () => {
+        const { until, now, restore } = virtualValkey();
+        try {
+            // The given cache gives up at 20 ms; runMs is 500 ms and the run ignores its signal. The clock moves only
+            // when a timer fires, so where it stops is when the last timer ran: one left at runMs would keep Node alive
+            // after the caller had its error.
+            let signal = null, err = null;
+            const words = createPieceWords({ cache: createCache({ loadMs: 20, log: quiet }), runMs: 500, log: quiet, run: async (_, o) => {
+                signal = o.signal;
+                return new Promise(() => {});
+            } });
+            const from = now();
+            words.of({ t0: 0, bytes: Buffer.from('a piece the cache gave up on') }, { model: 'm' }).catch((e) => { err = e; });
+            await until(10_000);
+            assert.equal(err && err.code, 'timed_words.timeout');
+            assert.ok(signal && signal.aborted, 'the run was told to stop');
+            assert.ok(now() - from >= 20 && now() - from < 100, `no timer ran on after the error: the last fired at ${now() - from} ms`);
+        } finally { restore(); }
+    }],
+    ['cache: a slow read of the holder\'s token does not use up the wait before the first look for its value', async () => {
+        const { fake, kv, restore } = virtualValkey();
+        try {
+            const opts = { namespace: 'n', lockMs: 1000, waitMs: 5, followLock: true, loadMs: 1000, log: quiet };
+            const a = createCache({ valkey: fake(), ...opts });
+            const b = createCache({ valkey: fake({ lockReadMs: 6 }), ...opts });
+            // a takes the lock and answers 'A' 30 ms later; b's read of a's token takes 6 ms, longer than waitMs.
+            const first = a.getOrSet('k', 60, () => new Promise((r) => setTimeout(() => r('A'), 30)));
+            for (let i = 0; i < 1000 && ![...kv.keys()].some((k) => k.includes(':lock:')); i++) await Promise.resolve();
+            assert.ok([...kv.keys()].some((k) => k.includes(':lock:')), 'a holds the lock');
+            let ranB = 0;
+            const second = b.getOrSet('k', 60, async () => { ranB++; return 'B'; });
+            assert.equal(await first, 'A');
+            assert.equal(await second, 'A', 'b took the holder\'s value');
+            assert.equal(ranB, 0, 'b did not load while a held the lock');
         } finally { restore(); }
     }],
     ['words: two waiters behind a stalled holder: one takes over, the other waits for its answer', async () => {
