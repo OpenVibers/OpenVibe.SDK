@@ -28,12 +28,14 @@
  *   file     the export file name (default '<table>.json', or '<table>.<subject>.json' for each of a table's entries
  *            when more than one of them takes the default: a table with two person roles has an entry per role, each
  *            its own file; an entry with its own file or null does not count); null leaves the entry out of the export
- *   columns  the exported columns (default: all). List them when a table holds anything that is not the person's to
- *            read (a token, a secret, someone else's private note). The list is a hard ceiling: a listed column the
- *            installed schema lacks is left out, and when none of them exists (an older or newer schema, N−1) the
- *            file is left out with the status 'incompatible', never widened to the whole row. An empty list, `null`
- *            or any other non-list is refused when the map is made; leaving `columns` out is the only way to export
- *            every column.
+ *   columns  the exported columns. List them when a table holds anything that is not the person's to read (a token,
+ *            a secret, someone else's private note). columns: 'all' exports the whole row on purpose. Left out, the
+ *            whole row is exported too (the old default), unless the service passes requireColumns: true, which
+ *            refuses an exported table that does not say which columns it sends. A list is a hard ceiling: a listed
+ *            column the installed schema lacks is left out, and when none of them exists (an older or newer schema,
+ *            N−1) the file is left out with the status 'incompatible', never widened to the whole row. An empty list,
+ *            `null` or any other value that is neither a list nor 'all' is refused when the map is made. The map is
+ *            copied and frozen when it is made.
  *   order    the export order column (default: created_at when the table has it, else the primary key, else the first
  *            exported column ORDER BY accepts, never one the columns list leaves out); when the installed schema lacks it or cannot sort it (json, xml, an array), the
  *            export uses the default order rather than failing. The primary key breaks ties, so the cut is stable. A
@@ -53,6 +55,9 @@
  * included), even one this export left out, nor return a name twice: either throws before anything is sent. Any other result shape (an object without a files array, an unknown
  * key, a file without a flat .json name or a content, a marker that is not a boolean or a list of names) throws before
  * anything is sent, so the event is retried instead of a part without the reader's files being marked delivered.
+ *
+ * Export and erase find a person's rows the same way: one owner rule per table (the subject column, matched against
+ * every form value() returns), so a row the export shows is a row the erase removes, anonymizes or counts as kept.
  *
  * apply() answers 'exported' | 'erased' | 'confirmed' | 'closed' | 'unchanged' | 'ignored:<why>', and throws when
  * Network refuses for a reason worth retrying, so Events redelivers. It is idempotent per export and deletion id
@@ -127,7 +132,7 @@ function ident(name, what) {
     return name;
 }
 
-function normaliseTables(tables) {
+function normaliseTables(tables, requireColumns) {
     if (!Array.isArray(tables)) throw new TypeError('openvibe-sdk/account-data: tables must be an array');
     // A table with two person roles (buyer_id and seller_id) has an entry per role, as uncovered() asks. When two or
     // more of a table's entries take the default file, each of those takes '<table>.<subject>.json', so they never
@@ -149,24 +154,38 @@ function normaliseTables(tables) {
             if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file} (${files.get(file)} and ${table}.${subject}); give each its own file`);
             files.set(file, `${table}.${subject}`);
         }
-        // Only leaving `columns` out opts into the whole row: a present key that is not a non-empty list (null, undefined,
-        // an empty list, a string) is a configuration error, refused here rather than exported as SELECT *.
-        if ('columns' in t && !(Array.isArray(t.columns) && t.columns.length)) {
-            throw new TypeError(`openvibe-sdk/account-data: ${table}: columns lists at least one column (leave it out to export every column)`);
+        // Leaving `columns` out opts into the whole row (refused with requireColumns), and 'all' asks for it by name. A
+        // present key that is neither 'all' nor a non-empty list (null, undefined, an empty list, another string) is a
+        // configuration error, refused here rather than exported as SELECT *.
+        let columns = null;
+        if ('columns' in t) {
+            if (t.columns === 'all') columns = 'all';
+            else if (Array.isArray(t.columns) && t.columns.length) columns = Object.freeze(t.columns.map((c) => ident(c, `${table}: column`)));
+            else throw new TypeError(`openvibe-sdk/account-data: ${table}: columns lists at least one column, or says 'all' (leave it out to export every column)`);
         }
-        const columns = t.columns ? t.columns.map((c) => ident(c, `${table}: column`)) : null;
+        if (requireColumns && file !== null && columns === null) {
+            throw new TypeError(`openvibe-sdk/account-data: ${table}: list the columns a person may read, or say columns: 'all' to export the whole row`);
+        }
         const order = t.order ? ident(t.order, `${table}: order column`) : null;
-        let erase = t.erase || 'delete';
-        if (erase !== 'delete') {
-            if (erase.anonymize) {
-                for (const c of Object.keys(erase.anonymize)) ident(c, `${table}: anonymize column`);
-            } else if (!(typeof erase.keep === 'string' && erase.keep)) {
-                throw new TypeError(`openvibe-sdk/account-data: ${table}: erase is 'delete', { anonymize: {…} } or { keep: '<why>' }`);
-            }
-        }
+        const erase = policyOf(table, t.erase || 'delete');
         const value = typeof t.value === 'function' ? t.value : (s) => s;
-        return { table, subject, file, columns, order, erase, value, kind: t.kind || table };
+        return Object.freeze({ table, subject, file, columns, order, erase, value, kind: t.kind || table });
     });
+}
+
+/**
+ * The erase policy, copied and frozen when the map is made: changing the caller's table map, or accountData.tables,
+ * afterwards cannot turn a kept ledger into a delete or widen what an anonymization writes.
+ */
+function policyOf(table, erase) {
+    if (erase === 'delete') return erase;
+    if (erase && typeof erase === 'object' && erase.anonymize) {
+        const anonymize = {};
+        for (const [c, v] of Object.entries(erase.anonymize)) anonymize[ident(c, `${table}: anonymize column`)] = v;
+        return Object.freeze({ anonymize: Object.freeze(anonymize) });
+    }
+    if (erase && typeof erase === 'object' && typeof erase.keep === 'string' && erase.keep) return Object.freeze({ keep: erase.keep });
+    throw new TypeError(`openvibe-sdk/account-data: ${table}: erase is 'delete', { anonymize: {…} } or { keep: '<why>' }`);
 }
 
 /**
@@ -202,18 +221,19 @@ function readExtra(extra) {
     return { list, cut };
 }
 
-function createAccountData({ db, service, tables, extraExport = null, extraErase = null, note = null, rowLimit = 5000, log = console } = {}) {
+function createAccountData({ db, service, tables, extraExport = null, extraErase = null, note = null, rowLimit = 5000, requireColumns = false, log = console } = {}) {
     if (!db || typeof db.many !== 'function' || typeof db.tx !== 'function') throw new TypeError('openvibe-sdk/account-data: db must be an openvibe-sdk/db handle');
     if (typeof service !== 'string' || !service) throw new TypeError('openvibe-sdk/account-data: service is required');
-    const entries = normaliseTables(tables || []);
+    const strict = requireColumns === true;
+    const entries = normaliseTables(tables || [], strict);
     // Telemetry is every service's, so the SDK covers it once; a service that names the table keeps its own entry.
     const handled = entries.slice();
     if (!entries.some((e) => e.table === TELEMETRY_TABLE)) {
         if (entries.some((e) => e.file === 'telemetry.json')) throw new TypeError('openvibe-sdk/account-data: a table already exports to telemetry.json, the telemetry export');
-        handled.push({
-            table: TELEMETRY_TABLE, subject: 'subject', file: 'telemetry.json', columns: [...TELEMETRY_COLUMNS],
-            order: 'at', erase: { anonymize: {} }, value: (s) => s, kind: TELEMETRY_TABLE,
-        });
+        handled.push(Object.freeze({
+            table: TELEMETRY_TABLE, subject: 'subject', file: 'telemetry.json', columns: TELEMETRY_COLUMNS,
+            order: 'at', erase: Object.freeze({ anonymize: Object.freeze({}) }), value: (s) => s, kind: TELEMETRY_TABLE,
+        }));
     }
     /**
      * The table's columns in schema order, or null when the table does not exist (yet): a table a migration has not made
@@ -256,6 +276,25 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
 
     const formsOf = (entry, subjects) => [...new Set(subjects.flatMap((s) => [].concat(entry.value(s))).filter((v) => v != null).map(String))];
 
+    /**
+     * The one owner rule export and erase share: the table's current columns, the WHERE clause on its subject column and
+     * the forms it matches; null when the table is not there (yet), so both skip it alike. A table that exists without
+     * its subject column (renamed or dropped by a migration) cannot be scoped to the person: it comes back
+     * `unscoped` (the export leaves its file out as 'incompatible' and names it truncated, the erase warns and skips
+     * it), and with requireColumns it throws, so the event is retried rather than an export or an erase that silently
+     * misses the person's rows being reported as done.
+     */
+    async function ownerOf(q, e, subjects) {
+        const cols = await columnsOf(q, e.table);
+        if (!cols) return null;
+        if (!cols.includes(e.subject)) {
+            const why = `the installed ${e.table} has no subject column ${e.subject}`;
+            if (strict) throw new Error(`openvibe-sdk/account-data: ${service}: ${why}; the person's rows there cannot be found`);
+            return { cols, unscoped: why };
+        }
+        return { cols, where: `"${e.subject}" = ANY($1::text[])`, forms: formsOf(e, subjects) };
+    }
+
     async function ensureSchema() { await db.exec(ACCOUNT_DATA_SCHEMA); }
 
     /** The person's part and a status per export file: one file per table that has rows for them, newest first, cut at rowLimit. */
@@ -265,22 +304,24 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         const tables = {};
         for (const e of handled) {
             if (e.file === null) continue;
-            const cols = await columnsOf(db, e.table);
-            if (!cols) { tables[e.file] = 'absent'; continue; }
+            const own = await ownerOf(db, e, [subject]);
+            if (!own) { tables[e.file] = 'absent'; continue; }
+            const { cols } = own;
             // The allowlist is a ceiling: what survives the installed schema is exported, and nothing more, ever.
-            const list = e.columns ? e.columns.filter((c) => cols.includes(c)) : cols;
+            // 'all' or no list: every column.
+            const listed = Array.isArray(e.columns);
+            const list = listed ? e.columns.filter((c) => cols.includes(c)) : cols;
             // A file left out as incompatible is a dataset this part does not carry: when the table holds rows of the
             // person (or cannot say, having no subject column) its name joins the truncated list, so the README says the
             // part is incomplete there instead of `truncated: []` reporting it whole (network.account-export-part@1).
             const leaveOut = async (why) => {
                 tables[e.file] = 'incompatible';
                 log.warn(`[AccountData] ${service}: ${e.file} left out of the export: the installed ${e.table} ${why}`);
-                const held = !cols.includes(e.subject)
-                    || await db.maybe(`SELECT 1 AS held FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) LIMIT 1`, [formsOf(e, [subject])]);
+                const held = own.unscoped || await db.maybe(`SELECT 1 AS held FROM "${e.table}" WHERE ${own.where} LIMIT 1`, [own.forms]);
                 if (held) truncated.push(e.file);
             };
-            if (!cols.includes(e.subject) || !list.length) {
-                await leaveOut(`lacks ${list.length ? 'the subject column' : 'every listed column'}`);
+            if (own.unscoped || !list.length) {
+                await leaveOut(`lacks ${own.unscoped ? 'the subject column' : 'every listed column'}`);
                 continue;
             }
             // A configured order column the installed schema lacks or cannot sort (an older or newer schema) falls back to
@@ -292,8 +333,8 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
                 continue;
             }
             if (e.order && order[0] !== e.order) log.warn(`[AccountData] ${service}: ${e.file} ordered by ${order[0]}: the installed ${e.table} ${cols.includes(e.order) ? 'cannot sort' : 'lacks'} the order column ${e.order}`);
-            const select = e.columns ? list.map((c) => `"${c}"`).join(', ') : '*';   // no list: the whole row, as before
-            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[]) ORDER BY ${order.map((c) => `"${c}" DESC`).join(', ')} LIMIT ${Number(rowLimit) + 1}`, [formsOf(e, [subject])]);
+            const select = listed ? list.map((c) => `"${c}"`).join(', ') : '*';   // 'all' or no list: the whole row
+            const rows = await db.many(`SELECT ${select} FROM "${e.table}" WHERE ${own.where} ORDER BY ${order.map((c) => `"${c}" DESC`).join(', ')} LIMIT ${Number(rowLimit) + 1}`, [own.forms]);
             tables[e.file] = rows.length ? 'exported' : 'empty';
             if (!rows.length) continue;
             if (rows.length > rowLimit) truncated.push(e.file);
@@ -335,11 +376,12 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         const add = (o, k, n) => { if (n) o[k] = (o[k] || 0) + n; };
         await db.tx(async (t) => {
             for (const e of handled) {
-                const cols = await columnsOf(t, e.table);
-                if (!cols || !cols.includes(e.subject)) continue;
-                const forms = formsOf(e, subjects);
+                const own = await ownerOf(t, e, subjects);
+                if (!own) continue;
+                if (own.unscoped) { log.warn(`[AccountData] ${service}: ${e.table} skipped: ${own.unscoped}`); continue; }
+                const { cols, where, forms } = own;
                 if (e.erase === 'delete') {
-                    add(erased, e.kind, await t.exec(`DELETE FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[])`, [forms]));
+                    add(erased, e.kind, await t.exec(`DELETE FROM "${e.table}" WHERE ${where}`, [forms]));
                 } else if (e.erase.anonymize) {
                     const sets = [`"${e.subject}" = NULL`];
                     const values = [forms];
@@ -348,9 +390,9 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
                         values.push(v);
                         sets.push(`"${c}" = $${values.length}`);
                     }
-                    add(retained, 'tombstones', await t.exec(`UPDATE "${e.table}" SET ${sets.join(', ')} WHERE "${e.subject}" = ANY($1::text[])`, values));
+                    add(retained, 'tombstones', await t.exec(`UPDATE "${e.table}" SET ${sets.join(', ')} WHERE ${where}`, values));
                 } else {
-                    add(retained, e.kind, Number(await t.value(`SELECT COUNT(*)::int FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[])`, [forms])) || 0);
+                    add(retained, e.kind, Number(await t.value(`SELECT COUNT(*)::int FROM "${e.table}" WHERE ${where}`, [forms])) || 0);
                 }
             }
             if (extraErase) await extraErase(t, subjects, { erased, retained, add });
@@ -446,7 +488,9 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
         };
     }
 
-    return { apply, exportPart, exportReport, erase, ensureSchema, consumer, TOPICS, tables: entries.map((e) => ({ table: e.table, subject: e.subject, file: e.file, erase: e.erase })) };
+    // The map as made, read-only: the frozen columns and erase policy themselves, so nothing outside can change them.
+    const view = Object.freeze(entries.map((e) => Object.freeze({ table: e.table, subject: e.subject, file: e.file, columns: e.columns, erase: e.erase })));
+    return { apply, exportPart, exportReport, erase, ensureSchema, consumer, TOPICS, tables: view };
 }
 
 /**

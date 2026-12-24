@@ -11,8 +11,8 @@ export interface AccountDataTable {
      * more of a table's entries do, one entry per person role; an entry with its own file or null does not count); null
      * leaves the entry out of the export. */
     file?: string | null;
-    /** The exported columns (default: all, only when the key is left out). A hard ceiling: never empty or null, and never widened when none exists in the schema. */
-    columns?: string[];
+    /** The exported columns, or 'all' for the whole row on purpose. Left out: the whole row, unless requireColumns is set. A list is a hard ceiling: never empty or null, and never widened when none exists in the schema (the file is 'incompatible'). */
+    columns?: string[] | 'all';
     /** The export order column (default created_at, else the primary key, else the first exported column ORDER BY accepts, never an unlisted one); when the schema lacks it or cannot sort it (json, xml, an array), the default order. The key breaks ties; a table with nothing sortable is 'incompatible'. */
     order?: string;
     /** 'delete' (default), { anonymize: { column: value } } (subject column NULL, row kept) or { keep: why }. */
@@ -40,7 +40,8 @@ export interface AccountData {
     /** POST /internal/events handler (no body parser before it). */
     consumer(opts: { secrets: string[]; send: NetworkSend; onEvent?: (event: any) => Promise<string | void> | string | void; now?: () => number; limit?: number }): (req: IncomingMessage & Record<string, any>, res: ServerResponse) => Promise<void>;
     TOPICS: readonly string[];
-    tables: { table: string; subject: string; file: string | null; erase: AccountDataTable['erase'] }[];
+    /** The map as made, frozen. columns is null when the entry did not say (the old whole-row default). */
+    readonly tables: ReadonlyArray<{ readonly table: string; readonly subject: string; readonly file: string | null; readonly columns: readonly string[] | 'all' | null; readonly erase: Readonly<AccountDataTable['erase']> }>;
 }
 export function createAccountData(opts: {
     db: any;
@@ -52,6 +53,8 @@ export function createAccountData(opts: {
     extraErase?: (tx: any, subjects: string[], counts: EraseCounts & { add(o: Record<string, number>, kind: string, n: number): void }) => Promise<void>;
     note?: string | null;
     rowLimit?: number;
+    /** Refuse an exported table that neither lists its columns nor says columns: 'all', and throw (so the event is retried) when an existing table lacks its subject column (default false). */
+    requireColumns?: boolean;
     log?: { log(msg: string): void; warn(msg: string): void };
 }): AccountData;
 export function createNetworkSender(opts: { networkInternalUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch; timeoutMs?: number }): NetworkSend;
