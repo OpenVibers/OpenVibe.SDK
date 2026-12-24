@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.244.0 — 2026-12-24
+
+- SDK connections: expose status and next_step fields and lists (#415)
+
 ## 0.243.0 — 2026-12-23
 
 - ai-training: a reader for the AI training switch that keeps the newest answer per person (#445)
