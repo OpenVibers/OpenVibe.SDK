@@ -48,9 +48,11 @@
  * what a table map cannot say (recounting cached totals, files in object storage); extraErase runs inside the erase
  * transaction. A custom reader cut at its cap says so: it reads rowLimit + 1 rows and marks the file `truncated: true`,
  * or returns { files, truncated: ['<name>', …] }; either way the name joins the part's truncated list, so the README
- * names the cut file. A reader that found exactly rowLimit rows is complete and marks nothing. A truncated name that is
- * not one of the part's files is a bug and throws. A reader's file may not reuse a table map file name (telemetry.json
- * included), even one this export left out, nor return a name twice: either throws before anything is sent. Any other result shape (an object without a files array, an unknown
+ * names the cut file. A reader that found exactly rowLimit rows is complete and marks nothing. A truncated name may
+ * also name a dataset that has no file in the part (left out at a size budget, or carried inside another file), as
+ * network.account-export-part@1 allows; a name that is not a flat <dataset>.json of at most 64 characters throws. A
+ * reader's file may not reuse a table map file name (telemetry.json included), even one this export left out, nor
+ * return a name twice: either throws before anything is sent. Any other result shape (an object without a files array, an unknown
  * key, a file without a flat .json name or a content, a marker that is not a boolean or a list of names) throws before
  * anything is sent, so the event is retried instead of a part without the reader's files being marked delivered.
  *
@@ -88,6 +90,8 @@ const DELETION_RE = /^del_[0-9A-HJKMNP-TV-Z]{26}$/;
 const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 const FILE_RE = /^[a-z0-9][a-z0-9_.-]{0,62}\.json$/;
 const MAX_FILES = 64;
+/** network.account-export-part@1: the longest name the truncated list takes. */
+const MAX_NAME = 64;
 // The information_schema data types ORDER BY accepts. json, xml, the geometric types, arrays and user-defined types are
 // not listed: an export never orders by them.
 const SORTABLE_TYPES = new Set([
@@ -329,12 +333,16 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
                 files.push({ name: f.name, content: f.content });
                 if (f.truncated === true) cut.push(f.name);
             }
+            // A name says which dataset is incomplete, not that a file of that name is in the part
+            // (network.account-export-part@1): a dataset left out at a size budget, or carried inside another file,
+            // has no file of its own and is still named.
             for (const name of cut) {
-                if (!files.some((f) => f.name === name)) throw new Error(`openvibe-sdk/account-data: truncated "${name}" is not an export file`);
+                if (!FILE_RE.test(name) || name.length > MAX_NAME) throw new TypeError(`openvibe-sdk/account-data: extraExport truncated "${name}" must be a flat <dataset>.json name of at most ${MAX_NAME} characters`);
                 if (!truncated.includes(name)) truncated.push(name);
             }
         }
         if (files.length > MAX_FILES) throw new Error(`openvibe-sdk/account-data: ${files.length} export files; at most ${MAX_FILES}`);
+        if (truncated.length > MAX_FILES) throw new Error(`openvibe-sdk/account-data: ${truncated.length} truncated names; at most ${MAX_FILES}`);
         const part = { subject, files, truncated };
         if (note) part.note = String(note).slice(0, 500);
         return { part, tables };
