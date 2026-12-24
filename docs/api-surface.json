@@ -909,6 +909,14 @@
     "startCall": "function",
     "tokensPerSecond": "function"
   },
+  "openvibe-sdk/ai-training": {
+    "DEFAULT_MAX_PEOPLE": "number",
+    "DEFAULT_QUIET_MS": "number",
+    "DEFAULT_RECHECK_MS": "number",
+    "DEFAULT_TIMEOUT_MS": "number",
+    "MAX_SUBJECTS": "number",
+    "createAiTraining": "function"
+  },
   "openvibe-sdk/analytics": {
     "collect": "function",
     "forService": "function",
