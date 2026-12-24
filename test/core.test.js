@@ -274,4 +274,23 @@ run([
         await assert.rejects(reader.read());
         await srv.close();
     }],
+
+    ['media(objectId) binds timeline, frames and transcript to the one object', async () => {
+        const srv = await stubServer((req, res) => send(res, 200, { ok: true }));
+        const client = createClient({ baseUrls: { media: srv.url }, ...fast });
+        const OBJECT = 'med_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        const media = client.media(OBJECT);
+        assert.equal(media.timeline.objectId, OBJECT);
+        assert.equal(media.frames.objectId, OBJECT);
+        assert.equal(media.transcript.objectId, OBJECT);
+        assert.equal(typeof media.timeline.get, 'function');
+        assert.equal(typeof media.frames.at, 'function');
+        assert.equal(typeof media.transcript.get, 'function');
+        assert.ok(Object.isFrozen(media), 'the bound media object is frozen');
+        assert.throws(() => client.media('med_bad'), TypeError);
+        assert.throws(() => client.media(''), TypeError);
+        // Derived clients (withContext) carry the same binding factory.
+        assert.equal(client.withContext({}).media(OBJECT).frames.objectId, OBJECT);
+        await srv.close();
+    }],
 ]);

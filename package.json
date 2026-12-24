@@ -1,6 +1,6 @@
 {
   "name": "openvibe-sdk",
-  "version": "0.237.0",
+  "version": "0.241.0",
   "description": "Supported browser and server clients for the OpenVibe platform: auth (incl. developer apps), registry discovery, identity, user modules, events, realtime, media, community, Bot robots, search, chat, AI runs, Tools (registry, run API and jobs), VIP memberships and developer projects, the async PostgreSQL data layer (db) and the Valkey cache, limits store, queue and pub/sub, with deadlines, safe retries, problem errors and trace propagation.",
   "main": "index.js",
   "types": "types/index.d.ts",
@@ -207,6 +207,12 @@
       "browser": null,
       "import": "./esm/analytics.mjs",
       "default": "./src/analytics.js"
+    },
+    "./routes": {
+      "types": "./types/routes.d.ts",
+      "browser": null,
+      "import": "./esm/routes.mjs",
+      "default": "./src/routes.js"
     },
     "./analytics-query": {
       "types": "./types/analytics-query.d.ts",
@@ -462,6 +468,12 @@
       "browser": "./src/timeline.js",
       "import": "./esm/timeline.mjs",
       "default": "./src/timeline.js"
+    },
+    "./clips": {
+      "types": "./types/clips.d.ts",
+      "browser": "./src/clips.js",
+      "import": "./esm/clips.mjs",
+      "default": "./src/clips.js"
     },
     "./menu": {
       "types": "./types/menu.d.ts",
@@ -901,7 +913,7 @@
     "@electric-sql/pglite": "^0.5.8",
     "express": "^4.22.3",
     "iovalkey": "^0.4.0",
-    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.487.0.tar.gz",
+    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.491.0.tar.gz",
     "pg": "^8.23.0",
     "typescript": "^5.9.3"
   },

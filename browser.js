@@ -43,6 +43,7 @@ module.exports = {
     agents: require('./src/agents'),
     frame: require('./src/frame'),
     frames: require('./src/frames'),
+    clips: require('./src/clips'),
     transcript: require('./src/transcript'),
     timeline: require('./src/timeline'),
     broadcast: require('./src/broadcast'),

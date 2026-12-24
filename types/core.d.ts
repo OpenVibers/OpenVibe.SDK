@@ -1,5 +1,6 @@
 import type { Problem } from './contracts';
 import type { FramesClient } from './frames';
+import type { ClipsClient } from './clips';
 import type { TranscriptClient } from './transcript';
 import type { TimelineClient } from './timeline';
 import type { BroadcastClient } from './broadcast';
@@ -112,14 +113,24 @@ export interface Discovery {
     raw: any;
 }
 
+export interface MediaObjectClient {
+    readonly timeline: TimelineClient;
+    readonly frames: FramesClient;
+    readonly transcript: TranscriptClient;
+}
+
 export interface OpenVibeClient {
     request<T = any>(opts: RequestOptions): Promise<ClientResponse<T>>;
     /** Bind the Media on-demand frames API to one canonical object. */
     frames(objectId: string): FramesClient;
+    /** Timeline clip jobs on Media: create one clip from a verified window, read it back by clip object ID. */
+    clips(): ClipsClient;
     /** Bind the Media transcript, translation and sound-events API to one canonical object. */
     transcript(objectId: string): TranscriptClient;
     /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
     timeline(objectId: string): TimelineClient;
+    /** Bind every Media object API (timeline, frames, transcript) to one canonical object at once. */
+    media(objectId: string): MediaObjectClient;
     /** Bind the Media canonical-broadcast owner reads (list/get/parts/health/events). */
     broadcast(): BroadcastClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
