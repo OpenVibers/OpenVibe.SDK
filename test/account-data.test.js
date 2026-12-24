@@ -261,6 +261,8 @@ run([
             extraExport: async (q, subject, opts) => {
                 seen.push(opts && opts.rowLimit);
                 if (shape === 'bad') return { file: [] };
+                // A dataset with no file (export-part@1), and the table map file left out as incompatible, named again.
+                if (shape === 'named') return { files: [{ name: 'boxes.json', content: [{ box: 1 }] }], truncated: ['attachments.json', 'toys_other.json'] };
                 return [{ name: 'boxes.json', content: [{ box: 1 }], truncated: true }];
             },
         });
@@ -271,6 +273,12 @@ run([
         assert.deepEqual(part.truncated, ['toys.json', 'toys_other.json', 'boxes.json'], 'both cuts and the left-out file named');
         assert.deepEqual(tables, { 'toys.json': 'exported', 'toys_other.json': 'incompatible', 'telemetry.json': 'absent' }, 'statuses cover the table map');
         assert.ok(!JSON.stringify(part).includes('staff only'));
+        shape = 'named';
+        const named = await accountData.exportReport(A);
+        assert.deepEqual(named.part.truncated, ['toys.json', 'toys_other.json', 'attachments.json'], 'a dataset with no file is named once beside the left-out table');
+        assert.deepEqual(named.part.files.map((f) => f.name), ['toys.json', 'boxes.json']);
+        assert.deepEqual(named.tables, tables, 'the reader\'s names do not change the table statuses');
+        assert.equal(validate('network.account-export-part@1', named.part).valid, true, 'still network.account-export-part@1');
 
         const { stub, calls, send } = await network();
         shape = 'bad';
@@ -390,7 +398,8 @@ run([
                 const files = rows.length ? [{ name: 'notes.json', content: rows.slice(0, rowLimit), truncated: cut }] : [];
                 if (shape === 'object') return { files: files.map(({ name, content }) => ({ name, content })), truncated: cut ? ['notes.json'] : [] };
                 if (shape === 'array') return files.map(({ name, content }) => ({ name, content }));
-                if (shape === 'stray') return { files, truncated: ['missing.json'] };
+                // A dataset left out at the reader's size budget has no file, and is still named (export-part@1).
+                if (shape === 'left-out') return { files, truncated: ['attachments.json'] };
                 return files;
             },
         });
@@ -413,14 +422,20 @@ run([
         assert.deepEqual((await accountData.exportPart(A)).truncated, ['notes.json'], 'the { files, truncated } form');
         shape = 'array';
         assert.deepEqual((await accountData.exportPart(A)).truncated, [], 'an old array callback still works and claims nothing');
-        shape = 'stray';
-        await assert.rejects(accountData.exportPart(A), /truncated "missing.json" is not an export file/);
+        shape = 'left-out';
+        part = await accountData.exportPart(A);
+        assert.deepEqual(part.truncated, ['attachments.json', 'notes.json'], 'a left-out dataset is named, not refused');
+        assert.deepEqual(part.files.map((f) => f.name), ['notes.json']);
 
         shape = 'flag';
         const { stub, calls, send } = await network();
         assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
         assert.deepEqual(calls[0].body.truncated, ['notes.json'], 'Network receives the name for the README');
         assert.deepEqual(Object.keys(calls[0].body.files[0]).sort(), ['content', 'name'], 'the part stays network.account-export-part@1');
+        shape = 'left-out';
+        const again = { ...exportEvent, payload: { ...exportEvent.payload, export_id: 'exp_01JZ0000000000000000000XFT' } };
+        assert.equal(await accountData.apply(again, { send }), 'exported', 'the part is sent, so the export is not retried forever');
+        assert.deepEqual(calls[1].body.truncated, ['attachments.json', 'notes.json']);
         await stub.close();
         await db.close();
     }],
@@ -450,7 +465,8 @@ run([
             [[{ name: 'notes.json' }], /has no content/],
             [[{ name: '../notes.json', content: [] }], /flat name ending in .json/],
             [[{ content: [] }], /flat name ending in .json/],
-            [{ files: [file], truncated: ['missing.json'] }, /truncated "missing.json" is not an export file/],
+            [{ files: [file], truncated: ['../notes.json'] }, /truncated "\.\.\/notes\.json" must be a flat <dataset>\.json name/],
+            [{ files: [file], truncated: [`${'a'.repeat(60)}.json`] }, /at most 64 characters/],
         ];
         const { stub, calls, send } = await network();
         for (const [shape, error] of invalid) {
@@ -495,6 +511,8 @@ run([
             [{ files: [file] }, [file], []],
             [{ files: [file], truncated: ['notes.json'] }, [file], ['notes.json']],
             [{ files: [{ ...file, truncated: true }], truncated: ['notes.json'] }, [file], ['notes.json']],
+            [{ files: [file], truncated: ['other-rows.json'] }, [file], ['other-rows.json']],
+            [{ files: [], truncated: ['attachments.json'] }, [], ['attachments.json']],
             [[{ name: 'empty.json', content: null }], [{ name: 'empty.json', content: null }], []],
         ];
         for (const [shape, files, truncated] of valid) {
@@ -652,6 +670,14 @@ run([
         assert.equal(early.tables['toys.json'], 'incompatible');
         assert.deepEqual(early.part.truncated, ['toys.json'], 'an unscoped table cannot say it holds nothing of the person');
         assert.match(warned.join('\n'), /toys\.json left out of the export: the installed toys lacks the subject column/);
+        // A custom reader may name a dataset with no file beside the unscoped table (export-part@1); each name once.
+        const named = createAccountData({ db, service: 'toy', log: quiet, tables: [{ table: 'toys', subject: 'owner', columns: ['id', 'label'] }],
+            extraExport: async () => ({ files: [], truncated: ['toys.json', 'attachments.json'] }) });
+        const both = await named.exportReport(A);
+        assert.deepEqual(both.part.truncated, ['toys.json', 'attachments.json']);
+        assert.deepEqual(both.part.files, []);
+        assert.equal(both.tables['toys.json'], 'incompatible');
+        assert.equal(validate('network.account-export-part@1', both.part).valid, true);
         // The erase cannot find the person there either: it skips the table with a warning, and counts nothing.
         assert.deepEqual(await accountData.erase([A]), { erased: {}, retained: {} });
         assert.match(warned.join('\n'), /toys skipped: the installed toys has no subject column owner/);

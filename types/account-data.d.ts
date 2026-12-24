@@ -23,7 +23,7 @@ export interface AccountDataTable {
 export interface ExportFile { name: string; content: unknown }
 /** A custom reader's file; `truncated: true` when it was cut at rowLimit (it read rowLimit + 1 rows). */
 export interface ExtraExportFile extends ExportFile { truncated?: boolean }
-/** What extraExport returns: the files, or the files and the names of those cut at rowLimit. */
+/** What extraExport returns: the files, or the files and the names of the datasets that are incomplete (cut at rowLimit, or left out with no file). */
 export type ExtraExportResult = ExtraExportFile[] | { files: ExtraExportFile[]; truncated?: string[] } | void;
 export interface ExportPart { subject: string; files: ExportFile[]; truncated: string[]; note?: string }
 export type ExportFileStatus = 'exported' | 'empty' | 'absent' | 'incompatible';
