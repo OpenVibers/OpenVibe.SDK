@@ -73,6 +73,8 @@ async function typeCheck() {
         assert.strictEqual(url.origin + url.pathname, 'https://live.example/api/v1/streaming/capabilities');
         assert.strictEqual(url.search, '?service=live');
         assert.strictEqual(seen[0].init.method, 'GET');
+        assert.strictEqual(new Headers(seen[0].init.headers).get('authorization'), null, 'the owner token is not sent');
+        assert.strictEqual(seen[0].init.credentials, 'omit');
     }
 
     // Explicit service: audience and host follow the service name.
@@ -126,6 +128,69 @@ async function typeCheck() {
     {
         const client = make(() => new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } }));
         await assert.rejects(() => client.streamingCapabilities().capabilities('live'), badResponse);
+    }
+
+    // 'constructor' (the one Object.prototype name the contract's kind pattern allows) is an ordinary kind: no scheme table entry, no TypeError.
+    {
+        const odd = { ...ANSWER, ingest: [{ kind: 'constructor', url: 'https://ingest.example/odd' }, { kind: 'constructor', url: 'rtmp://ingest.example/odd' }] };
+        const client = make(() => json(odd));
+        assert.deepStrictEqual(await client.streamingCapabilities().capabilities('live'), odd);
+    }
+
+    // The discovery GET is credential-free on every client build: no SDK token, no Authorization or Cookie, no reauth.
+    const { pathToFileURL } = require('url');
+    const bundle = await import(pathToFileURL(path.join(__dirname, '..', 'browser', 'openvibe-sdk.mjs')).href);
+    for (const [label, build] of [['node', createClient], ['bundle', bundle.createClient]]) {
+        const sent = [];
+        let tokenCalls = 0;
+        let invalidations = 0;
+        const answers = [];
+        const options = (headers) => ({
+            baseUrls: { live: 'https://live.example' },
+            headers,
+            tokenProvider: {
+                getToken: async () => { tokenCalls++; return 'owner-token'; },
+                invalidate: async () => { invalidations++; },
+            },
+            retries: 0, autoDiscover: false,
+            fetch: async (url, init) => { sent.push({ url: String(url), init }); return answers.shift()(); },
+        });
+        // plain: only the SDK's bearer token; configured: explicit headers; bound: context headers from an incoming request.
+        const plain = build(options({ 'X-Kept': 'yes' }));
+        const configured = build(options({ Authorization: 'Bearer configured-owner', Cookie: 'sid=configured', 'X-Kept': 'yes' }));
+        const bound = plain.withContext({ headers: { authorization: 'Bearer context-owner', cookie: 'sid=context' } });
+        for (const [which, client] of [['plain', plain], ['configured', configured], ['bound', bound]]) {
+            const at = `${label}/${which}`;
+            sent.length = 0;
+            answers.push(() => json(ANSWER));
+            assert.deepStrictEqual(await client.streamingCapabilities().capabilities(), ANSWER, at);
+            assert.strictEqual(sent.length, 1, `${at}: one request`);
+            const headers = new Headers(sent[0].init.headers);
+            assert.strictEqual(headers.get('authorization'), null, `${at}: no Authorization`);
+            assert.strictEqual(headers.get('cookie'), null, `${at}: no Cookie`);
+            assert.strictEqual(headers.get('x-kept'), 'yes', `${at}: other configured headers still go`);
+            assert.strictEqual(sent[0].init.credentials, 'omit', `${at}: no browser-managed credentials`);
+        }
+        assert.strictEqual(tokenCalls, 0, `${label}: the token provider is never asked`);
+        // A 401 is the caller's answer: sent once, no token looked up or invalidated.
+        sent.length = 0;
+        answers.push(() => json({ type: 'about:blank', title: 'no', status: 401 }, 401));
+        answers.push(() => json(ANSWER));
+        await assert.rejects(() => plain.streamingCapabilities().capabilities(), (err) => err && err.name === 'OpenVibeError' && err.status === 401, `${label}: 401 surfaces`);
+        assert.strictEqual(sent.length, 1, `${label}: a 401 is not sent twice`);
+        assert.strictEqual(invalidations, 0, `${label}: no token invalidated`);
+        assert.strictEqual(tokenCalls, 0, `${label}: no token looked up`);
+        answers.length = 0;
+
+        // An inherited name is not a service origin: refused before any fetch, never a relative URL.
+        sent.length = 0;
+        await assert.rejects(() => plain.streamingCapabilities().capabilities('constructor'), { code: 'sdk.unknown_service' }, `${label}: capabilities('constructor')`);
+        for (const service of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+            await assert.rejects(() => plain.origin(service), { code: 'sdk.unknown_service' }, `${label}: origin(${service})`);
+            await assert.rejects(() => plain.json({ service, path: '/x', auth: false }), { code: 'sdk.unknown_service' }, `${label}: json(${service})`);
+            assert.strictEqual(plain.audienceOf(service), `openvibe.${service}`, `${label}: audienceOf(${service}) ignores inherited names`);
+        }
+        assert.strictEqual(sent.length, 0, `${label}: no fetch for an inherited name`);
     }
 
     await typeCheck();

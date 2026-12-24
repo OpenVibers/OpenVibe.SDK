@@ -48,7 +48,7 @@ function validCodecs(value) {
 }
 function validEndpoint(kind, url) {
     if (typeof url !== 'string' || url.length < 10 || url.length > 2048 || !ENDPOINT_URL.test(url)) return false;
-    const schemes = KIND_SCHEMES[kind];
+    const schemes = Object.hasOwn(KIND_SCHEMES, kind) ? KIND_SCHEMES[kind] : null;
     return !schemes || schemes.includes(url.slice(0, url.indexOf(':')));
 }
 function validIngestItem(item) {
@@ -82,9 +82,10 @@ function createStreamingCapabilitiesClient(client) {
         /** Read one service's ingest/egress/transcode capabilities; the answer is validated against the contract. */
         async capabilities(service = 'live', { signal } = {}) {
             if (typeof service !== 'string' || !SERVICE_NAME.test(service)) throw new TypeError('streaming capabilities service must match [a-z][a-z0-9-]{1,40}');
+            // Anyone may read discovery: never an SDK token, never a configured or context Authorization/Cookie.
             const response = await client.request({
-                service, audience: `openvibe.${service}`,
-                credentials: 'omit', redirect: 'manual',
+                service, auth: false,
+                credentials: 'omit', stripHeaders: ['authorization', 'cookie'], redirect: 'manual',
                 path: `/api/v1/streaming/capabilities?service=${encodeURIComponent(service)}`,
                 signal,
             });
