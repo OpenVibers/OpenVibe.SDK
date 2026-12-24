@@ -59,13 +59,16 @@ const transcript = joinWords(pieces.map((p, i) => ({ ...p, words: wordsOf[i] }))
   silent pieces of 6 s or more. `flush()` closes the last piece, which may be shorter.
 - **Join.** In each overlap the same word heard by both pieces is matched by its text and time (nearest first, within
   `toleranceMs`), so "no no" stays two words and each is kept once. Of the possible matchings, the one with the most pairs and then the
-  smallest total distance wins, so an earlier word never takes the match a later word is closer to. A word only one piece heard is kept by the piece
+  smallest total distance wins, so an earlier word never takes the match a later word is closer to. Each text is matched on its own,
+  so two words the pieces heard in a different order ("yes no" and "no yes") both pair and both are kept. A word only one piece heard is kept by the piece
   it sits in the middle of, so a word cut at a piece's edge is dropped there and kept from the other.
 - **Cache.** `run` answers words relative to the piece's start: `[{ t0, t1, text, p }]`. They are kept 7 days under
   SHA-256 + model + language + options (key order does not matter) and moved to each piece's own `t0` when answered,
   so the same sound sent again after a retry or a restart is not worked out again. Two equal pieces at once make one
-  run, in one process and across workers on the same Valkey (`lockMs` and `waitMs`, 2 min each: a worker waits for the
-  other's answer, and takes over at once if that run fails). The bytes are copied when `of()` is called; that copy is
+  run, in one process and across workers on the same Valkey, however long it takes: the worker running it renews its lock
+  (`lockMs`, 2 min) and the others wait for its answer while the lock is held. A waiter takes over at once if that run
+  fails, and after `lockMs` if the worker stops renewing (it died or hangs). `waitMs` (2 min) bounds the wait only while
+  Valkey cannot be asked. The bytes are copied when `of()` is called; that copy is
   what is hashed and what `run` gets, so a caller may reuse its buffer straight away. A silent piece is answered `[]` with no run.
 - **Failures.** A run that throws, or answers anything but a list of valid words (`timed_words.invalid`), is thrown
   and never cached, so a failure is never kept as "no words".

@@ -11,12 +11,14 @@
  * Cut on silence: a piece is minMs to maxMs (6 to 14 s) long and ends inside a pause (pauseMs of frames under
  * `quiet`). With no pause by maxMs it ends there and the next piece starts overlapMs (0.5 s) earlier, so a word cut
  * in two is heard whole once. joinWords keeps each word in an overlap once: the same word in both pieces is matched
- * by its text and time (nearest first, so "no no" stays two words), and an unmatched word is kept by the piece it
+ * by its text and time (nearest first, so "no no" stays two words, and each text on its own, so "yes no" heard as
+ * "no yes" keeps both), and an unmatched word is kept by the piece it
  * sits in the middle of, so a word cut at a piece's edge is dropped there.
  *
  * Result cache: words are kept 7 days by sha256 + model + language + options (piece-relative, moved to each piece's
- * own t0 when answered), one run for two equal pieces at once, in one process and across workers (the lock and the
- * wait are lockMs and waitMs, 2 min: a transcription takes seconds, not the cache's 1.5 s). The bytes are copied when
+ * own t0 when answered), one run for two equal pieces at once, in one process and across workers, however long the
+ * run takes: the worker running it renews its lock (lockMs, 2 min) and the others wait while it is held, taking over
+ * when the run fails or the lock runs out (waitMs, 2 min, bounds the wait only while Valkey cannot be asked). The bytes are copied when
  * of() is called and that copy is what is hashed and handed to run. A silent piece is answered [] with no run. Only a
  * list of valid words is kept: a run that throws or answers anything else is not cached and is thrown.
  */
@@ -70,11 +72,32 @@ const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}']+/gu, '');
 const byTime = (a, b) => a.t0 - b.t0 || a.t1 - b.t1;
 
 /**
- * Which words of a and b are the same word: in order, each used once, equal text and mids within toleranceMs. Of all
- * such matchings the one with the most pairs wins, and among those the smallest total distance, so an earlier word
- * never takes the match a later word is closer to (a spoken "no" is not lost to the "no" before it).
+ * Which words of a and b are the same word: each used once, equal text and mids within toleranceMs. Of all such
+ * matchings the one with the most pairs wins, and among those the smallest total distance, so an earlier word never
+ * takes the match a later word is closer to (a spoken "no" is not lost to the "no" before it). Only words of one text
+ * can pair, so each text is matched on its own: the two pieces may hear different words in a different order ("yes no"
+ * and "no yes") and both words still pair. Within one text an ordered matching is as good as any (two crossed pairs of
+ * points on a line uncross into two pairs no farther apart), so each text is matched in the order of its words' mids.
  */
 function matchWords(a, b, toleranceMs) {
+    const groups = new Map();   // text -> [indexes in a, indexes in b]
+    const add = (list, side) => list.forEach((w, i) => {
+        const t = norm(w.text);
+        if (!groups.has(t)) groups.set(t, [[], []]);
+        groups.get(t)[side].push(i);
+    });
+    add(a, 0); add(b, 1);
+    const pairs = [];
+    for (const [ia, ib] of groups.values()) {
+        if (!ia.length || !ib.length) continue;
+        ia.sort((x, y) => mid(a[x]) - mid(a[y])); ib.sort((x, y) => mid(b[x]) - mid(b[y]));
+        for (const [i, j] of matchInOrder(ia.map((i) => a[i]), ib.map((j) => b[j]), toleranceMs)) pairs.push([ia[i], ib[j]]);
+    }
+    return pairs;
+}
+
+/** The ordered matching of words of one text: the most pairs, then the smallest total distance. */
+function matchInOrder(a, b, toleranceMs) {
     const cost = (i, j) => {
         const d = Math.abs(mid(a[i]) - mid(b[j]));
         return d <= toleranceMs && norm(a[i].text) === norm(b[j].text) ? d : -1;
@@ -134,7 +157,7 @@ const stable = (v) => (Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && 
 /** words.of(piece, { model, language, options }) → timed words on the source clock; words.stats() → counts. */
 function createPieceWords({ run, valkey = null, cache = null, ttlSec = 7 * 86400, lockMs = 120_000, waitMs = 120_000, log = console } = {}) {
     if (typeof run !== 'function') throw new TypeError('timed-pieces: run(piece, { model, language, options }) is required');
-    const store = cache || createCache({ valkey, namespace: 'timed-pieces', ttlSec, lockMs, waitMs, log });
+    const store = cache || createCache({ valkey, namespace: 'timed-pieces', ttlSec, lockMs, waitMs, followLock: true, log });
     const stats = { pieces: 0, ran: 0, cached: 0, silent: 0, failed: 0 };
     return {
         async of(piece, { model, language = '', options = {} } = {}) {

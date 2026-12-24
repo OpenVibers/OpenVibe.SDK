@@ -9,4 +9,6 @@ export interface Cache {
     invalidateTag(tag: string): Promise<number>;
     stats(): { hits: number; misses: number; loads: number; errors: number; store: 'valkey' | 'memory' };
 }
-export function createCache(opts?: { valkey?: Valkey | null; namespace?: string; ttlSec?: number; lockMs?: number; waitMs?: number; memoryMax?: number; log?: { warn(msg: string): void } }): Cache;
+export function createCache(opts?: { valkey?: Valkey | null; namespace?: string; ttlSec?: number; lockMs?: number; waitMs?: number;
+    /** Off by default. On: the loader's lock is renewed while it runs and others wait while it is held, not for waitMs. */
+    followLock?: boolean; memoryMax?: number; log?: { warn(msg: string): void } }): Cache;

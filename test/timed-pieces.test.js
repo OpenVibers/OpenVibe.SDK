@@ -86,6 +86,16 @@ const tests = [
         assert.equal(out.length, 2, 'two spoken words stay two');
         assert.deepEqual(out.map((x) => x.t0), [13_540, 13_800], "the first word, and the second once");
     }],
+    ['joinWords: two words the pieces heard in a different order are both kept', async () => {
+        // Two 50 ms words from 13700 and 13775: A heard "yes no", B heard "no yes". Each word pairs with its own text.
+        for (const [x, y] of [['yes', 'no'], ['no', 'yes']]) {
+            const out = joinWords([
+                { t0: 0, t1: 14_000, words: [w(13_700, 13_750, x), w(13_775, 13_825, y)] },
+                { t0: 13_500, t1: 20_000, words: [w(13_700, 13_750, y), w(13_775, 13_825, x)] },
+            ]);
+            assert.deepEqual(out.map((v) => v.text).sort(), ['no', 'yes'], `A "${x} ${y}", B "${y} ${x}": both words, once each`);
+        }
+    }],
     ['joinWords: a word right on the middle of the overlap is kept once whatever its times', async () => {
         for (const [ta, tb] of [[13_740, 13_760], [13_760, 13_740]]) {
             const out = joinWords([{ t0: 0, t1: 14_000, words: [w(ta - 100, ta + 100, 'hello')] }, { t0: 13_500, t1: 20_000, words: [w(tb - 100, tb + 100, 'hello')] }]);
@@ -123,29 +133,54 @@ const tests = [
         assert.deepEqual((await words.of({ t0: 5, sha256: crypto.createHash('sha256').update('AAAA').digest('hex') }, { model: 'm' })).map((x) => x.t0), [5]);
     }],
     ['words: two workers on one Valkey make one run, however long it takes, and one takes over when it fails', async () => {
-        const kv = new Map();
-        const fake = () => ({ key: (...p) => p.join(':'), client: {
-            async get(k) { return kv.has(k) ? kv.get(k) : null; },
-            async set(k, v, ...a) { if (a.includes('NX') && kv.has(k)) return null; kv.set(k, v); return 'OK'; },
-            async del(...ks) { let n = 0; for (const k of ks) n += kv.delete(k) ? 1 : 0; return n; },
-            multi() { const ops = []; const m = { set: (k, v) => { ops.push(() => kv.set(k, v)); return m; }, sadd: () => m, expire: () => m, exec: async () => { ops.forEach((f) => f()); return []; } }; return m; },
-        } });
-        // The cache polls every 50 ms of real time for up to waitMs; a clock moved on 50 ms per poll stands in for seconds.
-        const realNow = Date.now, realSet = global.setTimeout;
-        let clock = realNow();
+        // A virtual clock: Date.now() moves only when the earliest due timer fires, once nothing else is left to do, so
+        // the cache's 50 ms polls and the holder's lock renewals run in their real order over minutes of virtual time.
+        const realNow = Date.now, realSet = global.setTimeout, realClear = global.clearTimeout;
+        let clock = realNow(), timers = [], pumping = false, live = true;
+        const pump = () => {
+            if (pumping || !live || !timers.length) return;
+            pumping = true;
+            setImmediate(() => {
+                pumping = false;
+                if (!live || !timers.length) return;
+                timers.sort((x, y) => x.due - y.due || x.n - y.n);
+                const t = timers.shift();
+                clock = Math.max(clock, t.due);
+                t.fn(...t.a);
+                pump();
+            });
+        };
+        let seq = 0;
         Date.now = () => clock;
-        global.setTimeout = (fn, ms, ...a) => realSet(() => { clock += ms; fn(...a); }, 0, ...a);
+        global.setTimeout = (fn, ms = 0, ...a) => { const t = { due: clock + Math.max(0, ms), n: seq++, fn, a, unref: () => t, ref: () => t }; timers.push(t); pump(); return t; };
+        global.clearTimeout = (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); else realClear(t); };
+        // One Valkey for every worker; a key set with PX runs out on the virtual clock, NX and XX are honoured.
+        const kv = new Map();   // key -> { v, exp }
+        const alive = (k) => { const e = kv.get(k); if (e && e.exp && e.exp <= clock) kv.delete(k); return kv.has(k); };
+        const fake = ({ renews = true } = {}) => ({ key: (...p) => p.join(':'), client: {
+            async get(k) { return alive(k) ? kv.get(k).v : null; },
+            async set(k, v, ...a) {
+                if (a.includes('NX') && alive(k)) return null;
+                if (a.includes('XX') && (!renews || !alive(k))) return null;
+                const px = a.indexOf('PX');
+                kv.set(k, { v, exp: px >= 0 ? clock + a[px + 1] : 0 });
+                return 'OK';
+            },
+            async del(...ks) { let n = 0; for (const k of ks) n += kv.delete(k) ? 1 : 0; return n; },
+            multi() { const ops = []; const m = { set: (k, v) => { ops.push(() => kv.set(k, { v, exp: 0 })); return m; }, sadd: () => m, expire: () => m, exec: async () => { ops.forEach((f) => f()); return []; } }; return m; },
+        } });
+        // Let ms of virtual time pass, or less when nothing is left waiting on a timer.
+        const until = async (ms) => { const from = clock; for (let i = 0; clock - from < ms && i < 1e6; i++) { await new Promise(setImmediate); if (!timers.length && !pumping) break; } };
         try {
-            let runs = 0, release, gate = new Promise((r) => { release = r; }), polls = 0;
+            let runs = 0, release, gate = new Promise((r) => { release = r; });
             const worker = () => createPieceWords({ valkey: fake(), log: quiet, run: async () => { runs++; await gate; return [{ t0: 1, t1: 2, text: 'hi' }]; } });
             const a = worker(), b = worker();
             const bytes = Buffer.from('same ten seconds');
             const first = a.of({ t0: 0, bytes }, { model: 'm' });
             const second = b.of({ t0: 100, bytes }, { model: 'm' });
-            const tick = clock;
-            // Let worker b poll past the cache's old 1.5 s wait (30 polls of 50 ms), then the run finishes.
-            while (clock - tick < 3000) { await new Promise(setImmediate); polls++; if (polls > 1e5) throw new Error('b never polled'); }
-            assert.equal(runs, 1, 'b is still waiting after 3 s, not running the same sound again');
+            // The run is still going at 5 min: past the cache's old 1.5 s wait, past waitMs and past lockMs (2 min each).
+            await until(300_000);
+            assert.equal(runs, 1, 'b is still waiting after 5 min, not running the same sound again');
             release();
             assert.deepEqual(await first, [{ t0: 1, t1: 2, text: 'hi' }]);
             assert.deepEqual(await second, [{ t0: 101, t1: 102, text: 'hi' }]);
@@ -159,14 +194,25 @@ const tests = [
             const other = Buffer.from('another piece');
             const holder = c.of({ t0: 0, bytes: other }, { model: 'm' }).catch((e) => e);
             const waiter = d.of({ t0: 0, bytes: other }, { model: 'm' });
-            for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+            await until(1000);
             const failedAt = clock;
             fail(new Error('upstream 502'));
             assert.match((await holder).message, /upstream 502/);
             assert.deepEqual(await waiter, [{ t0: 0, t1: 5, text: 'ok' }]);
             assert.ok(clock - failedAt <= 200, `the waiter took over within a few polls, not after the whole wait: ${clock - failedAt} ms`);
             assert.equal(n, 2);
-        } finally { Date.now = realNow; global.setTimeout = realSet; }
+            // The holder stops renewing (its process hangs or died): its lock runs out after lockMs and a waiter runs.
+            let hung = 0, took = 0;
+            const e = createPieceWords({ valkey: fake({ renews: false }), log: quiet, run: async () => { hung++; return new Promise(() => {}); } });
+            const f = createPieceWords({ valkey: fake(), log: quiet, run: async () => { took++; return [{ t0: 0, t1: 5, text: 'late' }]; } });
+            const third = Buffer.from('a third piece');
+            e.of({ t0: 0, bytes: third }, { model: 'm' });
+            const from = clock;
+            assert.deepEqual(await f.of({ t0: 0, bytes: third }, { model: 'm' }), [{ t0: 0, t1: 5, text: 'late' }]);
+            assert.equal(hung, 1);
+            assert.equal(took, 1);
+            assert.ok(clock - from >= 120_000 && clock - from <= 120_200, `taken over when the lock ran out: ${clock - from} ms`);
+        } finally { live = false; Date.now = realNow; global.setTimeout = realSet; global.clearTimeout = realClear; }
     }],
     ['words: a silent piece is answered with no run', async () => {
         let runs = 0;
