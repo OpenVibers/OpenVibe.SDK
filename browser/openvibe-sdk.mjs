@@ -1669,6 +1669,95 @@ function validSearch(data, object, query) {
         && validSearchTrack(data.tracks.sound) && validSearchTrack(data.tracks.markers)
         && data.tracks.markers.available === true;
 }
+// media.timeline-signals-query@1 and media.timeline-signals@1 (OpenVibe.Contracts, docs/media-timeline.md
+// "Signal tracks"): chart-sized buckets of speech coverage, sound counts and marker counts.
+const SIGNAL_KINDS = ['speech', 'sound', 'markers'];
+const SIGNAL_REASONS = new Set(['transcript_disabled', 'transcript_missing', 'transcript_unavailable']);
+const SIGNAL_MAX_BUCKET_MS = 2_592_000_000;
+const SIGNAL_MAX_BUCKETS = 600;
+function signalsQuery(opts) {
+    if (opts == null) opts = {};
+    if (!record(opts)) throw new TypeError('signals needs an options object');
+    // The wire names are the contract's; the abort signal goes in the second argument. A stray key
+    // (from/to, signal) is refused instead of dropped, since Media would refuse it or ignore the abort.
+    const stray = Object.keys(opts).find((key) => !['kinds', 'from_ms', 'to_ms', 'bucket_ms'].includes(key));
+    if (stray === 'signal') throw new TypeError('signals takes { signal } as its second argument');
+    if (stray === 'from' || stray === 'to') throw new TypeError(`signals takes ${stray}_ms, not ${stray}`);
+    if (stray !== undefined) throw new TypeError(`signals does not take ${stray}`);
+    const query = {};
+    if (opts.kinds !== undefined) {
+        const kinds = opts.kinds;
+        if (!Array.isArray(kinds) || !kinds.length || new Set(kinds).size !== kinds.length
+            || kinds.some((k) => !SIGNAL_KINDS.includes(k))) {
+            throw new TypeError('signals.kinds must be a nonempty subset of speech, sound, markers');
+        }
+        query.kinds = kinds.join(',');
+    }
+    for (const name of ['from_ms', 'to_ms']) {
+        if (opts[name] !== undefined) {
+            if (!isOffset(opts[name])) throw new TypeError(`signals.${name} must be a nonnegative integer millisecond offset`);
+            query[name] = opts[name];
+        }
+    }
+    if (query.to_ms === 0) throw new TypeError('signals.to_ms must be at least 1');
+    if (opts.bucket_ms !== undefined) {
+        if (!Number.isSafeInteger(opts.bucket_ms) || opts.bucket_ms < 1000 || opts.bucket_ms > SIGNAL_MAX_BUCKET_MS) {
+            throw new TypeError('signals.bucket_ms must be an integer from 1000 to 30 days');
+        }
+        query.bucket_ms = opts.bucket_ms;
+    }
+    // An absent from_ms is 0 (the contract's default, and what validSignals expects back), so to_ms alone
+    // still bounds the window.
+    if (query.to_ms !== undefined) {
+        const span = query.to_ms - (query.from_ms ?? 0);
+        if (span <= 0) throw new TypeError('signals.to_ms must be greater than from_ms');
+        if (span > SEARCH_MAX_SPAN_MS) throw new TypeError('signals window must be at most 30 days');
+        if (query.bucket_ms !== undefined && Math.ceil(span / query.bucket_ms) > SIGNAL_MAX_BUCKETS) {
+            throw new TypeError('signals window must be at most 600 buckets');
+        }
+    }
+    return query;
+}
+// A bucket starts on the bucket_ms grid from from_ms, after the previous one, and is bucket_ms wide
+// unless it is cut by the window end. Speech is a covered fraction; sound and markers are counts.
+function validSignalBuckets(values, kind, data) {
+    if (!Array.isArray(values) || values.length > SIGNAL_MAX_BUCKETS) return false;
+    let previousEnd = data.from_ms;
+    for (const b of values) {
+        if (!exact(b, ['from_ms', 'to_ms', 'value']) || !isOffset(b.from_ms) || b.from_ms < previousEnd
+            || (b.from_ms - data.from_ms) % data.bucket_ms !== 0 || b.from_ms >= data.to_ms
+            || b.to_ms !== Math.min(b.from_ms + data.bucket_ms, data.to_ms)) return false;
+        if (kind === 'speech' ? !(typeof b.value === 'number' && b.value >= 0 && b.value <= 1) : !isOffset(b.value)) return false;
+        previousEnd = b.to_ms;
+    }
+    return true;
+}
+// An unavailable track is a speech or sound track with a named reason and no buckets: never invented
+// zeroes, and never a markers track, which always comes from the snapshot. An available track has no reason.
+function validSignalTrack(track, data) {
+    if (!record(track) || !SIGNAL_KINDS.includes(track.kind)) return false;
+    if (track.available === false) {
+        return exact(track, ['kind', 'available', 'reason', 'values']) && track.kind !== 'markers'
+            && SIGNAL_REASONS.has(track.reason) && Array.isArray(track.values) && track.values.length === 0;
+    }
+    return track.available === true && exact(track, ['kind', 'available', 'values'])
+        && validSignalBuckets(track.values, track.kind, data);
+}
+// The answer must be for the asked window and bucket width, with one track at most per asked kind.
+function validSignals(data, object, query) {
+    if (!exact(data, ['object_id', 'revision', 'from_ms', 'to_ms', 'bucket_ms', 'tracks'])) return false;
+    if (data.object_id !== object || !isRevision(data.revision)) return false;
+    if (!isOffset(data.from_ms) || !isOffset(data.to_ms) || data.to_ms <= data.from_ms
+        || data.to_ms - data.from_ms > SEARCH_MAX_SPAN_MS) return false;
+    if (!Number.isSafeInteger(data.bucket_ms) || data.bucket_ms < 1000 || data.bucket_ms > SIGNAL_MAX_BUCKET_MS) return false;
+    if (data.from_ms !== (query.from_ms ?? 0) || (query.to_ms !== undefined && data.to_ms !== query.to_ms)
+        || (query.bucket_ms !== undefined && data.bucket_ms !== query.bucket_ms)) return false;
+    const asked = query.kinds === undefined ? SIGNAL_KINDS : query.kinds.split(',');
+    if (!Array.isArray(data.tracks) || data.tracks.length > asked.length) return false;
+    const kinds = data.tracks.map((t) => record(t) && t.kind);
+    return new Set(kinds).size === kinds.length && kinds.every((k) => asked.includes(k))
+        && data.tracks.every((t) => validSignalTrack(t, data));
+}
 function markerInput(marker) {
     if (!record(marker)) throw new TypeError('marker needs { at_ms, kind }');
     if (Object.keys(marker).some((key) => key !== 'at_ms' && key !== 'kind')) throw new TypeError('marker body must be { at_ms, kind }');
@@ -1784,6 +1873,14 @@ function createTimelineClient(client, sourceId) {
             const response = await call({ path: `${base}/search`, query, signal });
             const data = readJson(response, 'timeline search');
             if (!validSearch(data, source, query)) invalid(response, 'timeline search');
+            return data;
+        },
+        /** Chart-sized signal buckets (speech coverage, sound and marker counts) over an elapsed window (media.timeline-signals@1). */
+        async signals(opts = {}, { signal } = {}) {
+            const query = signalsQuery(opts);
+            const response = await call({ path: `${base}/signals`, query, signal });
+            const data = readJson(response, 'timeline signals');
+            if (!validSignals(data, source, query)) invalid(response, 'timeline signals');
             return data;
         },
     });
