@@ -155,6 +155,11 @@
         "verifyTelegram"
       ]
     },
+    "clips": {
+      "object": [
+        "createClipsClient"
+      ]
+    },
     "codes": {
       "object": [
         "createCodesClient"
@@ -190,6 +195,8 @@
     },
     "connections": {
       "object": [
+        "NEXT_STEPS",
+        "STATUSES",
         "createConnectionsClient"
       ]
     },
@@ -919,6 +926,14 @@
     "startCall": "function",
     "tokensPerSecond": "function"
   },
+  "openvibe-sdk/ai-training": {
+    "DEFAULT_MAX_PEOPLE": "number",
+    "DEFAULT_QUIET_MS": "number",
+    "DEFAULT_RECHECK_MS": "number",
+    "DEFAULT_TIMEOUT_MS": "number",
+    "MAX_SUBJECTS": "number",
+    "createAiTraining": "function"
+  },
   "openvibe-sdk/analytics": {
     "collect": "function",
     "forService": "function",
@@ -1090,6 +1105,9 @@
     "severityOf": "function",
     "urlsOf": "function"
   },
+  "openvibe-sdk/clips": {
+    "createClipsClient": "function"
+  },
   "openvibe-sdk/code-mode": {
     "LIMITS": {
       "object": [
@@ -1140,6 +1158,17 @@
     "createConfirmationsClient": "function"
   },
   "openvibe-sdk/connections": {
+    "NEXT_STEPS": {
+      "object": [
+        "authorized",
+        "disabled",
+        "error",
+        "needs_sign_in",
+        "unconfigured",
+        "unknown"
+      ]
+    },
+    "STATUSES": "array",
     "createConnectionsClient": "function"
   },
   "openvibe-sdk/consent": {
@@ -1484,6 +1513,13 @@
   "openvibe-sdk/inventory": {
     "createInventoryClient": "function"
   },
+  "openvibe-sdk/job-inputs": {
+    "LONG_BYTES": "number",
+    "TTL_SEC": "number",
+    "createJobInputs": "function",
+    "identity": "function",
+    "isInput": "function"
+  },
   "openvibe-sdk/jobs": {
     "TERMINAL_STATES": "array",
     "createJobsClient": "function",
@@ -1781,6 +1817,9 @@
   "openvibe-sdk/reviews": {
     "createReviewsClient": "function"
   },
+  "openvibe-sdk/routes": {
+    "createRoutes": "function"
+  },
   "openvibe-sdk/run": {
     "RUN_JOB_STATES": "array",
     "createRunClient": "function"
@@ -2033,6 +2072,12 @@
     "onColor": "function",
     "readTheme": "function",
     "seasonOn": "function"
+  },
+  "openvibe-sdk/timed-pieces": {
+    "createCutter": "function",
+    "createPieceWords": "function",
+    "joinWords": "function",
+    "levels": "function"
   },
   "openvibe-sdk/timeline": {
     "createTimelineClient": "function"

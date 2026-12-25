@@ -30,16 +30,47 @@ const FIND_STATUSES = Object.freeze(['confirmed', 'reported', 'disputed']);
 const isObj = (x) => x != null && typeof x === 'object' && !Array.isArray(x);
 const filled = (s) => typeof s === 'string' && s.trim() !== '';
 
+/** The request fields OpenVibe.AI's POST /v1/find reads (server/search/find.js FIELDS), plus stream, which is refused. */
+const FIND_FIELDS = Object.freeze(['url', 'image', 'q', 'profile', 'fields', 'schema', 'agree', 'official_domains', 'sources', 'max_things', 'depth', 'from',
+    'freshness', 'include_domains', 'exclude_domains', 'free_only', 'language', 'region', 'max_cost_usd', 'purpose', 'private', 'stream']);
+
+/**
+ * The request as a plain object, each value read once: its own fields, and any field the server reads that the object
+ * only inherits or hides (a class getter, a non-enumerable property). JSON writes only own enumerable fields, so without
+ * this a max_cost_usd that a check reads could be missing from the body sent, and a paid find would run with no limit.
+ * The image is copied the same way. A function (toJSON among them) is refused: JSON would drop it or let it rewrite the body.
+ */
+function snapshotOf(input) {
+    const body = {};
+    for (const name of Object.keys(input)) body[name] = input[name];
+    for (const name of FIND_FIELDS) {
+        if (Object.hasOwn(body, name)) continue;
+        const value = input[name];
+        if (value !== undefined) body[name] = value;
+    }
+    for (const [name, value] of Object.entries(body)) {
+        if (typeof value === 'function') throw new TypeError(`find: ${name} is a function; pass plain values`);
+    }
+    if (isObj(body.image)) {
+        const image = {};
+        for (const name of Object.keys(body.image)) image[name] = body.image[name];
+        body.image = image;
+    }
+    return body;
+}
+
 /**
  * Checks a find request before it is sent: a url, an image or q (or a mix), an image as exactly one of { url } or
  * { data_url }, q up to 500 characters. q beside a link or a photo is a hint and may be empty, as the server takes it (a
  * form's empty hint box); q alone must say something. A number that is none (NaN, Infinity: a conversion that failed)
  * is refused too: JSON writes it as null, and a spending limit of null is no limit. Everything else is the server's to
- * check. → the input; throws a TypeError.
+ * check. → the request to send: a plain copy (snapshotOf), so what was checked is exactly what JSON writes; throws a
+ * TypeError.
  */
 function checkFindInput(input) {
     if (!isObj(input)) throw new TypeError('find: pass { url, image, q, profile, … }');
-    const { url, image, q, profile } = input;
+    const body = snapshotOf(input);
+    const { url, image, q, profile } = body;
     if (url != null && !filled(url)) throw new TypeError('find: url is a non-empty string');
     if (q != null && (typeof q !== 'string' || q.length > 500)) throw new TypeError('find: q is up to 500 characters');
     if (image != null) {
@@ -49,18 +80,18 @@ function checkFindInput(input) {
     }
     if (url == null && image == null && !filled(q)) throw new TypeError('find: give a url, an image or q');
     if (profile != null && !filled(profile)) throw new TypeError('find: profile is a profile id, like shoe_release');
-    for (const [name, value] of Object.entries(input)) {
+    for (const [name, value] of Object.entries(body)) {
         if (typeof value === 'number' && !Number.isFinite(value)) throw new TypeError(`find: ${name} is not a number (${value})`);
     }
-    if (input.max_cost_usd != null && !(typeof input.max_cost_usd === 'number' && input.max_cost_usd > 0)) throw new TypeError('find: max_cost_usd is a number of dollars above 0');
-    if ('stream' in input) throw new TypeError('find: there is no stream; the whole answer comes at once');
-    return input;
+    if (body.max_cost_usd != null && !(typeof body.max_cost_usd === 'number' && body.max_cost_usd > 0)) throw new TypeError('find: max_cost_usd is a number of dollars above 0');
+    if ('stream' in body) throw new TypeError('find: there is no stream; the whole answer comes at once');
+    return body;
 }
 
 /**
  * Whether this is an answer a page can read without checking each part again: every thing has a name and its facts, every
  * fact its field, value, status and pages, every source its number and address, the gaps are sentences, and the receipt
- * says what it cost. Parts this module does not know are left alone. exchange.find() refuses an answer that is not one.
+ * is Find's (engine 'find'), names the profile it read with and says what it cost. Parts this module does not know are left alone. exchange.find() refuses an answer that is not one.
  */
 function isFindAnswer(answer) {
     const all = (list, ok) => Array.isArray(list) && list.every(ok);
@@ -71,7 +102,8 @@ function isFindAnswer(answer) {
         && all(answer.things, (t) => isObj(t) && filled(t.name) && all(t.facts, fact))
         && all(answer.sources, (s) => isObj(s) && Number.isInteger(s.n) && filled(s.url))
         && all(answer.gaps, (g) => typeof g === 'string')
-        && isObj(answer.receipt) && typeof answer.receipt.cost_usd === 'number' && Number.isFinite(answer.receipt.cost_usd);
+        && isObj(answer.receipt) && answer.receipt.engine === 'find' && filled(answer.receipt.profile)
+        && typeof answer.receipt.cost_usd === 'number' && Number.isFinite(answer.receipt.cost_usd);
 }
 
 /** True when the answer names at least one thing. An answer that names nothing says why in `gaps`. */
@@ -181,11 +213,11 @@ function createFindFake({ answers = { timberland: SONIC_TIMBERLAND, sonic: SONIC
     return {
         calls,
         async find(input) {
-            checkFindInput(input);
-            const { image, ...rest } = input;
+            const asked = checkFindInput(input);
+            const { image, ...rest } = asked;
             calls.push({ ...rest, ...(image ? { image: { given: true } } : {}) });
-            const profile = input.profile || 'any';
-            const hay = `${input.q || ''} ${input.url || ''}`.toLowerCase();
+            const profile = asked.profile || 'any';
+            const hay = `${asked.q || ''} ${asked.url || ''}`.toLowerCase();
             const hit = words.find(([w]) => hay.includes(w));
             const receipt = { engine: 'find', profile, cost_usd: 0, fake: true };
             if (hit) return { ...JSON.parse(JSON.stringify(hit[1])), receipt };

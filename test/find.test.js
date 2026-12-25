@@ -69,7 +69,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     const paidCalls = [];
     let reply;
     const paidFetch = async (url, init) => {
-        paidCalls.push({ url: String(url), method: init.method, redirect: init.redirect });
+        paidCalls.push({ url: String(url), method: init.method, redirect: init.redirect, body: init.body });
         const out = await reply(url, init);
         // A fetch that follows redirects (the default) sends the request again to Location; 'manual' hands back the 3xx.
         if (out.status >= 300 && out.status < 400 && init.redirect !== 'manual' && init.redirect !== 'error') {
@@ -98,13 +98,19 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
         ['a success with things only', () => json(200, { things: [] }), 200],
         ['a success with no receipt', () => json(200, { things: [], sources: [], gaps: [] }), 200],
         ['a success whose receipt has no cost', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find' } }), 200],
-        ['a success whose cost is text', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find', cost_usd: '0.012' } }), 200],
+        ['a success whose cost is text', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find', profile: 'any', cost_usd: '0.012' } }), 200],
+        // The receipt is Find's own and names its profile, as the server always writes it: a page reads receipt.profile.
+        ['a success whose receipt has only a cost', () => json(200, { things: [], sources: [], gaps: [], receipt: { cost_usd: 0 } }), 200],
+        ['a success whose receipt is another engine\'s', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'search', profile: 'any', cost_usd: 0 } }), 200],
+        ['a success whose receipt has no profile', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find', cost_usd: 0 } }), 200],
+        ['a success whose receipt has an empty profile', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find', profile: ' ', cost_usd: 0 } }), 200],
+        ['a success whose profile is no text', () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find', profile: 7, cost_usd: 0 } }), 200],
         // Entries that are not whole: a page reads things[0].name and each fact's pages without looking first.
         ...[['a thing that is null', { things: [null] }], ['a thing without a name', { things: [{ facts: [] }] }], ['a thing without facts', { things: [{ name: 'Boot' }] }],
             ['a fact without its pages', { things: [{ name: 'Boot', facts: [{ field: 'pairs', value: 150, status: 'confirmed' }] }] }],
             ['a source without an address', { sources: [{ n: 1 }] }], ['a gap that is no sentence', { gaps: [null] }]]
-            .map(([what, part]) => [`a success with ${what}`, () => json(200, { things: [], sources: [], gaps: [], receipt: { cost_usd: 0 }, ...part }), 200]),
-        ['a success with gaps that are not a list', () => json(200, { things: [], sources: [], gaps: 'none', receipt: { cost_usd: 0 } }), 200],
+            .map(([what, part]) => [`a success with ${what}`, () => json(200, { things: [], sources: [], gaps: [], receipt: { engine: 'find', profile: 'any', cost_usd: 0 }, ...part }), 200]),
+        ['a success with gaps that are not a list', () => json(200, { things: [], sources: [], gaps: 'none', receipt: { engine: 'find', profile: 'any', cost_usd: 0 } }), 200],
     ];
     for (const [what, answerWith, wantStatus] of uncertain) {
         paidCalls.length = 0;
@@ -138,9 +144,40 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
         await assert.rejects(paid.find({ q: 'boot', ...bad }), TypeError, JSON.stringify(Object.keys(bad)));
     }
     assert.equal(paidCalls.length, 0, 'nothing was sent');
-    const whole = { ...JSON.parse(JSON.stringify(find.FIND_FIXTURES.sonicTimberland)), receipt: { cost_usd: 0.01 } };
+    const whole = { ...JSON.parse(JSON.stringify(find.FIND_FIXTURES.sonicTimberland)), receipt: { engine: 'find', profile: 'shoe_release', cost_usd: 0.01 } };
     reply = () => json(200, whole);
-    assert.equal((await paid.find({ q: 'boot', max_cost_usd: 0.05 })).things[0].facts.length, whole.things[0].facts.length, 'a whole answer passes as it is');
+    const wholeAnswer = await paid.find({ q: 'boot', max_cost_usd: 0.05 });
+    assert.equal(wholeAnswer.things[0].facts.length, whole.things[0].facts.length, 'a whole answer passes as it is');
+    assert.equal(wholeAnswer.receipt.profile.toUpperCase(), 'SHOE_RELEASE', 'an accepted answer\'s receipt names its profile');
+    // The limit that was checked is the limit sent. JSON writes only own enumerable fields and calls toJSON, so a cap a
+    // class getter or a hidden field gives would be dropped (a find with no limit), and a getter could say one thing to the
+    // check and another to JSON. The request is copied once, as read, and that copy is what is checked and sent.
+    class Ask { get q() { return 'boot'; } get max_cost_usd() { return 0.05; } }
+    let reads = 0;
+    const flipping = { q: 'boot', get max_cost_usd() { reads++; return reads === 1 ? 0.05 : 100; } };
+    const hidden = Object.defineProperty({ q: 'boot' }, 'max_cost_usd', { value: 0.05, enumerable: false });
+    const inherited = Object.assign(Object.create({ max_cost_usd: 0.05 }), { q: 'boot' });
+    for (const [what, ask] of [['a class with getters', new Ask()], ['a getter that changes', flipping], ['a hidden field', hidden], ['an inherited field', inherited]]) {
+        paidCalls.length = 0;
+        await paid.find(ask);
+        assert.equal(paidCalls.length, 1, what);
+        assert.deepEqual(JSON.parse(paidCalls[0].body), { q: 'boot', max_cost_usd: 0.05 }, `${what}: the checked cap is in the body sent`);
+    }
+    assert.equal(reads, 1, 'a getter is read once');
+    // A class getter that gives a bad cap is refused like a plain one; a toJSON (which would rewrite the body) is refused.
+    paidCalls.length = 0;
+    class Unlimited { get q() { return 'boot'; } get max_cost_usd() { return NaN; } }
+    await assert.rejects(paid.find(new Unlimited()), TypeError, 'a getter giving NaN');
+    await assert.rejects(paid.find({ q: 'boot', max_cost_usd: 0.05, toJSON: () => ({ q: 'boot' }) }), TypeError, 'a toJSON that drops the cap');
+    await assert.rejects(paid.find({ q: 'boot', image: Object.create({ url: 'https://img.example/a.jpg' }) }), TypeError, 'an image with only inherited fields');
+    assert.equal(paidCalls.length, 0, 'nothing was sent');
+    const plainCopy = find.checkFindInput(new Ask());
+    assert.equal(Object.getPrototypeOf(plainCopy), Object.prototype, 'checkFindInput gives the plain request that is sent');
+    assert.deepEqual(plainCopy, { q: 'boot', max_cost_usd: 0.05 });
+    // The fake checks and records the same copy.
+    const askFake = find.createFindFake();
+    await askFake.find(new Ask());
+    assert.deepEqual(askFake.calls, [{ q: 'boot', max_cost_usd: 0.05 }]);
     paidCalls.length = 0;
     reply = okAnswer;
     assert.deepEqual((await paid.find({ q: 'boot' })).gaps, ['x'], 'a well-formed answer still comes back');
@@ -259,6 +296,10 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     assert.equal(browser.find.factText({ amount: 1e-21, currency: 'USD' }), 'USD 0.000000000000000000001', 'the bundle never shows a tiny amount as 0');
     assert.equal(browser.find.factText({ amount: 1234.25, currency: 'USD' }, 'ar-EG'), `USD ${(1234.25).toLocaleString('ar-EG')}`, 'the bundle writes one kind of digit');
     assert.equal(browser.find.checkFindInput({ url: 'https://shop.example/boot', q: '' }).q, '', 'the bundle takes an empty hint');
+    assert.deepEqual(browser.find.checkFindInput(new Ask()), { q: 'boot', max_cost_usd: 0.05 }, 'the bundle sends the cap a getter gives');
+    assert.equal(browser.find.isFindAnswer({ things: [], sources: [], gaps: [], receipt: { cost_usd: 0 } }), false, 'the bundle wants Find\'s receipt with its profile');
+    assert.equal(esm.isFindAnswer({ things: [], sources: [], gaps: [], receipt: { engine: 'find', cost_usd: 0 } }), false, 'the ESM entry too');
+    assert.equal(find.isFindAnswer({ things: [], sources: [], gaps: [], receipt: { engine: 'find', profile: 'any', cost_usd: 0 } }), true);
 
     console.log('find: ok');
 })().catch((err) => { console.error(err); process.exit(1); });

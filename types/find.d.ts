@@ -91,9 +91,9 @@ export declare const FIND_PROFILES: readonly FindProfile[];
 export declare const FIND_STATUSES: readonly FindStatus[];
 export declare const FIND_FIXTURES: { readonly sonicTimberland: Omit<FindAnswer, 'receipt'> };
 
-/** Checks a request before it is sent; throws a TypeError. */
+/** Checks a request before it is sent → the plain copy that is sent (each field read once, getters and inherited fields included); throws a TypeError. */
 export function checkFindInput<T extends FindRequest>(input: T): T;
-/** Whether every part a page reads is there (names, facts, pages, gaps, the receipt's cost). */
+/** Whether every part a page reads is there (names, facts, pages, gaps, a receipt with engine 'find', its profile and its cost). */
 export function isFindAnswer(answer: unknown): answer is FindAnswer;
 /** True when the answer names at least one thing. */
 export function recognised(answer: FindAnswer | null | undefined): boolean;

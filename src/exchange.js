@@ -667,7 +667,9 @@ function createExchangeClient({
     };
     // A redirect is not followed and an uncertain outcome is not retryable (paid); an answer that is not one is an error.
     // An answer has all four parts the server always sends (isFindAnswer: things, sources, gaps, and the receipt with what it
-    // cost), each entry whole, so a reader of things[0].name, answer.gaps or answer.receipt.cost_usd never meets undefined.
+    // cost), each entry whole and the receipt Find's own with its profile, so a reader of things[0].name, answer.gaps,
+    // answer.receipt.profile or answer.receipt.cost_usd never meets undefined. The body is checkFindInput's plain copy, never
+    // the caller's object: the max_cost_usd that was checked is the one JSON writes, whatever getter or prototype gave it.
     const isRecord = (d) => d != null && typeof d === 'object' && !Array.isArray(d);
     const findProfiles = (d) => isRecord(d) && Array.isArray(d.data) && Array.isArray(d.types);
     const find = async (input, { signal } = {}) => {
