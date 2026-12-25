@@ -40,6 +40,7 @@ const CASES = [
         ['only to, over 30 days from 0', { q: 'a', to: 31 * DAY }], ['limit 0', { q: 'a', limit: 0 }], ['limit 51', { q: 'a', limit: 51 }],
         ['the signal in the query', { q: 'a', signal: new AbortController().signal }], ['a misspelt bound', { q: 'a', from_ms: 0 }],
         ['an unknown option', { q: 'a', cursor: 'abcdefgh' }],
+        ['half a character in q', { q: 'launch \uD83D' }], ['a lone low surrogate in q', { q: '\uDE80 launch' }],
     ].map(([why, opts]) => [`refuses ${why}`, (t) => t.search(opts), () => json(answer)]),
     ['an aborted call', (t) => t.search({ q: 'launch countdown' }, { signal: AbortSignal.abort() }), () => json(answer)],
     ...[

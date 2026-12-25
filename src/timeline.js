@@ -261,6 +261,7 @@ function validSnapshot(data, object) {
 const SEARCH_KINDS = new Set(['transcript', 'sound', 'markers']);
 const SEARCH_MAX_SPAN_MS = 30 * 24 * 60 * 60 * 1000;
 const SEARCH_OPTIONS = new Set(['q', 'kinds', 'from', 'to', 'limit']);
+const BROKEN_TEXT = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 function searchQuery(opts) {
     if (!record(opts)) throw new TypeError('search needs an options object with q');
     // A misplaced signal would never abort, and a misspelt bound (from_ms) would widen the search: refuse both.
@@ -270,6 +271,8 @@ function searchQuery(opts) {
     }
     const q = typeof opts.q === 'string' ? opts.q.trim() : '';
     if (!q || q.length > 120) throw new TypeError('search.q must be 1..120 characters');
+    // A lone surrogate (text cut inside an emoji) is sent as U+FFFD, so Media's answer would name another query.
+    if (BROKEN_TEXT.test(q)) throw new TypeError('search.q must be whole characters (it holds half of one)');
     const query = { q };
     if (opts.kinds !== undefined) {
         const kinds = opts.kinds;
