@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.249.0 — 2026-12-25
+
+- account-data: uncovered() checks how a table is owned, not just its name (#411)
+
 ## 0.248.0 — 2026-12-25
 
 - codes: mission() reads Mission Control (GET /api/v1/me/mission) (#455)
