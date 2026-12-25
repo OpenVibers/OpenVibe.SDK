@@ -53,4 +53,27 @@ for (const bad of ['', 'M0 0 L', 'hello']) assert.equal(path.parse(bad).ok, fals
     const names = [...root.matchAll(/\s([a-zA-Z:-]+)=/g)].map((m) => m[1]);
     assert.strictEqual(new Set(names).size, names.length, `no attribute twice on the root (${root})`);
 }
-console.log('svg: drawings rebuilt from the allowlist, hostile ones refused, path data read absolute, one namespace');
+// 12-24: any root attribute named twice (a model's width="128" ... width="64", or fill and FILL) came out twice too, the
+// same broken picture as the namespace. Every tag the cleaner writes names each attribute once, xmlns exactly once.
+{
+    const once = (svg) => {
+        for (const [tag, name] of svg.matchAll(/<([a-zA-Z]+)((?:[^>"]|"[^"]*")*)>/g).map((m) => [m[0], m[1]])) {
+            const names = [...tag.matchAll(/\s([a-zA-Z_:][\w:.-]*)="/g)].map((m) => m[1].toLowerCase());
+            assert.strictEqual(new Set(names).size, names.length, `no attribute twice on <${name}> (${tag})`);
+        }
+        assert.strictEqual((svg.match(/\sxmlns="/g) || []).length, 1, `xmlns once (${svg.slice(0, 120)})`);
+    };
+    for (const drawing of [
+        '<svg viewBox="0 0 128 128" width="128" width="64"><rect width="128" height="128"/></svg>',
+        '<svg viewBox="0 0 128 128" Width="128" width="64" FILL="#000" fill="#16a34a"><rect width="1" height="1"/></svg>',
+        '<svg XMLNS="http://www.w3.org/2000/svg" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" style="fill:#000" style="fill:#fff"><rect width="1" height="1" width="2"/></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" viewBox="0 0 128 128" height="9" height="128"><g fill="#f00" FILL="#0f0"><circle cx="1" cy="1" r="1"/></g></svg>',
+    ]) {
+        const r = sanitize(drawing);
+        assert.ok(r.ok, JSON.stringify(r));
+        once(r.svg);
+    }
+    const last = sanitize('<svg viewBox="0 0 128 128" width="128" fill="#000" width="64"><rect width="1" height="1"/></svg>').svg;
+    assert.match(last, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 128 128" width="64" fill="#000">/, `the last value, in the first place, as on every other element (${last})`);
+}
+console.log('svg: drawings rebuilt from the allowlist, hostile ones refused, path data read absolute, one namespace, each attribute once');
