@@ -25,7 +25,9 @@
  *   table    the table (a plain lower-case identifier)
  *   subject  the column naming the person
  *   value    usr_… → what that column stores (default: the id itself); may return an array of forms
- *   file     the export file name (default '<table>.json'); null leaves the table out of the export
+ *   file     the export file name (default '<table>.json', or '<table>.<subject>.json' for each of a table's entries
+ *            when more than one of them takes the default: a table with two person roles has an entry per role, each
+ *            its own file; an entry with its own file or null does not count); null leaves the entry out of the export
  *   columns  the exported columns. List them when a table holds anything that is not the person's to read (a token,
  *            a secret, someone else's private note). columns: 'all' exports the whole row on purpose. Left out, the
  *            whole row is exported too (the old default), unless the service passes requireColumns: true, which
@@ -75,13 +77,21 @@
  * resource, status, latency_ms) and erased by anonymizing (subject NULL, the sample kept, counted as a tombstone). A
  * service that lists telemetry_samples itself keeps its own entry.
  *
- * uncovered(db, { tables, taskKeyed, exempt }) lists the tables in the current schema with a person-shaped column
- * (subject, owner, created_by, user_id, person) that none of `tables`, the telemetry handling above, `taskKeyed` or
- * `exempt` (table → why) covers. A service's test asserts the list is empty, so a new table with a person column
- * fails CI until it is covered or exempted with a reason. A table the service's own code exports and erases (extraExport,
- * extraErase) is listed in `tables` as { table, handles: [<owner column>, …] }, and covers the table only while the
- * table has every column it names and names every person column the table has. A bare name ('t' or { table: 't' }) is
- * refused: up to 0.238.0 it covered the whole table by its name alone, so a new owner column added later stayed green.
+ * uncovered(db, { tables, taskKeyed, exempt }) lists the tables in the current schema with a person column (subject,
+ * subject_id, owner, owner_id, created_by, updated_by, user_id, person, person_id, author, author_id, account_id) that
+ * is not covered by how the table is owned: a table map entry for that column, the owner columns the service's own
+ * code handles ({ table, handles: [...] } in `tables`), a task child whose foreign key leads to an owned table and
+ * deletes with it (ON DELETE CASCADE), the telemetry handling above, or an exemption ('table' or 'table.column' → why).
+ * A service's test asserts the list is empty, so a new table with a person column, a second person role or a task link
+ * the schema does not prove fails CI until it is covered or exempted with a reason.
+ * A bare name in taskKeyed is refused (up to 0.236.0 it covered any table by its name alone): a caller taking a newer
+ * pin moves each one to { table, key, parent }, to `tables` as { table, handles: [<owner column>, …] } (the service's
+ * own export and erase handle it), or to `exempt` with the reason. A bare name in `tables` ('t' or { table: 't' }) is
+ * refused too (up to 0.248.0 it covered the whole table by its name alone, so an owner column added later or one the
+ * code no longer finds stayed green): a handled table names the owner columns its extraExport/extraErase export and
+ * erase by, and covers only those, only while the table has each of them. Export and erase are unchanged for every
+ * table map createAccountData accepted before (in any order of its entries); a table with two or more entries taking
+ * the default file, which it refused (they all took '<table>.json'), now exports one file per role.
  */
 const { parseDelivery } = require('./events');
 const { createServiceTokenClient } = require('./auth/tokens');
@@ -106,8 +116,14 @@ const SORTABLE_TYPES = new Set([
 /** The telemetry table openvibe-sdk/telemetry writes, and the sample fields a person may read (not `subject`). */
 const TELEMETRY_TABLE = 'telemetry_samples';
 const TELEMETRY_COLUMNS = Object.freeze(['at', 'service', 'operation', 'resource', 'status', 'latency_ms']);
-/** The columns that name a person; uncovered() looks for a table carrying any of them. */
-const PERSON_COLUMNS = Object.freeze(['subject', 'owner', 'created_by', 'user_id', 'person']);
+/**
+ * The columns that name a person; uncovered() wants every one a table carries covered. The common forms only: a
+ * column the list does not name (buyer_id, seller_id) is still covered by a table map entry that names it.
+ */
+const PERSON_COLUMNS = Object.freeze([
+    'subject', 'subject_id', 'owner', 'owner_id', 'created_by', 'updated_by', 'user_id', 'person', 'person_id',
+    'author', 'author_id', 'account_id',
+]);
 
 const ACCOUNT_DATA_SCHEMA = `CREATE TABLE IF NOT EXISTS account_data_events (
     id TEXT PRIMARY KEY,
@@ -125,15 +141,30 @@ function ident(name, what) {
 
 function normaliseTables(tables, requireColumns) {
     if (!Array.isArray(tables)) throw new TypeError('openvibe-sdk/account-data: tables must be an array');
-    const files = new Set();
+    // A table with two person roles (buyer_id and seller_id) has an entry per role, as uncovered() asks. When two or
+    // more of a table's entries take the default file, each of those takes '<table>.<subject>.json', so they never
+    // share a name. Only those entries count: an entry with its own file or file: null is not one, so a table map
+    // accepted before (at most one default per table) keeps '<table>.json' whatever the order of its entries.
+    const implicitOf = (t) => t.file !== null && !t.file; // what `t.file || <default>` always fell back on
+    const defaults = new Map(); // table → how many of its entries take the default file
+    for (const t of tables) if (t && typeof t.table === 'string' && implicitOf(t)) defaults.set(t.table, (defaults.get(t.table) || 0) + 1);
+    const files = new Map(); // file → the entry that exports to it
     return tables.map((t) => {
-        const table = ident(t.table, 'table');
+        const table = ident(t && t.table, 'table');
         const subject = ident(t.subject, `${table}: subject column`);
-        const file = t.file === null ? null : (t.file || `${table}.json`);
+        const implicit = implicitOf(t);
+        const file = t.file === null ? null : (implicit ? (defaults.get(table) > 1 ? `${table}.${subject}.json` : `${table}.json`) : t.file);
         if (file !== null) {
-            if (!FILE_RE.test(file)) throw new TypeError(`openvibe-sdk/account-data: ${table}: file "${file}" must be a flat name ending in .json`);
-            if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file}`);
-            files.add(file);
+            if (!FILE_RE.test(file)) {
+                throw new TypeError(`openvibe-sdk/account-data: ${table}: file "${file}" must be a flat name ending in .json${implicit ? ' (the default; give the entry a file)' : ''}`);
+            }
+            // A per-role default joins the part's truncated list when the rows are cut or left out, and that list takes
+            // names of at most MAX_NAME characters: a longer one would make every export part refused, so it is refused here.
+            if (implicit && defaults.get(table) > 1 && file.length > MAX_NAME) {
+                throw new TypeError(`openvibe-sdk/account-data: ${table}: the default file "${file}" is longer than ${MAX_NAME} characters, the longest name an export part's truncated list takes; give the entry a file`);
+            }
+            if (files.has(file)) throw new TypeError(`openvibe-sdk/account-data: two tables export to ${file} (${files.get(file)} and ${table}.${subject}); give each its own file`);
+            files.set(file, `${table}.${subject}`);
         }
         // Leaving `columns` out opts into the whole row (refused with requireColumns), and 'all' asks for it by name. A
         // present key that is neither 'all' nor a non-empty list (null, undefined, an empty list, another string) is a
@@ -482,72 +513,51 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
  * The tables in the current schema that name a person but that no account-data table map covers: the guard that
  * makes a forgotten table fail a service's test instead of being found five deletion stages later.
  *
- *   assert.deepEqual(await uncovered(db, { tables: accountData.tables, taskKeyed: ['scan_tasks'],
- *       exempt: { account_data_events: 'the ledger of requests itself' } }), []);
+ *   assert.deepEqual(await uncovered(db, {
+ *       tables: accountData.tables,
+ *       taskKeyed: [{ table: 'scan_results', key: 'task_id', parent: 'scan_tasks' }],
+ *       exempt: { account_data_events: 'the ledger of requests itself', 'trades.broker': 'a service id, never a person' },
+ *   }), []);
  *
- * `tables` is the service's table map (its entries, { table, subject }) plus the tables its own code handles, each as
- * { table, handles: ['owner', 'created_by'] }: the owner columns its extraExport/extraErase export and erase by. A
- * handled table is covered only when it has every column in `handles` (a misspelt or dropped column is reported) and
- * every person column it has is in `handles` (a person column added later is reported until the code handles it and
- * says so). A table not made yet is never reported. A bare name, 'notes' or { table: 'notes' }, throws: it said
- * nothing about which columns anyone handles. `taskKeyed` names tables whose person column is a task's key and whose
- * rows go with the task, not the account. `exempt` is table → why; every exemption needs a reason.
- * `telemetry_samples` is covered by createAccountData itself, so it need not be listed. A table with any of the person
- * columns (subject, owner, created_by, user_id, person) and no cover is returned, sorted by name.
+ * It checks how a table is owned, not only its name. Every person column (PERSON_COLUMNS) of a table must be covered:
+ *   - a table map entry { table, subject } covers its subject column, and only when the table has that column; a
+ *     table with two person roles (buyer_id and seller_id) needs an entry for each, and an entry whose subject column
+ *     is not in the table (registered under the wrong owner) reports the table;
+ *   - a table the service's own code exports and erases (extraExport/extraErase) is { table, handles: ['owner',
+ *     'created_by'] } in `tables`: the owner columns that code finds a person's rows by. It covers those columns, and
+ *     only when the table has each of them (a misspelt, renamed or dropped column reports the table); a person column
+ *     it does not name (one added later) is reported until the code handles it and the entry names it, a table map
+ *     entry covers it or it is exempted. A column outside PERSON_COLUMNS (buyer_id) is accepted once the table has it.
+ *     A bare name ('t' or { table: 't' } with neither subject nor handles) throws: it said nothing about which columns
+ *     anyone handles (up to 0.248.0 it covered the whole table by its name alone), and so does an empty or malformed
+ *     `handles` or an entry with both subject and handles;
+ *   - a task child { table, key, parent } covers its `key` column (a task's key, not a person) only when the schema has
+ *     a foreign key from table(key) to `parent` declared ON DELETE CASCADE, and `parent` is owned: a table map entry
+ *     with its subject column, a handled table with every column it names, or a task child that is verified the same
+ *     way. The cascade is what proves the child's rows go when the parent's are erased: with NO ACTION or RESTRICT the
+ *     erase fails on them, with SET NULL or SET DEFAULT they stay behind, detached. A child whose rows the service's
+ *     own erase removes is a handled table in `tables` instead, { table, handles: [<the columns its erase goes by>] }.
+ *     A declared link that does not hold reports the table.
+ *     A bare name in `taskKeyed` is refused: it proved nothing (before this version it covered any table by name);
+ *   - `exempt` maps 'table' (the whole table) or 'table.column' (one column, e.g. an opaque service role) to the
+ *     reason, and every exemption needs one.
+ * `telemetry_samples` is covered by createAccountData itself. A table not made yet is never reported. The result is
+ * the reported tables, sorted by name.
  */
 async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) {
     if (!db || typeof db.many !== 'function') throw new TypeError('openvibe-sdk/account-data: uncovered needs an openvibe-sdk/db handle');
-    const rows = await db.many(`SELECT DISTINCT c.table_name AS table
-        FROM information_schema.columns c
-        JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-        WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE' AND c.column_name = ANY($1::text[])
-        ORDER BY c.table_name`, [[...PERSON_COLUMNS]]);
-    const covered = new Set([TELEMETRY_TABLE]);
-    const add = (list, what) => {
-        if (!Array.isArray(list)) throw new TypeError(`openvibe-sdk/account-data: uncovered: ${what} must be an array`);
-        for (const entry of list) covered.add(ident(typeof entry === 'string' ? entry : entry && entry.table, `${what} entry`));
-    };
-    const handled = handledTables(tables);
-    add(Array.isArray(tables) ? tables.filter((entry) => !handled.has(entry && entry.table)) : tables, 'tables');
-    add(taskKeyed, 'taskKeyed');
+    const must = (list, what) => { if (!Array.isArray(list)) throw new TypeError(`openvibe-sdk/account-data: uncovered: ${what} must be an array`); };
+    must(tables, 'tables');
+    must(taskKeyed, 'taskKeyed');
     if (!exempt || typeof exempt !== 'object' || Array.isArray(exempt)) throw new TypeError('openvibe-sdk/account-data: uncovered: exempt must be a table → reason object');
-    for (const [table, reason] of Object.entries(exempt)) {
-        ident(table, 'exempt table');
-        if (typeof reason !== 'string' || !reason.trim()) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${table}" needs a reason`);
-        covered.add(table);
-    }
-    const reported = new Set(rows.map((r) => r.table).filter((table) => !covered.has(table) && !handled.has(table)));
-    if (handled.size) {
-        const schema = new Map(); // a handled table that exists → its columns
-        for (const r of await db.many(`SELECT table_name AS table, column_name AS column FROM information_schema.columns
-            WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`, [[...handled.keys()]])) {
-            if (!schema.has(r.table)) schema.set(r.table, new Set());
-            schema.get(r.table).add(r.column);
-        }
-        for (const [table, says] of handled) {
-            const has = schema.get(table);
-            if (!has) continue; // not made yet
-            const missing = [...says].some((c) => !has.has(c)); // the code handles a column the table no longer has
-            const unsaid = PERSON_COLUMNS.some((c) => has.has(c) && !says.has(c)); // a person column nobody said it handles
-            if (missing || unsaid) reported.add(table);
-        }
-    }
-    return [...reported].sort();
-}
 
-/**
- * The `tables` entries uncovered() reads as the service's own code: table → the owner columns it says it handles (with
- * the subject of any table map entry for the same table). Other table map entries ({ table, subject }) are left to the
- * caller; a bare name, an empty or malformed list, or an entry that is both throws.
- */
-function handledTables(tables) {
-    const handled = new Map();
-    const owners = []; // [table, subject] of the table map entries
-    if (!Array.isArray(tables)) return handled;
+    const whole = new Set([TELEMETRY_TABLE]); // covered as a whole: telemetry, exempt tables
+    const owners = []; // { table, subject }: a table map entry
+    const handled = new Map(); // table → Set of the owner columns the service's own code handles
     for (const entry of tables) {
-        const isObject = entry && typeof entry === 'object';
+        const isObject = !!entry && typeof entry === 'object';
         const table = ident(isObject ? entry.table : entry, 'tables entry');
-        if (isObject && entry.handles === undefined && entry.subject != null) { owners.push([table, String(entry.subject)]); continue; }
+        if (isObject && entry.handles === undefined && entry.subject != null) { owners.push({ table, subject: ident(entry.subject, `${table}: subject column`) }); continue; }
         if (!isObject || entry.handles === undefined) {
             throw new TypeError(`openvibe-sdk/account-data: uncovered: tables entry "${table}" is a bare name; say which owner columns the service's own code handles, { table: '${table}', handles: ['owner'] }, or exempt it with the reason`);
         }
@@ -557,9 +567,84 @@ function handledTables(tables) {
         for (const c of entry.handles) says.add(ident(c, `${table}: handles column`));
         handled.set(table, says);
     }
-    // A handled table that also has a table map entry: the entry's subject column is said too.
-    for (const [table, subject] of owners) if (handled.has(table)) handled.get(table).add(subject);
-    return handled;
+    const links = taskKeyed.map((entry) => {
+        if (!entry || typeof entry !== 'object') {
+            throw new TypeError(`openvibe-sdk/account-data: uncovered: taskKeyed "${entry}" needs { table, key, parent }: the task-key column and the owned table it references. A table the service's own export and erase handle moves to tables: [{ table: '${entry}', handles: ['owner'] }] (the columns it goes by); one left out on purpose moves to exempt with the reason`);
+        }
+        const table = ident(entry.table, 'taskKeyed table');
+        return { table, key: ident(entry.key, `taskKeyed ${table}: key column`), parent: ident(entry.parent, `taskKeyed ${table}: parent table`) };
+    });
+    const exemptTables = new Set();
+    const exemptColumns = new Map(); // table → Set of columns
+    for (const [name, reason] of Object.entries(exempt)) {
+        const [table, column, extra] = name.split('.');
+        ident(table, 'exempt table');
+        if (column !== undefined) ident(column, `exempt ${table}: column`);
+        if (extra !== undefined) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${name}" is 'table' or 'table.column'`);
+        if (typeof reason !== 'string' || !reason.trim()) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${name}" needs a reason`);
+        if (column === undefined) { whole.add(table); exemptTables.add(table); } else exemptColumns.set(table, (exemptColumns.get(table) || new Set()).add(column));
+    }
+
+    const schema = new Map(); // table → Set of columns, base tables of the current schema
+    for (const r of await db.many(`SELECT c.table_name AS table, c.column_name AS column
+        FROM information_schema.columns c
+        JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+        WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'`)) {
+        if (!schema.has(r.table)) schema.set(r.table, new Set());
+        schema.get(r.table).add(r.column);
+    }
+    // Only a link that deletes with its parent (ON DELETE CASCADE) proves the child's lifecycle.
+    const foreign = new Set((await db.many(`SELECT cl.relname AS table, a.attname AS column, p.relname AS parent
+        FROM pg_constraint con
+        JOIN pg_class cl ON cl.oid = con.conrelid
+        JOIN pg_class p ON p.oid = con.confrelid
+        JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+        WHERE con.contype = 'f' AND con.confdeltype = 'c' AND array_length(con.conkey, 1) = 1
+          AND cl.relnamespace = current_schema()::regnamespace AND p.relnamespace = cl.relnamespace`))
+        .map((r) => `${r.table}.${r.column}>${r.parent}`));
+
+    const has = (table, column) => schema.has(table) && schema.get(table).has(column);
+    const reported = new Set();
+    const covering = new Map(); // table → Set of covered columns
+    const cover = (table, column) => covering.set(table, (covering.get(table) || new Set()).add(column));
+    for (const o of owners) {
+        if (!schema.has(o.table)) continue; // not made yet
+        if (has(o.table, o.subject)) cover(o.table, o.subject);
+        else reported.add(o.table); // registered under an owner column the table does not have
+    }
+    // A handled table: the code goes by columns the table must still have; each one it has is covered.
+    const handledOk = (table) => handled.has(table) && schema.has(table) && [...handled.get(table)].every((c) => has(table, c));
+    for (const [table, says] of handled) {
+        if (!schema.has(table)) continue; // not made yet
+        if (handledOk(table)) for (const c of says) cover(table, c);
+        else reported.add(table); // the code handles a column the table no longer has (or never had)
+    }
+    // A task child holds when its foreign key is real and cascades, and its parent is owned; a chain resolves the parent first. An
+    // exempt table owns nothing, so a child of one never holds.
+    const owned = (table) => owners.some((o) => o.table === table && has(table, o.subject)) || handledOk(table)
+        || (whole.has(table) && schema.has(table) && !exemptTables.has(table));
+    const held = new Set(); // the links that hold
+    const childOf = new Set(); // the tables with a link that holds
+    for (let changed = true; changed;) {
+        changed = false;
+        for (const l of links) {
+            if (held.has(l) || !foreign.has(`${l.table}.${l.key}>${l.parent}`)) continue;
+            if (owned(l.parent) || (l.parent !== l.table && childOf.has(l.parent))) { held.add(l); childOf.add(l.table); changed = true; }
+        }
+    }
+    for (const l of links) {
+        if (!schema.has(l.table)) continue; // not made yet
+        if (held.has(l)) cover(l.table, l.key);
+        else reported.add(l.table); // a declared link the schema does not prove
+    }
+
+    for (const [table, columns] of schema) {
+        if (whole.has(table) || reported.has(table)) continue;
+        const done = covering.get(table) || new Set();
+        const skip = exemptColumns.get(table) || new Set();
+        if ([...columns].some((c) => PERSON_COLUMNS.includes(c) && !done.has(c) && !skip.has(c))) reported.add(table);
+    }
+    return [...reported].sort();
 }
 
 /**
