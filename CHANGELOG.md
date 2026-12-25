@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.246.0 — 2026-12-24
+
+- job-inputs and timed-pieces: sound outside the job row, cut on silence, cached by hash (#438)
+
 ## 0.245.0 — 2026-12-24
 
 - SDK timeline: at() and search() accept only the answer to the question asked (#439)

@@ -8,12 +8,12 @@
 **Install and test:** `npm ci && npm test` (Node 20 or newer)
 
 ```bash
-npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/v0.245.0
+npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/v0.246.0
 ```
 
 > Supported browser and server clients for the OpenVibe platform.
 
-**Status:** alpha, v0.245.0 (the five 1.0 core entries — `core`, `auth`, `events`, `db` and `media` — are frozen: their exported names change only with a major release; roadmap Wave 2; developer apps from Wave 20; Media objects v2 from Wave 4; the Tools platform API; Search, Chat, AI, Vision and consent clients; sign-in with recovery and a client health check). Every release is tagged (see [CHANGELOG.md](CHANGELOG.md)). Tested against local stub servers and the built-in mock platform only, never against the live platform. Services pin release tags; each repository's `STATUS.json` names the one it uses.
+**Status:** alpha, v0.246.0 (the five 1.0 core entries — `core`, `auth`, `events`, `db` and `media` — are frozen: their exported names change only with a major release; roadmap Wave 2; developer apps from Wave 20; Media objects v2 from Wave 4; the Tools platform API; Search, Chat, AI, Vision and consent clients; sign-in with recovery and a client health check). Every release is tagged (see [CHANGELOG.md](CHANGELOG.md)). Tested against local stub servers and the built-in mock platform only, never against the live platform. Services pin release tags; each repository's `STATUS.json` names the one it uses.
 **Plan:** OpenVibe End-to-End Realignment & Implementation Plan, revision 3 (20 Sep 2026), §3.2; roadmap §30.  
 **License:** MIT ([LICENSE](LICENSE)). This package is a library that apps outside the network embed, so it uses MIT. The OpenVibe services themselves stay AGPL-3.0.
 
@@ -22,7 +22,7 @@ npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags
 After v0.97.1 is tagged:
 
 ```bash
-npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/v0.245.0
+npm install https://codeload.github.com/OpenVibers/OpenVibe.SDK/tar.gz/refs/tags/v0.246.0
 ```
 
 It has no runtime dependencies. It needs Node ≥ 20, or any browser with `fetch`, Web Crypto and `TextDecoder`. There is no build step. The package is CommonJS with ESM entry points (`import` works). Each subpath has its own `.d.ts`. For a page with no bundler, `browser/openvibe-sdk.mjs` is one self-contained ES module of the browser-safe subpaths (see [Browser without a bundler](#browser-without-a-bundler)). It does not depend on `openvibe-contracts` at runtime: it copies the contract types it uses (from the temporary Contracts sharing branch, a devDependency the tests check them against).
@@ -272,7 +272,7 @@ Until OpenVibe.Tools serves the gateway facade (Tools S6), point the jobs client
 | `openvibe-sdk/actor` | server | `createActorClient(client)`: OpenVibe.Actor. `agents.list()` and `route({task, mode})` (a dry run) are public. `tasks.create({task, mode, budget, agent, idempotency_key, webhooks})` (retried only with an idempotency_key; `webhook_secret` comes back once), `tasks.list/get/cancel`, `tasks.events(id, {lastEventId})` (SSE until the task ends). A person's own agents: `me.agents.list/create/get/update/remove/run/runs` and `me.agents.memory.list/add/update/remove/clear`. Audience `openvibe.actor` |
 | `openvibe-sdk/frames` | both | `createFramesClient(client, objectId)` / `client.frames(objectId)`: Media on-demand frames for one canonical video object — `at(at_ms)`, `image(at_ms, {format})` (WebP/JPEG/AVIF bytes, `jpg` accepted for `jpeg`), `strip({from_ms,to_ms,limit})`, `search({query,from_ms,to_ms,limit,cursor})`; elapsed object time only, with contract response, image MIME and JSON error-code checks. |
 | `openvibe-sdk/transcript` | both | `createTranscriptClient(client, objectId)` / `client.transcript(objectId)`: Media transcripts and sound events for one canonical object — `get()`, `captions('vtt'|'srt')`, `translation(lang)`, `translatedCaptions(lang, 'vtt'|'srt')`, `audioEvents()`; response shape and object-id checks. |
-| `openvibe-sdk/timeline` | both | `createTimelineClient(client, objectId)` / `client.timeline(objectId)`: Media's canonical object timeline (`media.timeline@1`) — `get()`/`snapshot()`, `hls()`, `storyboard()`, and creator `markers.set(id, {at_ms, kind})` / `markers.remove(id)` for highlight, chapter and restart markers; response shape, object-id and marker checks. |
+| `openvibe-sdk/timeline` | both | `createTimelineClient(client, objectId)` / `client.timeline(objectId)`: Media's canonical object timeline (`media.timeline@1`) — `get()`/`snapshot()`, `hls()`, `storyboard()`, creator `markers.set(id, {at_ms, kind})` / `markers.remove(id)` for highlight, chapter and restart markers, and `search({q, kinds, from, to, limit}, {signal})` over transcript text, sound events and markers (a window of at most 30 days; any other option is refused); response shape, object-id and marker checks. The browser build has the same methods and checks. |
 | `openvibe-sdk/media` | both | `client.media(objectId)`: the unified per-object Media facade for one canonical object — `{ objectId, timeline, frames, transcript }`, where `timeline` is `client.timeline(objectId)`, `frames` is `client.frames(objectId)`, and `transcript` is `client.transcript(objectId)`; frozen and validated by the same clients. `OpenVibeClient.media` is a required member in `types/core.d.ts` (since 0.238.0, #376): a hand-written `OpenVibeClient` test double adds a `media(objectId)` member. |
 | `openvibe-sdk/job-inputs` | server | `createJobInputs({ valkey })`: a job's big inputs (a piece of sound) outside the job row — `put(bytes, { scope, type })` → `{ ref, sha256, bytes, type, expires_at }`, `open(input, { scope })` (hash and size checked; `job_input.gone` when expired, removed or another caller's), `remove(input, { scope })`; 2 h at most, a byte limit per caller; `identity(args, ended)` compares repeated jobs by hash, never ref. See [docs/job-inputs.md](docs/job-inputs.md). |
 | `openvibe-sdk/timed-pieces` | server | `createCutter()` cuts sound into 6–14 s pieces that end in a pause (0.5 s overlap when none comes), `levels(pcm16)`, `joinWords(pieces)` keeps each overlap word once, `createPieceWords({ run, valkey })` caches words 7 days by sha256 + model + language + options and answers a silent piece with no run. See [docs/job-inputs.md](docs/job-inputs.md). |
@@ -890,5 +890,5 @@ like. Upload and write calls require a person's Network token. Gallery reads are
 public. Resumable completion and likes are idempotent; creation is not retried.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.495.0
+- openvibe-contracts: v0.498.0
 <!-- versions:end -->

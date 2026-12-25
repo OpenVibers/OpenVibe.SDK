@@ -174,6 +174,38 @@ export interface TimelineSearchResult {
     truncated: boolean;
 }
 
+export type TimelineSignalKind = 'speech' | 'sound' | 'markers';
+
+/** One bucket of the half-open window [from_ms, to_ms): speech is the covered fraction (0..1), sound and markers count. */
+export interface TimelineSignalBucket {
+    from_ms: number;
+    to_ms: number;
+    value: number;
+}
+
+export type TimelineSignalTrack =
+    | { kind: 'speech'; available: true; values: TimelineSignalBucket[] }
+    | { kind: 'sound' | 'markers'; available: true; values: TimelineSignalBucket[] }
+    | { kind: 'speech' | 'sound'; available: false; reason: 'transcript_disabled' | 'transcript_missing' | 'transcript_unavailable'; values: [] };
+
+/** media.timeline-signals-query@1: the abort signal goes in the second argument. */
+export interface TimelineSignalsQuery {
+    kinds?: TimelineSignalKind[];
+    from_ms?: number;
+    to_ms?: number;
+    bucket_ms?: number;
+}
+
+/** media.timeline-signals@1 */
+export interface TimelineSignalsResult {
+    object_id: string;
+    revision: number;
+    from_ms: number;
+    to_ms: number;
+    bucket_ms: number;
+    tracks: TimelineSignalTrack[];
+}
+
 export interface TimelineClient {
     readonly objectId: string;
     get(opts?: { signal?: AbortSignal }): Promise<TimelineSnapshot>;
@@ -185,6 +217,7 @@ export interface TimelineClient {
     at(time: number | string | Date, opts?: { signal?: AbortSignal }): Promise<TimelineAtResult>;
     markers: TimelineMarkersClient;
     search(opts: { q: string; kinds?: TimelineSearchKind[]; from?: number; to?: number; limit?: number }, callOpts?: { signal?: AbortSignal }): Promise<TimelineSearchResult>;
+    signals(query?: TimelineSignalsQuery, callOpts?: { signal?: AbortSignal }): Promise<TimelineSignalsResult>;
 }
 
 export declare function createTimelineClient(client: OpenVibeClient, sourceId: string): TimelineClient;

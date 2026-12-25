@@ -157,7 +157,7 @@ function createLiveClient(client, { baseUrl } = {}) {
     };
     const broadcastCall = ({ method = 'GET', ...opts }) => call({ ...opts, method, service: 'media', audience: 'openvibe.media', baseUrl: undefined });
     const signalKinds = new Set(['speech', 'sound', 'markers']);
-    const signalQuery = ({ kinds, from, to, bucket_ms } = {}) => {
+    const signalQuery = ({ kinds, from, to, from_ms, to_ms, bucket_ms } = {}) => {
         const q = {};
         if (kinds !== undefined && kinds !== null) {
             const list = (Array.isArray(kinds) ? kinds : String(kinds).split(',')).map((k) => String(k).trim()).filter(Boolean);
@@ -171,10 +171,12 @@ function createLiveClient(client, { baseUrl } = {}) {
             if (!Number.isSafeInteger(value) || value < min) throw new TypeError(`live.broadcasts.signals: ${name} must be an integer >= ${min}`);
             q[name] = value;
         };
-        int('from', from, 0);
-        int('to', to, 0);
+        // media.timeline-signals-query@1 names the window from_ms/to_ms; from/to stay accepted as input.
+        if ((from != null && from_ms != null) || (to != null && to_ms != null)) throw new TypeError('live.broadcasts.signals: pass from_ms/to_ms or from/to, not both');
+        int('from_ms', from_ms ?? from, 0);
+        int('to_ms', to_ms ?? to, 1);
         int('bucket_ms', bucket_ms, 1000);
-        if (from != null && to != null && to <= from) throw new TypeError('live.broadcasts.signals: to must be greater than from');
+        if (q.from_ms !== undefined && q.to_ms !== undefined && q.to_ms <= q.from_ms) throw new TypeError('live.broadcasts.signals: to must be greater than from');
         return q;
     };
     /** One canonical broadcast for the signed-in person: sealed parts, gaps, revision and state (owner). */
@@ -190,9 +192,9 @@ function createLiveClient(client, { baseUrl } = {}) {
         /** Interruption health for one broadcast: count, total/longest gap and causes (owner). */
         health: (objectId, { signal } = {}) => broadcastCall({ path: `/api/v1/broadcasts/${enc(broadcastId(objectId))}/health`, signal }),
         /** Downsampled timeline signal tracks (speech, sound, markers) for one broadcast. */
-        signals: (objectId, { kinds, from, to, bucket_ms, signal } = {}) => broadcastCall({
+        signals: (objectId, { kinds, from, to, from_ms, to_ms, bucket_ms, signal } = {}) => broadcastCall({
             path: `/api/v1/timelines/${enc(broadcastId(objectId))}/signals`,
-            query: signalQuery({ kinds, from, to, bucket_ms }), signal,
+            query: signalQuery({ kinds, from, to, from_ms, to_ms, bucket_ms }), signal,
         }),
     };
 
