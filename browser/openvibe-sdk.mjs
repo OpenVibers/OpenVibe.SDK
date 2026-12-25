@@ -9649,10 +9649,18 @@ const FIND_FIELDS = Object.freeze(['url', 'image', 'q', 'profile', 'fields', 'sc
  * only inherits or hides (a class getter, a non-enumerable property). JSON writes only own enumerable fields, so without
  * this a max_cost_usd that a check reads could be missing from the body sent, and a paid find would run with no limit.
  * The image is copied the same way. A function (toJSON among them) is refused: JSON would drop it or let it rewrite the body.
+ * An own __proto__ key (JSON.parse of a form or a forwarded body makes one) is refused: copied, it would become the copy's
+ * prototype, so the check would read a cap or a url that JSON then leaves out of the body sent.
  */
+function ownKeys(object, what) {
+    const keys = Object.keys(object);
+    if (keys.includes('__proto__')) throw new TypeError(`find: ${what}__proto__ is not a field`);
+    return keys;
+}
+
 function snapshotOf(input) {
     const body = {};
-    for (const name of Object.keys(input)) body[name] = input[name];
+    for (const name of ownKeys(input, '')) body[name] = input[name];
     for (const name of FIND_FIELDS) {
         if (Object.hasOwn(body, name)) continue;
         const value = input[name];
@@ -9663,7 +9671,7 @@ function snapshotOf(input) {
     }
     if (isObj(body.image)) {
         const image = {};
-        for (const name of Object.keys(body.image)) image[name] = body.image[name];
+        for (const name of ownKeys(body.image, 'image.')) image[name] = body.image[name];
         body.image = image;
     }
     return body;

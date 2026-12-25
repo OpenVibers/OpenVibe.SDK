@@ -171,6 +171,29 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     await assert.rejects(paid.find({ q: 'boot', max_cost_usd: 0.05, toJSON: () => ({ q: 'boot' }) }), TypeError, 'a toJSON that drops the cap');
     await assert.rejects(paid.find({ q: 'boot', image: Object.create({ url: 'https://img.example/a.jpg' }) }), TypeError, 'an image with only inherited fields');
     assert.equal(paidCalls.length, 0, 'nothing was sent');
+    // An own __proto__ key (JSON.parse of a forwarded body or form makes one) would become the copy's prototype: the check
+    // would read its cap or url, and JSON would send the request without them (a paid find with no limit). Refused, unsent.
+    const protoAsks = [['a cap under __proto__', '{"q":"boot","__proto__":{"max_cost_usd":0.05}}'], ['a url under __proto__', '{"__proto__":{"url":"https://shop.example/boot"}}'],
+        ['an image with __proto__ beside its url', '{"q":"boot","image":{"url":"https://img.example/a.jpg","__proto__":{"data_url":"data:,"}}}']];
+    for (const [what, raw] of protoAsks) {
+        await assert.rejects(paid.find(JSON.parse(raw)), (err) => err instanceof TypeError && /__proto__ is not a field/.test(err.message), what);
+        assert.throws(() => find.checkFindInput(JSON.parse(raw)), /__proto__ is not a field/, what);
+        await assert.rejects(find.createFindFake().find(JSON.parse(raw)), /__proto__ is not a field/, `the fake: ${what}`);
+    }
+    assert.equal(paidCalls.length, 0, 'a request with an own __proto__ key is never sent');
+    // A redirect from any fetch is the paid redirect error, even when its body's cancel throws or returns no promise: a
+    // bare TypeError here would read as "refused, nothing sent", and a caller would send the paid request again.
+    for (const [what, cancel] of [['a cancel that returns nothing', () => undefined], ['a cancel that throws', () => { throw new Error('no'); }]]) {
+        paidCalls.length = 0;
+        reply = () => ({ ok: false, status: 307, type: 'basic', headers: new Headers({ location: '/elsewhere' }), body: { cancel }, json: async () => null });
+        await assert.rejects(paid.find({ q: 'boot' }), (err) => {
+            assert.ok(err instanceof ExchangeError, `${what}: an ExchangeError, not ${err && err.name}`);
+            assert.equal(err.code, 'redirect', what);
+            assert.equal(err.retryable, false, what);
+            return true;
+        }, what);
+        assert.equal(paidCalls.length, 1, `${what}: sent once`);
+    }
     const plainCopy = find.checkFindInput(new Ask());
     assert.equal(Object.getPrototypeOf(plainCopy), Object.prototype, 'checkFindInput gives the plain request that is sent');
     assert.deepEqual(plainCopy, { q: 'boot', max_cost_usd: 0.05 });
@@ -297,6 +320,8 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     assert.equal(browser.find.factText({ amount: 1234.25, currency: 'USD' }, 'ar-EG'), `USD ${(1234.25).toLocaleString('ar-EG')}`, 'the bundle writes one kind of digit');
     assert.equal(browser.find.checkFindInput({ url: 'https://shop.example/boot', q: '' }).q, '', 'the bundle takes an empty hint');
     assert.deepEqual(browser.find.checkFindInput(new Ask()), { q: 'boot', max_cost_usd: 0.05 }, 'the bundle sends the cap a getter gives');
+    assert.throws(() => browser.find.checkFindInput(JSON.parse(protoAsks[0][1])), /__proto__ is not a field/, 'the bundle refuses an own __proto__ key');
+    assert.throws(() => esm.checkFindInput(JSON.parse(protoAsks[0][1])), /__proto__ is not a field/, 'the ESM entry refuses an own __proto__ key');
     assert.equal(browser.find.isFindAnswer({ things: [], sources: [], gaps: [], receipt: { cost_usd: 0 } }), false, 'the bundle wants Find\'s receipt with its profile');
     assert.equal(esm.isFindAnswer({ things: [], sources: [], gaps: [], receipt: { engine: 'find', cost_usd: 0 } }), false, 'the ESM entry too');
     assert.equal(find.isFindAnswer({ things: [], sources: [], gaps: [], receipt: { engine: 'find', profile: 'any', cost_usd: 0 } }), true);

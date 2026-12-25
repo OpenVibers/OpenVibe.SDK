@@ -435,7 +435,9 @@ function createExchangeClient({
             }
             if (paid && (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400))) {
                 link.done();
-                if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(() => {});
+                // Any fetch's body: a cancel that throws or returns no promise must not turn this into a bare TypeError,
+                // which this API uses for "refused, nothing was sent".
+                try { if (res.body && typeof res.body.cancel === 'function') Promise.resolve(res.body.cancel()).catch(() => {}); } catch { /* the 3xx is reported below */ }
                 throw fail('the server answered a redirect; a paid request is not sent again elsewhere', { status: res.type === 'opaqueredirect' ? null : res.status, code: 'redirect' });
             }
             if (res.ok) {
