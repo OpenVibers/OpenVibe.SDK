@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.248.0 — 2026-12-25
+
+- codes: mission() reads Mission Control (GET /api/v1/me/mission) (#455)
+
 ## 0.247.0 — 2026-12-25
 
 - SDK timeline: signals() on the Node and browser clients, checked against the Contracts shape (#453)
