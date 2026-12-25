@@ -1594,8 +1594,14 @@ function validSnapshot(data, object) {
 }
 const SEARCH_KINDS = new Set(['transcript', 'sound', 'markers']);
 const SEARCH_MAX_SPAN_MS = 30 * 24 * 60 * 60 * 1000;
+const SEARCH_OPTIONS = new Set(['q', 'kinds', 'from', 'to', 'limit']);
 function searchQuery(opts) {
     if (!record(opts)) throw new TypeError('search needs an options object with q');
+    // A misplaced signal would never abort, and a misspelt bound (from_ms) would widen the search: refuse both.
+    for (const key of Object.keys(opts)) {
+        if (key === 'signal') throw new TypeError('search takes its abort signal in the second argument: search(query, { signal })');
+        if (!SEARCH_OPTIONS.has(key)) throw new TypeError(`search does not take ${key}; it takes q, kinds, from, to and limit`);
+    }
     const q = typeof opts.q === 'string' ? opts.q.trim() : '';
     if (!q || q.length > 120) throw new TypeError('search.q must be 1..120 characters');
     const query = { q };
@@ -1613,10 +1619,9 @@ function searchQuery(opts) {
             query[name] = opts[name];
         }
     }
-    if (query.from !== undefined && query.to !== undefined) {
-        if (query.to <= query.from) throw new TypeError('search.to must be greater than from');
-        if (query.to - query.from > SEARCH_MAX_SPAN_MS) throw new TypeError('search range must be at most 30 days');
-    }
+    if (query.from !== undefined && query.to !== undefined && query.to <= query.from) throw new TypeError('search.to must be greater than from');
+    // Media measures a window with only `to` from 0, as the answer's from_ms will be.
+    if (query.to !== undefined && query.to - (query.from ?? 0) > SEARCH_MAX_SPAN_MS) throw new TypeError('search range must be at most 30 days');
     if (opts.limit !== undefined) {
         if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > 50) throw new TypeError('search.limit must be an integer between 1 and 50');
         query.limit = opts.limit;
