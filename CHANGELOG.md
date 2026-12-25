@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.247.0 — 2026-12-25
+
+- SDK timeline: signals() on the Node and browser clients, checked against the Contracts shape (#453)
+- SDK timeline: search() is the same on every build, checked through the package imports (#454)
+
 ## 0.246.0 — 2026-12-24
 
 - job-inputs and timed-pieces: sound outside the job row, cut on silence, cached by hash (#438)
