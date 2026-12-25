@@ -925,7 +925,7 @@
     "@electric-sql/pglite": "^0.5.8",
     "express": "^4.22.3",
     "iovalkey": "^0.4.0",
-    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.496.0.tar.gz",
+    "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.497.0.tar.gz",
     "pg": "^8.23.0",
     "typescript": "^5.9.3"
   },
