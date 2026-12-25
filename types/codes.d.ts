@@ -28,7 +28,22 @@ export interface CodesSpareTask {
     state: 'queued' | 'running' | 'done' | 'failed' | 'paused'; task_id: string | null; last_agent: string | null; last_window: string | null;
     note: string | null; runs: number; created_at: string; started_at: string | null; ended_at: string | null;
 }
+type CodesUnread = { read: false };
+/** Mission Control (openvibe.codes/mission as JSON): what Codes could not read is `{ read: false }`, never zero. */
+export interface CodesMission {
+    verdict: { state: 'ready' | 'needs_you' | 'not_ready'; word: string; why: string };
+    agents: { read: true; total: number; room: number; sign_in: number; unverified: number } | CodesUnread;
+    machines: { read: true; total: number; fresh: number; newest_report_at: string | null; oldest_report_at: string | null; fresh_within_minutes: number } | CodesUnread;
+    decisions: { read: true; waiting: number } | CodesUnread;
+    orchestrator: { id: string; state: string; outcome: string | null; created_at: string | null; url: string } | null;
+    work: { running: number; queued: number; done: number; failed: number };
+    last_24h: { runs: number; attempts: number; minutes: number; tokens: number };
+    read_at: string;
+    url: string;
+}
 export interface CodesClient {
+    /** The person's own Mission Control; sdk.bad_response for an answer with no known verdict or a ready with a part unread. */
+    mission(opts?: Opts): Promise<CodesMission>;
     usage(opts?: Opts): Promise<{ agents: CodesAgentUsage[]; spare: { enabled: boolean; queued: number } }>;
     spare: {
         get(opts?: Opts): Promise<{ settings: CodesSpareSettings; tasks: CodesSpareTask[]; agents: CodesAgentUsage[] }>;
