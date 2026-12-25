@@ -65,12 +65,19 @@ async function run(sdk, label) {
         { from_ms: -1 }, { from_ms: 1.5 }, { to_ms: 0 }, { from_ms: 10, to_ms: 10 },
         { bucket_ms: 999 }, { bucket_ms: 2_592_000_001 }, { bucket_ms: '60000' },
         { from_ms: 0, to_ms: 30 * 86400000 + 1 }, { from_ms: 0, to_ms: 601000, bucket_ms: 1000 },
+        // An absent from_ms is 0, so to_ms alone bounds the window too.
+        { to_ms: 30 * 86400000 + 1 }, { to_ms: 601000, bucket_ms: 1000 },
     ]) {
-        await assert.rejects(timeline.signals(input), TypeError, `${label}: signals(${Object.keys(input)}) refused`);
+        seen.length = 0;
+        await assert.rejects(timeline.signals(input), TypeError, `${label}: signals(${JSON.stringify(input)}) refused`);
+        assert.strictEqual(seen.length, 0, `${label}: signals(${JSON.stringify(input)}) sends nothing`);
     }
     seen.length = 0;
     assert.deepStrictEqual(await timeline.signals({ from_ms: 0, to_ms: 600000, bucket_ms: 1000 }).catch(() => 'sent'), 'sent');
     assert.strictEqual(seen.length, 1, `${label}: exactly 600 buckets is asked for`);
+    seen.length = 0;
+    assert.deepStrictEqual(await timeline.signals({ to_ms: 600000, bucket_ms: 1000 }).catch(() => 'sent'), 'sent');
+    assert.strictEqual(seen.length, 1, `${label}: 600 buckets from the default from_ms is asked for`);
 
     // Answers the contract refuses are bad responses, never passed to the page.
     const [speech, sound, markers] = answer.tracks;

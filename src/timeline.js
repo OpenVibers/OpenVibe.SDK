@@ -372,8 +372,10 @@ function signalsQuery(opts) {
         }
         query.bucket_ms = opts.bucket_ms;
     }
-    if (query.from_ms !== undefined && query.to_ms !== undefined) {
-        const span = query.to_ms - query.from_ms;
+    // An absent from_ms is 0 (the contract's default, and what validSignals expects back), so to_ms alone
+    // still bounds the window.
+    if (query.to_ms !== undefined) {
+        const span = query.to_ms - (query.from_ms ?? 0);
         if (span <= 0) throw new TypeError('signals.to_ms must be greater than from_ms');
         if (span > SEARCH_MAX_SPAN_MS) throw new TypeError('signals window must be at most 30 days');
         if (query.bucket_ms !== undefined && Math.ceil(span / query.bucket_ms) > SIGNAL_MAX_BUCKETS) {
