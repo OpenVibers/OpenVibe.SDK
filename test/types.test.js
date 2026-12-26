@@ -233,6 +233,42 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['data-rights declarations compile: a public group may be a numeric bucket, never forced to string', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'data-rights').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { publicAggregate, hideSmallCounts, PublicAggregateRow } from '${imp}';`,
+                `declare const rows: { hour: number; site: string; who: string }[];`,
+                `const hourly: PublicAggregateRow[] = publicAggregate(rows, { groupOf: (r) => r.hour, subjectOf: (r) => r.who });`,
+                `const gs: (string | number | boolean)[] = hourly.map((g) => g.group);`,
+                `// @ts-expect-error a bucket may be a number: assigning the group to a string must not compile`,
+                `const forced: string = hourly[0].group;`,
+                `const bySite = publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => r.who });`,
+                `const kept = hideSmallCounts(bySite);`,
+                `declare const flags: { bot: boolean; who: string }[];`,
+                `const byKind = publicAggregate(flags, { groupOf: (r) => r.bot, subjectOf: (r) => r.who });`,
+                `const all: (string | number | boolean)[] = byKind.map((g) => g.group);`,
+                `// @ts-expect-error an object is not a bucket a public number may be grouped by`,
+                `publicAggregate(rows, { groupOf: (r) => ({ hour: r.hour }), subjectOf: (r) => r.who });`,
+                `// @ts-expect-error a person is a stable ID string, not an object: one person as two objects would count twice`,
+                `publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => ({ id: r.who }) });`,
+                `// @ts-expect-error a numeric opt-out never matches a person ID string`,
+                `publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => r.who, optedOut: new Set([5]) });`,
+                `const anon = publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: () => null, optedOut: new Set(['usr_x']) });`,
+                `declare const counts: { site: string; people: string }[];`,
+                `const fromPg = hideSmallCounts(counts, { peopleOf: (g) => g.people });`,
+                `void [gs, forced, kept, all, anon, fromPg];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the data-rights declarations match the runtime group types');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['timeline ranges declarations compile: ranges() projects the snapshot and hands back nothing else', async () => {
         const ts = require('typescript');
         const os = require('node:os');

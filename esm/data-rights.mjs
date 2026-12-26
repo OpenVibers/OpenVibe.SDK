@@ -2,7 +2,8 @@
 import cjs from '../src/data-rights.js';
 
 export const {
-    SOURCES, USES, REVIEW_DAYS, may, why, only,
-    allowed, credit, keepMs, due, scan, sourceOf,
+    SOURCES, USES, REVIEW_DAYS, MIN_PUBLIC_PEOPLE, may, why,
+    only, allowed, credit, keepMs, due, scan,
+    sourceOf, publicAggregate, hideSmallCounts,
 } = cjs;
 export default cjs;
