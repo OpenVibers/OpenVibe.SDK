@@ -7,7 +7,9 @@ export interface AccountDataTable {
     subject: string;
     /** usr_… → what the subject column stores (default: the id itself); may return several forms. */
     value?: (subject: string) => string | string[];
-    /** The export file (default '<table>.json'); null leaves the table out of the export. */
+    /** The export file (default '<table>.json', or '<table>.<subject>.json' for each entry taking the default when two or
+     * more of a table's entries do, one entry per person role; an entry with its own file or null does not count); null
+     * leaves the entry out of the export. */
     file?: string | null;
     /** The exported columns, or 'all' for the whole row on purpose. Left out: the whole row, unless requireColumns is set. A list is a hard ceiling: never empty or null, and never widened when none exists in the schema (the file is 'incompatible'). */
     columns?: string[] | 'all';
@@ -21,7 +23,7 @@ export interface AccountDataTable {
 export interface ExportFile { name: string; content: unknown }
 /** A custom reader's file; `truncated: true` when it was cut at rowLimit (it read rowLimit + 1 rows). */
 export interface ExtraExportFile extends ExportFile { truncated?: boolean }
-/** What extraExport returns: the files, or the files and the names of those cut at rowLimit. */
+/** What extraExport returns: the files, or the files and the names of the datasets that are incomplete (cut at rowLimit, or left out with no file). */
 export type ExtraExportResult = ExtraExportFile[] | { files: ExtraExportFile[]; truncated?: string[] } | void;
 export interface ExportPart { subject: string; files: ExportFile[]; truncated: string[]; note?: string }
 export type ExportFileStatus = 'exported' | 'empty' | 'absent' | 'incompatible';
@@ -56,15 +58,21 @@ export function createAccountData(opts: {
     log?: { log(msg: string): void; warn(msg: string): void };
 }): AccountData;
 export function createNetworkSender(opts: { networkInternalUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch; timeoutMs?: number }): NetworkSend;
+/** A task child: its rows go with a task, and `key` holds the task's key. It counts only when the schema has a foreign
+ * key from table(key) to `parent` declared ON DELETE CASCADE and `parent` is owned (a table map entry, a bare name, or
+ * a task child that holds). */
+export interface TaskKeyedTable { table: string; key: string; parent: string }
 export interface UncoveredOptions {
-    /** The service's table map, as entries or bare table names. */
-    tables?: (string | Pick<AccountDataTable, 'table'>)[];
-    /** Tables whose person column is a task's key; their rows go with the task, not the account. */
-    taskKeyed?: string[];
-    /** Tables left out on purpose, each with the reason. */
+    /** The service's table map: an entry with `subject` covers that column only; a bare name covers the whole table. */
+    tables?: (string | Pick<AccountDataTable, 'table'> | Pick<AccountDataTable, 'table' | 'subject'>)[];
+    /** Task children with the link that proves who owns them; a bare name is refused. */
+    taskKeyed?: TaskKeyedTable[];
+    /** 'table' or 'table.column' → why it is left out; every exemption needs a reason. */
     exempt?: Record<string, string>;
 }
-/** The tables with a person column (subject, owner, created_by, user_id, person) that nothing covers, sorted. */
+/** The tables with a person column (subject, subject_id, owner, owner_id, created_by, updated_by, user_id, person,
+ * person_id, author, author_id, account_id) not covered by how the table is owned, or with an ownership declaration
+ * the schema does not prove; sorted. */
 export function uncovered(db: any, opts?: UncoveredOptions): Promise<string[]>;
 export interface Subscriptions { topics: string[]; endpoint: string; done: Promise<boolean>; stop(): void }
 /** Make sure each of `topics` (default TOPICS) has an enabled Events subscription at `endpoint`: counted only on Events' receipt of an enabled row there; a missing one is created, this service's own disabled one stays paused (reported, `done` false), a create accepted without a receipt is never sent again (only looked for on a retry), each topic is worked on its own, and only after a topic is confirmed are its own rows at a public /internal/ address disabled. Endpoints are logged as their origin only; a failure as its step, HTTP status and a known Events problem code only. Null when a setting is missing or the endpoint can never be delivered to. */

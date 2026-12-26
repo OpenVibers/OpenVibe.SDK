@@ -195,6 +195,8 @@
     },
     "connections": {
       "object": [
+        "NEXT_STEPS",
+        "STATUSES",
         "createConnectionsClient"
       ]
     },
@@ -270,6 +272,21 @@
     "feed": {
       "object": [
         "createFeedClient"
+      ]
+    },
+    "find": {
+      "object": [
+        "FIND_FIXTURES",
+        "FIND_PROFILES",
+        "FIND_STATUSES",
+        "checkFindInput",
+        "confirmedValue",
+        "createFindFake",
+        "disagreements",
+        "factOf",
+        "factText",
+        "isFindAnswer",
+        "recognised"
       ]
     },
     "food": {
@@ -909,6 +926,14 @@
     "startCall": "function",
     "tokensPerSecond": "function"
   },
+  "openvibe-sdk/ai-training": {
+    "DEFAULT_MAX_PEOPLE": "number",
+    "DEFAULT_QUIET_MS": "number",
+    "DEFAULT_RECHECK_MS": "number",
+    "DEFAULT_TIMEOUT_MS": "number",
+    "MAX_SUBJECTS": "number",
+    "createAiTraining": "function"
+  },
   "openvibe-sdk/analytics": {
     "collect": "function",
     "forService": "function",
@@ -1133,6 +1158,17 @@
     "createConfirmationsClient": "function"
   },
   "openvibe-sdk/connections": {
+    "NEXT_STEPS": {
+      "object": [
+        "authorized",
+        "disabled",
+        "error",
+        "needs_sign_in",
+        "unconfigured",
+        "unknown"
+      ]
+    },
+    "STATUSES": "array",
     "createConnectionsClient": "function"
   },
   "openvibe-sdk/consent": {
@@ -1368,6 +1404,23 @@
   "openvibe-sdk/feed": {
     "createFeedClient": "function"
   },
+  "openvibe-sdk/find": {
+    "FIND_FIXTURES": {
+      "object": [
+        "sonicTimberland"
+      ]
+    },
+    "FIND_PROFILES": "array",
+    "FIND_STATUSES": "array",
+    "checkFindInput": "function",
+    "confirmedValue": "function",
+    "createFindFake": "function",
+    "disagreements": "function",
+    "factOf": "function",
+    "factText": "function",
+    "isFindAnswer": "function",
+    "recognised": "function"
+  },
   "openvibe-sdk/food": {
     "createFoodClient": "function"
   },
@@ -1459,6 +1512,13 @@
   },
   "openvibe-sdk/inventory": {
     "createInventoryClient": "function"
+  },
+  "openvibe-sdk/job-inputs": {
+    "LONG_BYTES": "number",
+    "TTL_SEC": "number",
+    "createJobInputs": "function",
+    "identity": "function",
+    "isInput": "function"
   },
   "openvibe-sdk/jobs": {
     "TERMINAL_STATES": "array",
@@ -2012,6 +2072,12 @@
     "onColor": "function",
     "readTheme": "function",
     "seasonOn": "function"
+  },
+  "openvibe-sdk/timed-pieces": {
+    "createCutter": "function",
+    "createPieceWords": "function",
+    "joinWords": "function",
+    "levels": "function"
   },
   "openvibe-sdk/timeline": {
     "createTimelineClient": "function"
