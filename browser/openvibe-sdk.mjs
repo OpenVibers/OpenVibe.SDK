@@ -9709,15 +9709,22 @@ function checkFindInput(input) {
 /**
  * Whether this is an answer a page can read without checking each part again: every thing has a name and its facts, every
  * fact its field, value, status and pages, every source its number and address, the gaps are sentences, and the receipt
- * is Find's (engine 'find'), names the profile it read with and says what it cost. Parts this module does not know are left alone. exchange.find() refuses an answer that is not one.
+ * is Find's (engine 'find'), names the profile it read with and says what it cost; a photo's seen says recognised or not,
+ * its words are a list of words and its name, kind, maker and why are words or null. Parts this module does not know are
+ * left alone. exchange.find() refuses an answer that is not one.
  */
 function isFindAnswer(answer) {
     const all = (list, ok) => Array.isArray(list) && list.every(ok);
     const pages = (x) => all(x.sources, Number.isInteger);
     const fact = (f) => isObj(f) && filled(f.field) && f.value != null && filled(f.status) && pages(f)
         && (f.others == null || all(f.others, (o) => isObj(o) && o.value != null && pages(o)));
+    // seen (only for a photo): a page shows seen.words.join(' · ') and seen.name, so each part is what FindSeen says.
+    const text = (x) => x == null || typeof x === 'string';
+    const seen = (v) => v === undefined || (isObj(v) && typeof v.recognised === 'boolean' && text(v.name) && text(v.kind) && text(v.maker) && text(v.why)
+        && (v.words === undefined || all(v.words, (w) => typeof w === 'string')) && (v.confidence === undefined || typeof v.confidence === 'string'));
     return isObj(answer)
         && all(answer.things, (t) => isObj(t) && filled(t.name) && all(t.facts, fact))
+        && seen(answer.seen)
         && all(answer.sources, (s) => isObj(s) && Number.isInteger(s.n) && filled(s.url))
         && all(answer.gaps, (g) => typeof g === 'string')
         && isObj(answer.receipt) && answer.receipt.engine === 'find' && filled(answer.receipt.profile)

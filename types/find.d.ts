@@ -8,6 +8,13 @@ export type FindValue = string | number | { amount: number; currency: string | n
 
 export interface FindField { name: string; type?: FindFieldType; about?: string; many?: boolean }
 
+/** One value of a caller's own schema: a string (format date, date-time, uri, url, money or code gives it that type), a number, an integer or a boolean. */
+export interface FindSchemaValue { type: 'string' | 'number' | 'integer' | 'boolean'; format?: string; [k: string]: unknown }
+/** One property of a caller's own schema: a value, or an array of one (many). x-owner: its value names a maker or a shop, whose own site settles a fact; x-earlier: its value is one from before (a deal's was). */
+export type FindSchemaProperty = (FindSchemaValue | { type: 'array'; items: FindSchemaValue; [k: string]: unknown }) & { description?: string; 'x-owner'?: boolean; 'x-earlier'?: boolean };
+/** A JSON schema of type object with 1–24 properties (OpenVibe.AI server/search/find-profiles.js schemaFields): its properties are the fields. */
+export interface FindSchema { type?: 'object'; properties: Record<string, FindSchemaProperty>; [k: string]: unknown }
+
 export interface FindRequest {
     /** A page to start from: a shop, an article, a post. A post behind a sign-in is not read; gaps says so. */
     url?: string;
@@ -19,6 +26,8 @@ export interface FindRequest {
     profile?: FindProfile | (string & {});
     /** The profile's fields by name, your own as objects, or both (up to 24). */
     fields?: Array<string | FindField>;
+    /** Instead of fields (never both: the server refuses that), your own JSON schema: only its properties are read. */
+    schema?: FindSchema;
     /** How many separate sites make a fact confirmed (1–5, default 2). The maker's own site is enough. */
     agree?: number;
     official_domains?: string[];

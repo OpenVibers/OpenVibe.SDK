@@ -222,7 +222,7 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
-    ['find declarations compile: a photo nothing could be named in has null fields, and exchange.find takes findUrl', async () => {
+    ['find declarations compile: a photo nothing could be named in has null fields, exchange.find takes findUrl, and a request takes a schema', async () => {
         const ts = require('typescript');
         const os = require('node:os');
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
@@ -230,7 +230,7 @@ run([
             const fixture = path.join(dir, 'fixture.ts');
             const imp = (name) => path.join(ROOT, 'types', name).split(path.sep).join('/');
             fs.writeFileSync(fixture, [
-                `import { FindAnswer, FindSeen, FindRequest, checkFindInput } from '${imp('find')}';`,
+                `import { FindAnswer, FindSeen, FindRequest, checkFindInput, createFindFake } from '${imp('find')}';`,
                 `import { createExchangeClient } from '${imp('exchange')}';`,
                 `import bundle, * as bundled from '${imp('bundle')}';`,
                 // What OpenVibe.AI's /v1/find sends for a photo of a plain wall (server/search/find.js, AI #989).
@@ -256,7 +256,15 @@ run([
                 `checkFindInput(new Ask()).label();`,
                 `// @ts-expect-error the bundle's copy is plain too`,
                 `bundle.find.checkFindInput(new Ask()).label();`,
-                `void [wall, unreadable, name, noFlag, asked, fromBundle, named, sent, cap];`,
+                // A caller's own JSON schema instead of fields (AI server/search/find.js reads b.schema; src/find.js keeps it).
+                `const withSchema: FindRequest = checkFindInput({ q: 'boot', schema: { properties: { brand: { type: 'string' } } } });`,
+                `const schemaAsked: Promise<FindAnswer> = exchange.find({ q: 'boot', schema: { type: 'object', properties: { brand: { type: 'string', description: 'the maker', 'x-owner': true }, sizes: { type: 'array', items: { type: 'number' } }, out: { type: 'string', format: 'date' } } } });`,
+                `const fakeSchema: Promise<FindAnswer> = createFindFake().find({ q: 'boot', schema: { properties: { pairs: { type: 'integer' } } } });`,
+                `// @ts-expect-error a schema property is a string, number, integer or boolean, or an array of one`,
+                `checkFindInput({ q: 'boot', schema: { properties: { brand: { type: 'object' } } } });`,
+                `// @ts-expect-error a schema has properties`,
+                `checkFindInput({ q: 'boot', schema: { type: 'object' } });`,
+                `void [wall, unreadable, name, noFlag, asked, fromBundle, named, sent, cap, withSchema, schemaAsked, fakeSchema];`,
             ].join('\n'));
             const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs, esModuleInterop: true });
             const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));

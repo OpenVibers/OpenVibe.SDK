@@ -205,6 +205,30 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
     reply = okAnswer;
     assert.deepEqual((await paid.find({ q: 'boot' })).gaps, ['x'], 'a well-formed answer still comes back');
     assert.equal(paidCalls.length, 1);
+    // A photo's seen is read too (seen.words.join(), seen.name.trim()): a part of it that is not what FindSeen says is a
+    // malformed answer, not one typed as an answer. What OpenVibe.AI sends for a photo it named, or for a plain wall, passes.
+    const bundled = (await import('../browser/openvibe-sdk.mjs')).find;
+    const esmFind = await import('../esm/find.mjs');
+    const withSeen = (seen) => ({ things: [], seen, sources: [], gaps: [], receipt: { engine: 'find', profile: 'any', cost_usd: 0.004 } });
+    for (const [what, seen] of [['words as a number', { recognised: true, name: 'Boot', words: 4 }], ['a word that is not words', { recognised: true, words: ['SONIC', 7] }],
+        ['a name that is a number', { recognised: true, name: 4 }], ['kind as a list', { recognised: false, kind: ['shoe'] }], ['maker as an object', { recognised: true, maker: {} }],
+        ['why as a number', { recognised: false, why: 0 }], ['confidence as a number', { recognised: true, confidence: 1 }], ['recognised missing', { name: 'Boot', words: [] }],
+        ['recognised as a word', { recognised: 'yes' }], ['seen as a list', [{ recognised: true }]], ['seen as null', null], ['seen as words', 'a boot']]) {
+        assert.equal(find.isFindAnswer(withSeen(seen)), false, what);
+        assert.equal(bundled.isFindAnswer(withSeen(seen)), false, `the bundle: ${what}`);
+        assert.equal(esmFind.isFindAnswer(withSeen(seen)), false, `the ESM entry: ${what}`);
+        paidCalls.length = 0;
+        reply = () => json(200, withSeen(seen));
+        await assert.rejects(paid.find({ image: { url: 'https://img.example/a.jpg' } }), (err) => err instanceof ExchangeError && err.code === 'malformed_response' && err.retryable === false, `exchange.find: ${what}`);
+        assert.equal(paidCalls.length, 1, `${what}: sent once`);
+    }
+    for (const [what, seen] of [['a photo it named', { recognised: true, name: 'Timberland 6-Inch Boot', kind: 'shoe', maker: 'Timberland', words: ['SONIC', 'TIMBERLAND'], confidence: 'high', why: null }],
+        ['a plain wall', { recognised: false, name: null, kind: null, maker: null, words: [], confidence: 'low', why: 'a plain wall' }], ['the fake\'s', { recognised: false }]]) {
+        assert.equal(find.isFindAnswer(withSeen(seen)), true, what);
+        reply = () => json(200, withSeen(seen));
+        assert.deepEqual((await paid.find({ image: { url: 'https://img.example/a.jpg' } })).seen, seen, what);
+    }
+    reply = okAnswer;
     // The profiles list (a free GET) is checked the same way: a malformed success is an error, not null.
     reply = () => new Response('not json', { status: 200 });
     await assert.rejects(paid.find.profiles(), (err) => err instanceof ExchangeError && err.code === 'malformed_response');
