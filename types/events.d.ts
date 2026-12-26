@@ -194,13 +194,25 @@ export interface ServiceOutbox {
 export declare function createServiceOutbox(opts: ServiceOutboxOptions): ServiceOutbox;
 export declare function inboxSchema(table?: string): string;
 
-/** A durable wait (createPgWaits): a parked record that wakes once on a verified event, a time, or the person. */
+/** What an HTTP condition wait needs: these statuses and, when named, these JSON values in the answer. */
+export interface HttpWaitExpect {
+    status: number[];
+    json: Record<string, string | number | boolean | Array<string | number | boolean>>;
+}
+/** One read-only check of an HTTP condition: the status it answered, never its body. */
+export interface HttpWaitCheck {
+    at: string;
+    status: number | null;
+    held: boolean;
+    error?: 'timeout' | 'unreachable' | 'too_large' | 'not_json' | 'not_approved';
+}
+/** A durable wait (createPgWaits): a parked record that wakes once on a verified event, a time, an HTTP condition, or the person. */
 export interface EventWait {
     id: string;
     owner: string;
     ref: string | null;
-    kind: 'event' | 'time';
-    until: { topic: string; from: string | null } | { at: string };
+    kind: 'event' | 'time' | 'http';
+    until: { topic: string; from: string | null } | { at: string } | { url: string; every_ms: number; expect: HttpWaitExpect };
     filter: Record<string, string | number | boolean | Array<string | number | boolean>>;
     /** The one deadline: at or after it only the deadline ends the wait (an event wait times out, a time wait wakes). */
     deadline_at: string;
@@ -208,7 +220,8 @@ export interface EventWait {
     on_timeout: 'ask' | 'retry' | 'fail' | null;
     line: string;
     status: 'waiting' | 'woken' | 'timed_out' | 'cancelled';
-    woken_by: { by: 'event'; event_id: string; event_type: string; at: string } | { by: 'person' | 'time'; at: string } | null;
+    woken_by: { by: 'event'; event_id: string; event_type: string; at: string } | { by: 'http'; status: number; at: string }
+        | { by: 'person' | 'time'; at: string } | null;
     created_at: string;
     updated_at: string;
     finished_at: string | null;
@@ -216,6 +229,9 @@ export interface EventWait {
     deliveries: number;
     /** When handing on the ended wait was acknowledged (ack, or onEnd's own transaction); null until then. */
     acked_at: string | null;
+    /** An HTTP wait's checks so far and the last one's outcome. */
+    checks?: number;
+    last_check?: HttpWaitCheck | null;
 }
 /** RFC 3339 with its offset, e.g. 2026-12-22T10:00:00Z; a time without an offset is refused. */
 export type WaitDateTime = string;
@@ -238,14 +254,23 @@ export interface TimeWaitInput extends WaitInputBase {
     timeoutMs?: never;
     onTimeout?: never;
 }
+/** An HTTP condition wait: a GET of a URL on an approved origin every everyMs until expect holds (default status 200). */
+export interface HttpWaitInput extends WaitInputBase {
+    until: { url: string; everyMs?: number; expect?: { status?: number | number[]; json?: HttpWaitExpect['json'] }; topic?: never; at?: never };
+    filter?: never;
+    timeoutMs?: number;
+    onTimeout?: 'ask' | 'retry' | 'fail';
+}
 export interface PgWaits {
-    create(input: EventWaitInput | TimeWaitInput): Promise<EventWait>;
+    create(input: EventWaitInput | TimeWaitInput | HttpWaitInput): Promise<EventWait>;
     /** Offer one event whose delivery was verified; resolves to the waits it woke, each once. */
     offer(envelope: { event_id: string; event_type: string; timestamp: WaitDateTime; [k: string]: unknown }): Promise<EventWait[]>;
     /** Deadlines due, each ended once. limit is a whole number 1..1000. */
     expire(opts?: { limit?: number }): Promise<EventWait[]>;
     /** Ended waits never acknowledged whose lease lapsed, each to one process. limit is a whole number 1..1000. */
     redeliver(opts?: { limit?: number }): Promise<EventWait[]>;
+    /** HTTP condition waits due a check, each checked by one process; resolves to the waits it woke. limit is 1..200. */
+    check(opts?: { limit?: number }): Promise<EventWait[]>;
     /** Handing on the ended wait is done: true the first time, false after. */
     ack(id: string): Promise<boolean>;
     /** Wake now; past the deadline, the wait ends as the deadline says and that is returned. */
@@ -269,6 +294,13 @@ export interface PgWaitsOptions {
     leaseMs?: number;
     /** The continuation, run in the transition's own transaction; the wait is acknowledged with it. */
     onEnd?: ((wait: EventWait, t: import('./db').Tx) => Promise<unknown> | unknown) | null;
+    /** The https origins an HTTP wait may check (default none: HTTP waits are refused). */
+    httpOrigins?: string[];
+    /** The shortest interval between two checks of one HTTP wait (default 1 minute). */
+    httpMinEveryMs?: number;
+    /** How long one check may take (default 10 seconds, at most 60). */
+    httpTimeoutMs?: number;
+    fetch?: typeof globalThis.fetch;
 }
 export declare function createPgWaits(db: import('./db').Db, opts?: PgWaitsOptions): PgWaits;
 export declare function waitsSchema(table?: string): string;
