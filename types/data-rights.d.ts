@@ -37,3 +37,24 @@ export function keepMs(id: unknown): number;
 export function due(options?: { now?: number; days?: number }): { id: string; name: string; terms: string; checked: string }[];
 /** Outside hosts named in a service's data code without an entry, for its own test. */
 export function scan(options: { root: string; dirs: readonly string[]; ignore?: readonly (RegExp | string)[] }): { host: string; file: string; line: number }[];
+/** The smallest group of people a public number may describe; callers may raise it, never lower it. */
+export const MIN_PUBLIC_PEOPLE: number;
+export interface PublicAggregateRow { group: string | number | boolean; people: number; events: number }
+/** A stable person ID: a nonblank string without surrounding whitespace (an account, `usr_…`). A daily-rotating
+ *  visitor hash is not one: it makes one person a new person every day and never matches an opt-out. */
+export type PersonId = string;
+/** Public numbers from raw event rows: aggregates only, small counts hidden, opted-out people excluded.
+ *  A bucket is a string, a finite number (hourly summaries) or a boolean (bot/human); anything else throws.
+ *  A subject is a PersonId, or null/undefined for an anonymous row; a blank or non-string subject throws. */
+export function publicAggregate<T>(rows: readonly T[] | null | undefined, options: {
+    groupOf: (row: T) => string | number | boolean | null | undefined;
+    subjectOf: (row: T) => PersonId | null | undefined;
+    optedOut?: ReadonlySet<PersonId> | readonly PersonId[] | ((who: PersonId) => boolean) | null;
+    minPeople?: number;
+}): PublicAggregateRow[];
+/** The same floor for numbers already aggregated: drop the groups under it. A count that does not read as a
+ *  finite number (missing, NaN, Infinity) throws. */
+export function hideSmallCounts<T>(groups: readonly T[] | null | undefined, options?: {
+    minPeople?: number;
+    peopleOf?: (group: T) => number | bigint | string;
+}): T[];
