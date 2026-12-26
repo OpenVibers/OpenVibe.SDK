@@ -13,27 +13,27 @@ function (module, exports) {
 const core = __load(1);
 
 module.exports = {
-    createWalletClient: __load(13).createWalletClient,
+    createWalletClient: __load(14).createWalletClient,
     ...core,
-    auth: __load(14),
-    locker: __load(15),
-    registry: __load(26),
-    trust: __load(27),
-    levels: __load(28),
-    modules: __load(29),
-    connections: __load(30),
-    friends: __load(31),
-    realtime: __load(33),
-    media: __load(34),
-    composer: __load(36),
-    cam: __load(37),
-    mediaUpload: __load(38),
-    ui: __load(39),
-    uiLayout: __load(40),
-    community: __load(41),
-    homeFeed: __load(42),
-    feed: __load(43),
-    views: __load(44),
+    auth: __load(15),
+    locker: __load(16),
+    registry: __load(27),
+    trust: __load(28),
+    levels: __load(29),
+    modules: __load(30),
+    connections: __load(31),
+    friends: __load(32),
+    realtime: __load(34),
+    media: __load(35),
+    composer: __load(37),
+    cam: __load(38),
+    mediaUpload: __load(39),
+    ui: __load(40),
+    uiLayout: __load(41),
+    community: __load(42),
+    homeFeed: __load(43),
+    feed: __load(44),
+    views: __load(11),
     bot: __load(45),
     search: __load(46),
     compare: __load(47),
@@ -58,7 +58,7 @@ module.exports = {
     projects: __load(65),
     geo: __load(66),
     history: __load(67),
-    usernames: __load(32),
+    usernames: __load(33),
     userCard: __load(68),
     player: __load(69),
     agentSheet: __load(70),
@@ -73,7 +73,7 @@ const { createClient, CONTRACTS_RANGE, DEFAULT_NETWORK } = __load(2);
 const { OpenVibeError, isOpenVibeError } = __load(3);
 const { parseTraceparent, startSpan, contextFromHeaders } = __load(4);
 const { ulid, newEventId, newIdempotencyKey, isActingSubjectId } = __load(5);
-const { paginate, offsetPager } = __load(12);
+const { paginate, offsetPager } = __load(13);
 const semver = __load(6);
 
 /** The package version (test/version.test.js keeps it equal to package.json). */
@@ -123,7 +123,8 @@ const { createFramesClient } = __load(7);
 const { createClipsClient } = __load(8);
 const { createTranscriptClient } = __load(9);
 const { createTimelineClient } = __load(10);
-const { createStreamingCapabilitiesClient } = __load(11);
+const { createViewsClient } = __load(11);
+const { createStreamingCapabilitiesClient } = __load(12);
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
 /** Contract releases this SDK version was built and tested against. */
@@ -480,6 +481,7 @@ function build(cfg, shared, ctx) {
         },
         options: cfg,
     };
+    client.views = createViewsClient(client);
     coreClients.add(client);
     return client;
 }
@@ -1904,7 +1906,314 @@ function createTimelineClient(client, sourceId) {
 
 module.exports = { createTimelineClient };
 },
-// ── 11: src/streaming-capabilities.js ───────────────────────────────
+// ── 11: src/views.js ────────────────────────────────────────────────
+function (module, exports) {
+'use strict';
+
+/**
+ * openvibe-sdk/views — OpenVibe.Media's view store and OpenVibe.Report's views, for Node and the browser.
+ *
+ * Two counts (12-16, the owner: "two viewer counts kinda like YouTube … Only show real view counts to the creators
+ * and admins"): `views` is the public number (an impression, preview, open, play or replay, or a bot); `real` (people,
+ * watched, engaged, completed, watch time, by site) is the creator's, an admin's or a first-party service's.
+ *
+ * The module exports track, counts, aggregate, retention and report:
+ *   await track(events, { token, session });                   POST /api/v1/views (splits 20 at a time)
+ *   await counts(refs, { token, real: true });                 GET  /api/v1/views/counts?refs=… (splits 50 at a time)
+ *   await aggregate({ scope: 'creator', id, days: 7, real: true, token });   GET /api/v1/views/aggregate
+ *   await retention({ service, kind, id }, { token });        GET  /api/v1/views/retention
+ *   await report.me({ token, days: 30 });                      GET  /api/v1/views/me on OpenVibe.Report
+ *
+ * A server or a community app reporting views of its own items puts its app id in `ref.service` (for example
+ * `community`; `service` in the options fills it in when a ref leaves it out). A signed-in viewer sends their Network
+ * token as `token`; a signed-out viewer's page keeps a random `session` id (8–128 characters of letters, digits,
+ * `. _ ~ -`) and sends it with its events. `fetchImpl` (default globalThis.fetch) lets a server or a test pass its own
+ * fetch. Browser-safe: no Node modules.
+ *
+ * createViewsClient(client) (an openvibe-sdk/core client, also attached as client.views) runs the same calls over the
+ * core transport and the client's Media origin: record() posts up to 20 events, counts(ref) reads one item's counts,
+ * aggregate(options) and retention(ref) read the same routes as the standalone functions.
+ */
+const { OpenVibeError } = __load(3);
+
+const MEDIA_URL = 'https://openvibe.media';
+const REPORT_URL = 'https://openvibe.report';
+const MAX_BATCH = 20;
+const COUNTS_BATCH = 50;
+const DAYS = [7, 30, 90];
+const HOWS = ['impression', 'preview', 'open', 'watch', 'live', 'chat', 'bot'];
+const SERVICE_RE = /^[a-z][a-z0-9-]{1,39}$/;
+const KIND_RE = /^[a-z][a-z0-9_]{1,39}$/;
+const SESSION_RE = /^[A-Za-z0-9._~-]{8,128}$/;
+const AGENT_RE = /^[A-Za-z0-9 ._-]{1,40}$/;
+const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+function refOf(ref) {
+    if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw new TypeError('views: ref must be { service, kind, id }');
+    const service = String(ref.service || '');
+    const kind = String(ref.kind || '');
+    const id = ref.id == null ? '' : String(ref.id);
+    if (!SERVICE_RE.test(service)) throw new TypeError('views: ref.service is a service id (media, live, network…)');
+    if (!KIND_RE.test(kind)) throw new TypeError('views: ref.kind is an item type (vod, clip, recording, stream…)');
+    if (!id || id.length > 200) throw new TypeError('views: ref.id is 1–200 characters');
+    const out = { service, kind, id };
+    if (ref.site != null) {
+        if (!/^[a-z][a-z0-9-]{0,39}$/.test(String(ref.site))) throw new TypeError('views: ref.site is a site id');
+        out.site = String(ref.site);
+    }
+    if (ref.creator != null) {
+        if (String(ref.creator).length > 200) throw new TypeError('views: ref.creator is at most 200 characters');
+        out.creator = String(ref.creator);
+    }
+    return out;
+}
+
+function eventOf(event) {
+    if (!event || typeof event !== 'object' || Array.isArray(event)) throw new TypeError('views.track: each event is an object');
+    const how = String(event.how || '');
+    if (!HOWS.includes(how)) throw new TypeError(`views.track: how is ${HOWS.join(', ')}`);
+    const seconds = Number(event.seconds);
+    if (!Number.isFinite(seconds) || seconds < 0 || seconds > 86400) throw new TypeError('views.track: seconds is 0–86400');
+    const out = { ref: refOf(event.ref), how, seconds };
+    if (event.start === true) out.start = true;
+    if (event.of_seconds != null) {
+        const of = Number(event.of_seconds);
+        if (!Number.isFinite(of) || of <= 0 || of > 86400) throw new TypeError('views.track: of_seconds is 1–86400');
+        out.of_seconds = of;
+    }
+    if (event.agent != null) {
+        const agent = String(event.agent);
+        if (!AGENT_RE.test(agent)) throw new TypeError('views.track: agent is 1–40 letters, digits, space, . _ or -');
+        out.agent = agent;
+    }
+    if (event.session != null) {
+        if (!SESSION_RE.test(String(event.session))) throw new TypeError('views.track: session is 8–128 letters, digits, . _ ~ or -');
+        out.session = String(event.session);
+    }
+    if (event.subject != null) {
+        if (!SUBJECT_RE.test(String(event.subject))) throw new TypeError('views.track: subject is a person subject (usr_…)');
+        out.subject = String(event.subject);
+    }
+    return out;
+}
+
+const trimSlash = (s) => String(s || '').replace(/\/+$/, '');
+
+async function bearer(token) {
+    const t = typeof token === 'function' ? await token() : token;
+    return t ? String(t) : null;
+}
+
+async function requestJson({ fetchImpl = globalThis.fetch, url, method = 'GET', token, body, signal }) {
+    if (typeof fetchImpl !== 'function') throw new TypeError('views: no fetch available; pass fetchImpl');
+    const headers = { Accept: 'application/json' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const t = await bearer(token);
+    if (t) headers.Authorization = `Bearer ${t}`;
+    let res;
+    try {
+        res = await fetchImpl(url, {
+            method, headers,
+            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+            ...(signal ? { signal } : {}),
+        });
+    } catch (err) {
+        if (err && (err.name === 'AbortError' || err.code === 20)) {
+            throw new OpenVibeError({ code: 'sdk.aborted', message: `${method} ${url}: aborted`, cause: err });
+        }
+        throw new OpenVibeError({ code: 'sdk.network_error', message: `${method} ${url.split('?')[0]}: ${err && err.message ? err.message : 'network error'}`, cause: err });
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw OpenVibeError.fromResponse({ status: res.status, body: data, method, url });
+    if (data == null || typeof data !== 'object') {
+        throw new OpenVibeError({ code: 'sdk.bad_response', status: res.status, message: `${method} ${url.split('?')[0]}: bad response` });
+    }
+    return data;
+}
+
+/**
+ * Record view events at POST /api/v1/views. Up to 20 events a call; more are split in order into calls of 20 and the
+ * answers' `results` are joined. `session` is the default session for events that carry none; `service` fills in
+ * `ref.service` when a ref leaves it out. `token` is the signed-in person's (or a service's) Network token.
+ */
+async function track(events, { token, session, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, service, signal } = {}) {
+    const list = Array.isArray(events) ? events : [events];
+    if (!list.length) throw new TypeError('views.track: send at least one event');
+    if (session != null && !SESSION_RE.test(String(session))) throw new TypeError('views.track: session is 8–128 letters, digits, . _ ~ or -');
+    const normalized = list.map((raw) => {
+        const input = service && raw && typeof raw === 'object' && raw.ref && !raw.ref.service
+            ? { ...raw, ref: { ...raw.ref, service } } : raw;
+        const ev = eventOf(input);
+        if (!ev.session && session != null) ev.session = String(session);
+        return ev;
+    });
+    const base = trimSlash(baseUrl || MEDIA_URL);
+    const results = [];
+    for (let i = 0; i < normalized.length; i += MAX_BATCH) {
+        const answer = await requestJson({
+            fetchImpl, url: `${base}/api/v1/views`, method: 'POST', token, signal,
+            body: { events: normalized.slice(i, i + MAX_BATCH) },
+        });
+        if (Array.isArray(answer.results)) results.push(...answer.results);
+    }
+    return { results };
+}
+
+/**
+ * Read counts at GET /api/v1/views/counts?refs=<JSON>. One ref or an array; more than 50 are split into calls of 50
+ * and their `counts` joined. With `real: true` and a token (the creator's, an admin's or a service token) each count
+ * carries `real` as well as the public `views`.
+ */
+async function counts(refs, { token, real = false, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = {}) {
+    const list = (Array.isArray(refs) ? refs : [refs]).map(refOf);
+    if (!list.length) return { counts: {} };
+    const base = trimSlash(baseUrl || MEDIA_URL);
+    const out = {};
+    for (let i = 0; i < list.length; i += COUNTS_BATCH) {
+        const q = new URLSearchParams();
+        q.set('refs', JSON.stringify(list.slice(i, i + COUNTS_BATCH)));
+        if (real) q.set('real', '1');
+        const answer = await requestJson({ fetchImpl, url: `${base}/api/v1/views/counts?${q.toString()}`, token, signal });
+        if (answer.counts && typeof answer.counts === 'object') Object.assign(out, answer.counts);
+    }
+    return { counts: out };
+}
+
+/**
+ * Read Media's aggregate at GET /api/v1/views/aggregate: per item, creator or site over `days`, with `real: true`
+ * and a token (a service, an admin, or the creator for their own scope) for the real numbers. `creator`, `service`,
+ * `kind`, `item_id`, `limit`, `offset_days`, `by_day`, `by_agent`, `by_hour`, `by_kind` and `people` are Media's aggregate filters
+ * (`by_agent`: which crawlers looked, `bots: [{ agent, views }]`; `by_hour`: the last 48 UTC hours, `hours`; `by_kind`:
+ * views by service and kind, `by_kind: [{ service, kind, views, …real }]`; `people`: new vs returning people for the
+ * window, `people`, real answers only for one item or one creator).
+ */
+function aggregateQuery(options = {}) {
+    const { scope, id, days, real = false, creator, service, kind, item_id, limit, offset_days, by_day = false, by_agent = false,
+        by_hour = false, by_kind = false, people = false } = options;
+    const s = scope == null ? 'item' : String(scope);
+    if (!['item', 'creator', 'site'].includes(s)) throw new TypeError('views.aggregate: scope is item, creator or site');
+    const q = new URLSearchParams();
+    q.set('scope', s);
+    if (id != null && id !== '') q.set('id', String(id));
+    if (days != null) {
+        const d = Number(days);
+        if (!Number.isInteger(d) || d < 1 || d > 365) throw new TypeError('views.aggregate: days is 1–365');
+        q.set('days', String(d));
+    }
+    if (real) q.set('real', '1');
+    if (creator != null && creator !== '') q.set('creator', String(creator));
+    if (service != null && service !== '') q.set('service', String(service));
+    if (kind != null && kind !== '') q.set('kind', String(kind));
+    if (item_id != null && item_id !== '') q.set('item_id', String(item_id));
+    if (limit != null) {
+        const n = Number(limit);
+        if (!Number.isInteger(n) || n < 1 || n > 500) throw new TypeError('views.aggregate: limit is 1–500');
+        q.set('limit', String(n));
+    }
+    if (offset_days != null) {
+        const n = Number(offset_days);
+        if (!Number.isInteger(n) || n < 0) throw new TypeError('views.aggregate: offset_days is 0 or more');
+        q.set('offset_days', String(n));
+    }
+    if (by_day) q.set('by_day', '1');
+    if (by_agent) q.set('by_agent', '1');
+    if (by_hour) q.set('by_hour', '1');
+    if (by_kind) q.set('by_kind', '1');
+    if (people) q.set('people', '1');
+    return q;
+}
+
+async function aggregate(options = {}) {
+    const q = aggregateQuery(options);
+    const { token, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = options;
+    const base = trimSlash(baseUrl || MEDIA_URL);
+    return await requestJson({ fetchImpl, url: `${base}/api/v1/views/aggregate?${q.toString()}`, token, signal });
+}
+
+/**
+ * Read one item's watch-through curve at GET /api/v1/views/retention: 20 mutually exclusive 5 % buckets, each the
+ * people whose furthest point fell in that span of the item (not cumulative). A creator's own token, an admin's or
+ * a first-party service token is required; Media answers 403 to anyone else (an OpenVibeError with the problem code).
+ */
+async function retention(ref, { token, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = {}) {
+    const r = refOf(ref);
+    const q = new URLSearchParams();
+    q.set('service', r.service); q.set('kind', r.kind); q.set('id', r.id);
+    const base = trimSlash(baseUrl || MEDIA_URL);
+    return await requestJson({ fetchImpl, url: `${base}/api/v1/views/retention?${q.toString()}`, token, signal });
+}
+
+/** OpenVibe.Report's views routes: `report.me({ token, days })` reads the signed-in creator's own numbers. */
+const report = {
+    async me({ token, days, fetchImpl = globalThis.fetch, baseUrl = REPORT_URL, signal } = {}) {
+        const q = new URLSearchParams();
+        if (days != null) {
+            const d = Number(days);
+            if (!DAYS.includes(d)) throw new TypeError(`views.report.me: days is one of ${DAYS.join(', ')}`);
+            q.set('days', String(d));
+        }
+        const base = trimSlash(baseUrl || REPORT_URL);
+        const suffix = q.toString() ? `?${q.toString()}` : '';
+        return await requestJson({ fetchImpl, url: `${base}/api/v1/views/me${suffix}`, token, signal });
+    },
+};
+
+/**
+ * The views client over an openvibe-sdk/core client. With no `baseUrl` each call goes to the client's own Media
+ * origin (`baseUrls.media`, else discovery), so a staging, local or self-hosted client never sends its token to
+ * production Media; an explicit `baseUrl` still wins for existing callers.
+ */
+function createViewsClient(client, { baseUrl } = {}) {
+    if (!client || typeof client.json !== 'function') throw new TypeError('createViewsClient: pass an openvibe-sdk/core client');
+    const base = baseUrl ? trimSlash(baseUrl) : undefined;
+    return {
+        /**
+         * Record one event or up to 20 at once. → { results: [{ accepted, counted, engaged, public, reason? }] }
+         * `session` is required by the service for a signed-out viewer; a signed-in viewer sends their token instead.
+         */
+        record(events, { signal } = {}) {
+            const list = Array.isArray(events) ? events : [events];
+            if (!list.length) throw new TypeError('views.record: send at least one event');
+            if (list.length > MAX_BATCH) throw new TypeError(`views.record: at most ${MAX_BATCH} events in one call`);
+            return client.json({
+                baseUrl: base, path: '/api/v1/views', method: 'POST',
+                json: { events: list.map(eventOf) }, signal, service: 'media',
+            });
+        },
+        /** One item's counts: the public views and live peak (and the real numbers with a real token, Media's rules). */
+        counts(ref, { signal } = {}) {
+            const r = refOf(ref);
+            return client.json({
+                baseUrl: base, path: '/api/v1/views/counts',
+                query: { service: r.service, kind: r.kind, id: r.id }, signal, service: 'media',
+            });
+        },
+        /** The same aggregate read as the standalone `aggregate()`, over this client's transport. */
+        aggregate(options = {}) {
+            const q = aggregateQuery(options);
+            const { signal, timeoutMs, deadlineMs } = options || {};
+            return client.json({
+                baseUrl: base, path: '/api/v1/views/aggregate',
+                query: Object.fromEntries(q), signal, timeoutMs, deadlineMs, service: 'media',
+            });
+        },
+        /** One item's watch-through curve (20 buckets), over this client's transport. */
+        retention(ref, { signal } = {}) {
+            const r = refOf(ref);
+            return client.json({
+                baseUrl: base, path: '/api/v1/views/retention',
+                query: { service: r.service, kind: r.kind, id: r.id }, signal, service: 'media',
+            });
+        },
+    };
+}
+
+module.exports = {
+    createViewsClient, track, counts, aggregate, retention, report,
+    refOf, eventOf, MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH, DAYS, HOWS,
+};
+},
+// ── 12: src/streaming-capabilities.js ───────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -2006,7 +2315,7 @@ function createStreamingCapabilitiesClient(client) {
 
 module.exports = { createStreamingCapabilitiesClient };
 },
-// ── 12: src/core/paginate.js ────────────────────────────────────────
+// ── 13: src/core/paginate.js ────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2050,7 +2359,7 @@ function offsetPager(load, { limit = 50 } = {}) {
 
 module.exports = { paginate, offsetPager };
 },
-// ── 13: src/wallet.js ───────────────────────────────────────────────
+// ── 14: src/wallet.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -2126,7 +2435,7 @@ function createWalletClient(client, { billingUrl, inventoryUrl, networkUrl } = {
 
 module.exports = { createWalletClient };
 },
-// ── 14: src/auth/browser.js ─────────────────────────────────────────
+// ── 15: src/auth/browser.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2269,16 +2578,16 @@ function unverifiedClaims(token) {
 
 module.exports = { createPkcePair, createState, buildAuthorizeUrl, startAuthorization, readCallback, base64url, decodeUnverified, unverifiedClaims };
 },
-// ── 15: src/locker.js ───────────────────────────────────────────────
+// ── 16: src/locker.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
  * openvibe-sdk/locker: the subpath entry. The format, the three locks, the streams and the
  * keys. WebCrypto only, in Node and in the browser.
  */
-module.exports = __load(16);
+module.exports = __load(17);
 },
-// ── 16: src/locker/index.js ─────────────────────────────────────────
+// ── 17: src/locker/index.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2292,14 +2601,14 @@ function (module, exports) {
  *   const sealed = await seal('a note', { lock: 'people', keys: [{ subject, publicKey: person.ecdhPublic }] });
  *   const note = await open(sealed, { privateKey: person.ecdh.privateKey, subject });
  */
-const format = __load(17);
-const keys = __load(21);
-const seal = __load(23);
-const { padme } = __load(20);
-const { inspect } = __load(24);
-const { recoveryWords, isRecoveryPhrase, RECOVERY_WORDS } = __load(25);
-const { WORDS } = __load(22);
-const { LockerError } = __load(19);
+const format = __load(18);
+const keys = __load(22);
+const seal = __load(24);
+const { padme } = __load(21);
+const { inspect } = __load(25);
+const { recoveryWords, isRecoveryPhrase, RECOVERY_WORDS } = __load(26);
+const { WORDS } = __load(23);
+const { LockerError } = __load(20);
 
 module.exports = {
     // The format.
@@ -2350,7 +2659,7 @@ module.exports = {
     LockerError,
 };
 },
-// ── 17: src/locker/format.js ────────────────────────────────────────
+// ── 18: src/locker/format.js ────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2369,9 +2678,9 @@ function (module, exports) {
  *   | len  | flags| nonce (12 bytes)         | ciphertext + 16-byte tag |
  *   +------+------+--------------------------+--------------------------+
  */
-const { utf8, fromUtf8, concat, base64, fromBase64, u32be, readU32be, canonicalJson } = __load(18);
-const { fail } = __load(19);
-const { padme } = __load(20);
+const { utf8, fromUtf8, concat, base64, fromBase64, u32be, readU32be, canonicalJson } = __load(19);
+const { fail } = __load(20);
+const { padme } = __load(21);
 
 /** The four bytes that say "this is a Locker envelope". */
 const MAGIC = 'OVLK';
@@ -2499,7 +2808,7 @@ module.exports = {
     chunkCount, lastChunkSize, paddedSize, chunkNonce, encodeChunk, nonceBaseBytes,
 };
 },
-// ── 18: src/locker/bytes.js ─────────────────────────────────────────
+// ── 19: src/locker/bytes.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2588,7 +2897,7 @@ module.exports = {
     u32be, readU32be, u64be, readU64be, canonicalJson,
 };
 },
-// ── 19: src/locker/errors.js ────────────────────────────────────────
+// ── 20: src/locker/errors.js ────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2614,7 +2923,7 @@ function fail(code, message) { throw new LockerError(code, message); }
 
 module.exports = { LockerError, fail };
 },
-// ── 20: src/locker/padme.js ─────────────────────────────────────────
+// ── 21: src/locker/padme.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2665,7 +2974,7 @@ function padme(size) {
 
 module.exports = { padme, exponentOf };
 },
-// ── 21: src/locker/keys.js ──────────────────────────────────────────
+// ── 22: src/locker/keys.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2675,9 +2984,9 @@ function (module, exports) {
  * WebCrypto only: globalThis.crypto.subtle. No other crypto library, nothing hand-rolled: the
  * ECDH, the ECDSA, the HKDF, the PBKDF2 and the AES-GCM are all the browser's own.
  */
-const { utf8, concat, base64, base64url, fromBase64, canonicalJson } = __load(18);
-const { fail } = __load(19);
-const { WORDS } = __load(22);
+const { utf8, concat, base64, base64url, fromBase64, canonicalJson } = __load(19);
+const { fail } = __load(20);
+const { WORDS } = __load(23);
 
 /** The suite of the key pairs: P-256, which every browser's WebCrypto has. */
 const CURVE = 'P-256';
@@ -3033,7 +3342,7 @@ module.exports = {
     peopleSlotAad, passwordSlotAad, wrapFor, unwrapPeopleSlot, wrapForPassword, unwrapPasswordSlot,
 };
 },
-// ── 22: src/locker/words.js ─────────────────────────────────────────
+// ── 23: src/locker/words.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3083,7 +3392,7 @@ const WORDS = [
 
 module.exports = { WORDS };
 },
-// ── 23: src/locker/seal.js ──────────────────────────────────────────
+// ── 24: src/locker/seal.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3095,17 +3404,17 @@ function (module, exports) {
  */
 const {
     utf8, fromUtf8, concat, base64, base64url, fromBase64url, u32be, readU32be, u64be, readU64be,
-} = __load(18);
-const { fail } = __load(19);
+} = __load(19);
+const { fail } = __load(20);
 const {
     MAGIC, VERSION, SUITE, CHUNK_SIZE, TAG_SIZE, NONCE_BASE_SIZE, LENGTH_PREFIX, MIN_PADDED_SIZE,
     FINAL_FLAG, coreOf, chunkAad, encodeHeader, encodeEnvelope, readHeader, chunkCount,
     lastChunkSize, paddedSize, chunkNonce, encodeChunk, nonceBaseBytes,
-} = __load(17);
+} = __load(18);
 const {
     KEY_BYTES, PASSWORD_ITERATIONS, subtle, platformRandom, importContentKey, publicJwk,
     jwkThumbprint, wrapFor, unwrapPeopleSlot, wrapForPassword, unwrapPasswordSlot, resolveEphemeral,
-} = __load(21);
+} = __load(22);
 
 /** The content as bytes: a string is UTF-8, anything else is taken as it is. */
 function toBytes(content) {
@@ -3693,7 +4002,7 @@ module.exports = {
     publicKeyOf, privateKeyOf, slotForPerson,
 };
 },
-// ── 24: src/locker/inspect.js ───────────────────────────────────────
+// ── 25: src/locker/inspect.js ───────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3706,8 +4015,8 @@ function (module, exports) {
  * The header holds no content, only wrapped keys, so this says nothing the server does not
  * already see.
  */
-const { envelopeBytes, readCore } = __load(23);
-const { readHeader } = __load(17);
+const { envelopeBytes, readCore } = __load(24);
+const { readHeader } = __load(18);
 
 /**
  * What an envelope says about itself.
@@ -3739,7 +4048,7 @@ function inspect(bytes) {
 
 module.exports = { inspect };
 },
-// ── 25: src/locker/recovery.js ──────────────────────────────────────
+// ── 26: src/locker/recovery.js ──────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3753,9 +4062,9 @@ function (module, exports) {
  * wrong simply does not open anything. isRecoveryPhrase only says whether every word is one of
  * the 256, so a UI can tell a typo from a word that was never in the list.
  */
-const { fail } = __load(19);
-const { platformRandom } = __load(21);
-const { WORDS } = __load(22);
+const { fail } = __load(20);
+const { platformRandom } = __load(22);
+const { WORDS } = __load(23);
 
 /** How many words a recovery phrase has, unless the caller says otherwise. */
 const RECOVERY_WORDS = 24;
@@ -3790,7 +4099,7 @@ function isRecoveryPhrase(phrase) {
 
 module.exports = { RECOVERY_WORDS, recoveryWords, isRecoveryPhrase };
 },
-// ── 26: src/registry.js ─────────────────────────────────────────────
+// ── 27: src/registry.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3827,7 +4136,7 @@ function createRegistryClient(client, { baseUrl } = {}) {
 
 module.exports = { createRegistryClient };
 },
-// ── 27: src/trust.js ────────────────────────────────────────────────
+// ── 28: src/trust.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -3885,7 +4194,7 @@ function atLeast(signals, band) {
 
 module.exports = { createTrustClient, isNew, atLeast, AGE_BANDS };
 },
-// ── 28: src/levels.js ───────────────────────────────────────────────
+// ── 29: src/levels.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** Network owns experience. Reads are public; awards require network.levels.award. */
@@ -3909,7 +4218,7 @@ function createLevelsClient(client, { baseUrl } = {}) {
 }
 module.exports = { createLevelsClient };
 },
-// ── 29: src/modules.js ──────────────────────────────────────────────
+// ── 30: src/modules.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3988,7 +4297,7 @@ function createModulesClient(client, { baseUrl, maxAttempts = 5 } = {}) {
 
 module.exports = { createModulesClient };
 },
-// ── 30: src/connections.js ──────────────────────────────────────────
+// ── 31: src/connections.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4013,7 +4322,7 @@ function (module, exports) {
  * OpenVibeError: connections.exists (409), connections.limit (409), connections.not_found (404),
  * connections.grant_required (403), connections.rate_limited (429, Retry-After), …
  */
-const { unverifiedClaims } = __load(14);
+const { unverifiedClaims } = __load(15);
 const { beforeSend, isCoreClient } = __load(2);
 const { OpenVibeError } = __load(3);
 
@@ -4184,7 +4493,7 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
 
 module.exports = { createConnectionsClient, STATUSES, NEXT_STEPS };
 },
-// ── 31: src/friends.js ──────────────────────────────────────────────
+// ── 32: src/friends.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4205,7 +4514,7 @@ function (module, exports) {
  * The person's own calls need their own token (list, add, accept, remove); subjects() needs a service
  * token holding network.friends.read. Browser-safe.
  */
-const { normalizeUsername, displayUsername } = __load(32);
+const { normalizeUsername, displayUsername } = __load(33);
 
 /** The path segment a call names: a usr_ subject or a username. */
 function who(subjectOrUsername) {
@@ -4254,7 +4563,7 @@ function createFriendsClient(client, { baseUrl } = {}) {
 
 module.exports = { createFriendsClient };
 },
-// ── 32: src/usernames.js ────────────────────────────────────────────
+// ── 33: src/usernames.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** Network owns names. Syntax checks and availability are hints, never grants of ownership. */
@@ -4382,7 +4691,7 @@ function createUsernameClient(client, { baseUrl } = {}) {
 
 module.exports = { createUsernameClient, normalizeUsername, displayUsername, profilePath };
 },
-// ── 33: src/realtime.js ─────────────────────────────────────────────
+// ── 34: src/realtime.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4635,7 +4944,7 @@ function createRealtimeClient(client, defaults = {}) {
 
 module.exports = { subscribe, createRealtimeClient, parseSSE, DEFAULT_ORIGIN };
 },
-// ── 34: src/media.js ────────────────────────────────────────────────
+// ── 35: src/media.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4657,8 +4966,8 @@ function (module, exports) {
  * `public_url` to null for them; other files get `public_url` (the absolute `url`).
  */
 const { isOpenVibeError } = __load(3);
-const { paginate, offsetPager } = __load(12);
-const { createObjectsClient } = __load(35);
+const { paginate, offsetPager } = __load(13);
+const { createObjectsClient } = __load(36);
 
 const DEFAULT_PUBLIC_ORIGIN = 'https://openvibe.media';
 const enc = encodeURIComponent;
@@ -4920,7 +5229,7 @@ function createMediaClient(client, { app, apiKey, actingUserId, baseUrl, publicO
 
 module.exports = { createMediaClient, createObjectsClient, mediaUrls, DEFAULT_PUBLIC_ORIGIN };
 },
-// ── 35: src/objects.js ──────────────────────────────────────────────
+// ── 36: src/objects.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4951,7 +5260,7 @@ function (module, exports) {
  */
 const { createClient } = __load(2);
 const { OpenVibeError, isOpenVibeError } = __load(3);
-const { paginate } = __load(12);
+const { paginate } = __load(13);
 
 const MIB = 1024 * 1024;
 const enc = encodeURIComponent;
@@ -5248,7 +5557,7 @@ function createObjectsClient({
 
 module.exports = { createObjectsClient };
 },
-// ── 36: src/composer.js ─────────────────────────────────────────────
+// ── 37: src/composer.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5391,7 +5700,7 @@ function createComposerClient(client, { mediaBaseUrl, networkBaseUrl } = {}) {
 
 module.exports = { createComposerClient, MEDIA_ORIGIN, NETWORK_ORIGIN, ATTACHMENT_MAX };
 },
-// ── 37: src/cam/index.js ────────────────────────────────────────────
+// ── 38: src/cam/index.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5538,10 +5847,10 @@ function defineOvCamera(options = {}) {
 
 module.exports = { defineOvCamera, OV_CAMERA_SRC, CAM_KIT_SRC, CAM_KIT_SRI, loadCamKit, open, capture, settings };
 },
-// ── 38: src/media-upload.js ─────────────────────────────────────────
+// ── 39: src/media-upload.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
-const { createObjectsClient } = __load(34);
+const { createObjectsClient } = __load(35);
 const MIB = 1024 * 1024;
 
 /** Media's resumable multipart transport, configured for 8 MiB parts and three in flight. */
@@ -5558,7 +5867,7 @@ function createUploadClient(config) {
 
 module.exports = { createUploadClient };
 },
-// ── 39: src/ui.js ───────────────────────────────────────────────────
+// ── 40: src/ui.js ───────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -5571,7 +5880,7 @@ function progress(el, options) {
 
 module.exports = { progress };
 },
-// ── 40: src/ui-layout.js ────────────────────────────────────────────
+// ── 41: src/ui-layout.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5877,7 +6186,7 @@ function merge(layout, patch) {
 
 module.exports = { validate, applyDefaults, merge, PRESSED_PX };
 },
-// ── 41: src/community.js ────────────────────────────────────────────
+// ── 42: src/community.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5900,7 +6209,7 @@ function (module, exports) {
  */
 const { isOpenVibeError } = __load(3);
 const { isActingSubjectId } = __load(5);
-const { paginate, offsetPager } = __load(12);
+const { paginate, offsetPager } = __load(13);
 
 const enc = encodeURIComponent;
 
@@ -6060,7 +6369,7 @@ function createCommunityClient(client, defaults = {}) {
 
 module.exports = { createCommunityClient, actingHeaders };
 },
-// ── 42: src/home-feed.js ────────────────────────────────────────────
+// ── 43: src/home-feed.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** The menu's portable Home layout, network day counts, what people do now and personal wall. Pass a user-token core
@@ -6092,7 +6401,7 @@ function createHomeFeedClient(client, { networkBaseUrl, communityBaseUrl } = {})
 
 module.exports = { createHomeFeedClient };
 },
-// ── 43: src/feed.js ─────────────────────────────────────────────────
+// ── 44: src/feed.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -6109,284 +6418,6 @@ function createFeedClient(client, { communityBaseUrl } = {}) {
 }
 
 module.exports = { createFeedClient };
-},
-// ── 44: src/views.js ────────────────────────────────────────────────
-function (module, exports) {
-'use strict';
-
-/**
- * openvibe-sdk/views — OpenVibe.Media's view store and OpenVibe.Report's views, for Node and the browser.
- *
- * Two counts (12-16, the owner: "two viewer counts kinda like YouTube … Only show real view counts to the creators
- * and admins"): `views` is the public number (an impression, preview, open, play or replay, or a bot); `real` (people,
- * watched, engaged, completed, watch time, by site) is the creator's, an admin's or a first-party service's.
- *
- * The module exports track, counts, aggregate, retention and report:
- *   await track(events, { token, session });                   POST /api/v1/views (splits 20 at a time)
- *   await counts(refs, { token, real: true });                 GET  /api/v1/views/counts?refs=… (splits 50 at a time)
- *   await aggregate({ scope: 'creator', id, days: 7, real: true, token });   GET /api/v1/views/aggregate
- *   await retention({ service, kind, id }, { token });        GET  /api/v1/views/retention
- *   await report.me({ token, days: 30 });                      GET  /api/v1/views/me on OpenVibe.Report
- *
- * A server or a community app reporting views of its own items puts its app id in `ref.service` (for example
- * `community`; `service` in the options fills it in when a ref leaves it out). A signed-in viewer sends their Network
- * token as `token`; a signed-out viewer's page keeps a random `session` id (8–128 characters of letters, digits,
- * `. _ ~ -`) and sends it with its events. `fetchImpl` (default globalThis.fetch) lets a server or a test pass its own
- * fetch. Browser-safe: no Node modules.
- *
- * The older createViewsClient(client) (an openvibe-sdk/core client) stays for existing callers: record() posts up to
- * 20 events and counts(ref) reads one item's counts.
- */
-const { OpenVibeError } = __load(3);
-
-const MEDIA_URL = 'https://openvibe.media';
-const REPORT_URL = 'https://openvibe.report';
-const MAX_BATCH = 20;
-const COUNTS_BATCH = 50;
-const DAYS = [7, 30, 90];
-const HOWS = ['impression', 'preview', 'open', 'watch', 'live', 'chat', 'bot'];
-const SERVICE_RE = /^[a-z][a-z0-9-]{1,39}$/;
-const KIND_RE = /^[a-z][a-z0-9_]{1,39}$/;
-const SESSION_RE = /^[A-Za-z0-9._~-]{8,128}$/;
-const AGENT_RE = /^[A-Za-z0-9 ._-]{1,40}$/;
-const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
-
-function refOf(ref) {
-    if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw new TypeError('views: ref must be { service, kind, id }');
-    const service = String(ref.service || '');
-    const kind = String(ref.kind || '');
-    const id = ref.id == null ? '' : String(ref.id);
-    if (!SERVICE_RE.test(service)) throw new TypeError('views: ref.service is a service id (media, live, network…)');
-    if (!KIND_RE.test(kind)) throw new TypeError('views: ref.kind is an item type (vod, clip, recording, stream…)');
-    if (!id || id.length > 200) throw new TypeError('views: ref.id is 1–200 characters');
-    const out = { service, kind, id };
-    if (ref.site != null) {
-        if (!/^[a-z][a-z0-9-]{0,39}$/.test(String(ref.site))) throw new TypeError('views: ref.site is a site id');
-        out.site = String(ref.site);
-    }
-    if (ref.creator != null) {
-        if (String(ref.creator).length > 200) throw new TypeError('views: ref.creator is at most 200 characters');
-        out.creator = String(ref.creator);
-    }
-    return out;
-}
-
-function eventOf(event) {
-    if (!event || typeof event !== 'object' || Array.isArray(event)) throw new TypeError('views.track: each event is an object');
-    const how = String(event.how || '');
-    if (!HOWS.includes(how)) throw new TypeError(`views.track: how is ${HOWS.join(', ')}`);
-    const seconds = Number(event.seconds);
-    if (!Number.isFinite(seconds) || seconds < 0 || seconds > 86400) throw new TypeError('views.track: seconds is 0–86400');
-    const out = { ref: refOf(event.ref), how, seconds };
-    if (event.start === true) out.start = true;
-    if (event.of_seconds != null) {
-        const of = Number(event.of_seconds);
-        if (!Number.isFinite(of) || of <= 0 || of > 86400) throw new TypeError('views.track: of_seconds is 1–86400');
-        out.of_seconds = of;
-    }
-    if (event.agent != null) {
-        const agent = String(event.agent);
-        if (!AGENT_RE.test(agent)) throw new TypeError('views.track: agent is 1–40 letters, digits, space, . _ or -');
-        out.agent = agent;
-    }
-    if (event.session != null) {
-        if (!SESSION_RE.test(String(event.session))) throw new TypeError('views.track: session is 8–128 letters, digits, . _ ~ or -');
-        out.session = String(event.session);
-    }
-    if (event.subject != null) {
-        if (!SUBJECT_RE.test(String(event.subject))) throw new TypeError('views.track: subject is a person subject (usr_…)');
-        out.subject = String(event.subject);
-    }
-    return out;
-}
-
-const trimSlash = (s) => String(s || '').replace(/\/+$/, '');
-
-async function bearer(token) {
-    const t = typeof token === 'function' ? await token() : token;
-    return t ? String(t) : null;
-}
-
-async function requestJson({ fetchImpl = globalThis.fetch, url, method = 'GET', token, body, signal }) {
-    if (typeof fetchImpl !== 'function') throw new TypeError('views: no fetch available; pass fetchImpl');
-    const headers = { Accept: 'application/json' };
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const t = await bearer(token);
-    if (t) headers.Authorization = `Bearer ${t}`;
-    let res;
-    try {
-        res = await fetchImpl(url, {
-            method, headers,
-            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-            ...(signal ? { signal } : {}),
-        });
-    } catch (err) {
-        if (err && (err.name === 'AbortError' || err.code === 20)) {
-            throw new OpenVibeError({ code: 'sdk.aborted', message: `${method} ${url}: aborted`, cause: err });
-        }
-        throw new OpenVibeError({ code: 'sdk.network_error', message: `${method} ${url.split('?')[0]}: ${err && err.message ? err.message : 'network error'}`, cause: err });
-    }
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw OpenVibeError.fromResponse({ status: res.status, body: data, method, url });
-    if (data == null || typeof data !== 'object') {
-        throw new OpenVibeError({ code: 'sdk.bad_response', status: res.status, message: `${method} ${url.split('?')[0]}: bad response` });
-    }
-    return data;
-}
-
-/**
- * Record view events at POST /api/v1/views. Up to 20 events a call; more are split in order into calls of 20 and the
- * answers' `results` are joined. `session` is the default session for events that carry none; `service` fills in
- * `ref.service` when a ref leaves it out. `token` is the signed-in person's (or a service's) Network token.
- */
-async function track(events, { token, session, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, service, signal } = {}) {
-    const list = Array.isArray(events) ? events : [events];
-    if (!list.length) throw new TypeError('views.track: send at least one event');
-    if (session != null && !SESSION_RE.test(String(session))) throw new TypeError('views.track: session is 8–128 letters, digits, . _ ~ or -');
-    const normalized = list.map((raw) => {
-        const input = service && raw && typeof raw === 'object' && raw.ref && !raw.ref.service
-            ? { ...raw, ref: { ...raw.ref, service } } : raw;
-        const ev = eventOf(input);
-        if (!ev.session && session != null) ev.session = String(session);
-        return ev;
-    });
-    const base = trimSlash(baseUrl || MEDIA_URL);
-    const results = [];
-    for (let i = 0; i < normalized.length; i += MAX_BATCH) {
-        const answer = await requestJson({
-            fetchImpl, url: `${base}/api/v1/views`, method: 'POST', token, signal,
-            body: { events: normalized.slice(i, i + MAX_BATCH) },
-        });
-        if (Array.isArray(answer.results)) results.push(...answer.results);
-    }
-    return { results };
-}
-
-/**
- * Read counts at GET /api/v1/views/counts?refs=<JSON>. One ref or an array; more than 50 are split into calls of 50
- * and their `counts` joined. With `real: true` and a token (the creator's, an admin's or a service token) each count
- * carries `real` as well as the public `views`.
- */
-async function counts(refs, { token, real = false, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = {}) {
-    const list = (Array.isArray(refs) ? refs : [refs]).map(refOf);
-    if (!list.length) return { counts: {} };
-    const base = trimSlash(baseUrl || MEDIA_URL);
-    const out = {};
-    for (let i = 0; i < list.length; i += COUNTS_BATCH) {
-        const q = new URLSearchParams();
-        q.set('refs', JSON.stringify(list.slice(i, i + COUNTS_BATCH)));
-        if (real) q.set('real', '1');
-        const answer = await requestJson({ fetchImpl, url: `${base}/api/v1/views/counts?${q.toString()}`, token, signal });
-        if (answer.counts && typeof answer.counts === 'object') Object.assign(out, answer.counts);
-    }
-    return { counts: out };
-}
-
-/**
- * Read Media's aggregate at GET /api/v1/views/aggregate: per item, creator or site over `days`, with `real: true`
- * and a token (a service, an admin, or the creator for their own scope) for the real numbers. `creator`, `service`,
- * `kind`, `item_id`, `limit`, `offset_days`, `by_day`, `by_agent`, `by_hour`, `by_kind` and `people` are Media's aggregate filters
- * (`by_agent`: which crawlers looked, `bots: [{ agent, views }]`; `by_hour`: the last 48 UTC hours, `hours`; `by_kind`:
- * views by service and kind, `by_kind: [{ service, kind, views, …real }]`; `people`: new vs returning people for the
- * window, `people`, real answers only for one item or one creator).
- */
-async function aggregate(options = {}) {
-    const { scope, id, days, real = false, token, creator, service, kind, item_id, limit, offset_days, by_day = false, by_agent = false,
-        by_hour = false, by_kind = false, people = false, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = options;
-    const s = scope == null ? 'item' : String(scope);
-    if (!['item', 'creator', 'site'].includes(s)) throw new TypeError('views.aggregate: scope is item, creator or site');
-    const q = new URLSearchParams();
-    q.set('scope', s);
-    if (id != null && id !== '') q.set('id', String(id));
-    if (days != null) {
-        const d = Number(days);
-        if (!Number.isInteger(d) || d < 1 || d > 365) throw new TypeError('views.aggregate: days is 1–365');
-        q.set('days', String(d));
-    }
-    if (real) q.set('real', '1');
-    if (creator != null && creator !== '') q.set('creator', String(creator));
-    if (service != null && service !== '') q.set('service', String(service));
-    if (kind != null && kind !== '') q.set('kind', String(kind));
-    if (item_id != null && item_id !== '') q.set('item_id', String(item_id));
-    if (limit != null) {
-        const n = Number(limit);
-        if (!Number.isInteger(n) || n < 1 || n > 500) throw new TypeError('views.aggregate: limit is 1–500');
-        q.set('limit', String(n));
-    }
-    if (offset_days != null) {
-        const n = Number(offset_days);
-        if (!Number.isInteger(n) || n < 0) throw new TypeError('views.aggregate: offset_days is 0 or more');
-        q.set('offset_days', String(n));
-    }
-    if (by_day) q.set('by_day', '1');
-    if (by_agent) q.set('by_agent', '1');
-    if (by_hour) q.set('by_hour', '1');
-    if (by_kind) q.set('by_kind', '1');
-    if (people) q.set('people', '1');
-    const base = trimSlash(baseUrl || MEDIA_URL);
-    return await requestJson({ fetchImpl, url: `${base}/api/v1/views/aggregate?${q.toString()}`, token, signal });
-}
-
-/**
- * Read one item's watch-through curve at GET /api/v1/views/retention: 20 mutually exclusive 5 % buckets, each the
- * people whose furthest point fell in that span of the item (not cumulative). A creator's own token, an admin's or
- * a first-party service token is required; Media answers 403 to anyone else (an OpenVibeError with the problem code).
- */
-async function retention(ref, { token, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = {}) {
-    const r = refOf(ref);
-    const q = new URLSearchParams();
-    q.set('service', r.service); q.set('kind', r.kind); q.set('id', r.id);
-    const base = trimSlash(baseUrl || MEDIA_URL);
-    return await requestJson({ fetchImpl, url: `${base}/api/v1/views/retention?${q.toString()}`, token, signal });
-}
-
-/** OpenVibe.Report's views routes: `report.me({ token, days })` reads the signed-in creator's own numbers. */
-const report = {
-    async me({ token, days, fetchImpl = globalThis.fetch, baseUrl = REPORT_URL, signal } = {}) {
-        const q = new URLSearchParams();
-        if (days != null) {
-            const d = Number(days);
-            if (!DAYS.includes(d)) throw new TypeError(`views.report.me: days is one of ${DAYS.join(', ')}`);
-            q.set('days', String(d));
-        }
-        const base = trimSlash(baseUrl || REPORT_URL);
-        const suffix = q.toString() ? `?${q.toString()}` : '';
-        return await requestJson({ fetchImpl, url: `${base}/api/v1/views/me${suffix}`, token, signal });
-    },
-};
-
-function createViewsClient(client, { baseUrl = MEDIA_URL } = {}) {
-    if (!client || typeof client.json !== 'function') throw new TypeError('createViewsClient: pass an openvibe-sdk/core client');
-    const base = trimSlash(baseUrl || MEDIA_URL);
-    return {
-        /**
-         * Record one event or up to 20 at once. → { results: [{ accepted, counted, engaged, public, reason? }] }
-         * `session` is required by the service for a signed-out viewer; a signed-in viewer sends their token instead.
-         */
-        record(events, { signal } = {}) {
-            const list = Array.isArray(events) ? events : [events];
-            if (!list.length) throw new TypeError('views.record: send at least one event');
-            if (list.length > MAX_BATCH) throw new TypeError(`views.record: at most ${MAX_BATCH} events in one call`);
-            return client.json({
-                baseUrl: base, path: '/api/v1/views', method: 'POST',
-                json: { events: list.map(eventOf) }, signal, service: 'media',
-            });
-        },
-        /** One item's counts: the public views and live peak (and the real numbers with a real token, Media's rules). */
-        counts(ref, { signal } = {}) {
-            const r = refOf(ref);
-            return client.json({
-                baseUrl: base, path: '/api/v1/views/counts',
-                query: { service: r.service, kind: r.kind, id: r.id }, signal, service: 'media',
-            });
-        },
-    };
-}
-
-module.exports = {
-    createViewsClient, track, counts, aggregate, retention, report,
-    refOf, eventOf, MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH, DAYS, HOWS,
-};
 },
 // ── 45: src/bot.js ──────────────────────────────────────────────────
 function (module, exports) {
@@ -6426,7 +6457,7 @@ function (module, exports) {
  */
 const { isOpenVibeError, OpenVibeError } = __load(3);
 const { isActingSubjectId } = __load(5);
-const { paginate } = __load(12);
+const { paginate } = __load(13);
 
 const enc = encodeURIComponent;
 const DEFAULT_BOT_URL = 'https://openvibe.bot';
@@ -8130,7 +8161,7 @@ function (module, exports) {
  *   await feed.publish({ eventType: 'prompt', text: 'Add a dark mode' });           // or a list, or Live's envelopes
  */
 const { OpenVibeError, isOpenVibeError } = __load(3);
-const { parseSSE } = __load(33);
+const { parseSSE } = __load(34);
 
 const enc = encodeURIComponent;
 const history = __load(55);
@@ -8899,7 +8930,7 @@ function createAiClient(client, defaults = {}) {
     };
 
     // Files live in Media; turns carry only their Media object references.
-    const fileObjects = defaults.objectsClient || (defaults.media ? __load(35).createObjectsClient(defaults.media) : null);
+    const fileObjects = defaults.objectsClient || (defaults.media ? __load(36).createObjectsClient(defaults.media) : null);
     const requireFiles = (method) => { if (!fileObjects) throw new TypeError(`ai.files.${method}: configure defaults.media or defaults.objectsClient`); };
     const files = {
         async attach(data, { filename, mediaType, subject, signal, ...options } = {}) {
@@ -9040,7 +9071,7 @@ function (module, exports) {
 const { OpenVibeError, isOpenVibeError } = __load(3);
 const { newIdempotencyKey } = __load(5);
 const { appendFiles } = __load(60);
-const { parseSSE } = __load(33);
+const { parseSSE } = __load(34);
 
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 const TERMINAL_EVENTS = new Set(['job.succeeded', 'job.failed', 'job.cancelled']);
@@ -9272,7 +9303,7 @@ function (module, exports) {
  * at the end of this file; `openvibe-sdk/agents/loop` is where they are called.
  */
 const { OpenVibeError, isOpenVibeError } = __load(3);
-const { parseSSE } = __load(33);
+const { parseSSE } = __load(34);
 
 const enc = encodeURIComponent;
 const pause = (ms, signal) => new Promise((resolve) => {
@@ -10327,7 +10358,7 @@ function (module, exports) {
  * Other mutations that Network does not dedupe are not retried either; reads, PUT and DELETE are.
  */
 const { isOpenVibeError } = __load(3);
-const { paginate } = __load(12);
+const { paginate } = __load(13);
 
 const enc = encodeURIComponent;
 
@@ -10516,7 +10547,7 @@ module.exports = { createHistoryClient };
 // ── 68: src/user-card.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
-const { displayUsername, normalizeUsername } = __load(32);
+const { displayUsername, normalizeUsername } = __load(33);
 /** One public Network aggregate. Hidden/unavailable fields stay absent; no credentials are needed. */
 function createUserCardClient(client, { baseUrl } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createUserCardClient: pass an SDK core client');

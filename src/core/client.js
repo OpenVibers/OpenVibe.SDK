@@ -20,6 +20,7 @@ const { createFramesClient } = require('../frames');
 const { createClipsClient } = require('../clips');
 const { createTranscriptClient } = require('../transcript');
 const { createTimelineClient } = require('../timeline');
+const { createViewsClient } = require('../views');
 const { createStreamingCapabilitiesClient } = require('../streaming-capabilities');
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
@@ -377,6 +378,7 @@ function build(cfg, shared, ctx) {
         },
         options: cfg,
     };
+    client.views = createViewsClient(client);
     coreClients.add(client);
     return client;
 }
