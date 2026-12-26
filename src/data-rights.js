@@ -184,4 +184,88 @@ function scan({ root, dirs, ignore = [] }) {
     return out;
 }
 
-module.exports = { SOURCES, USES, REVIEW_DAYS, may, why, only, allowed, credit, keepMs, due, scan, sourceOf };
+/** The smallest group of people a public number may describe. Under five, a count is about identifiable
+ * people, not a crowd (the analytics data-rights review). Callers may raise it, never lower it. */
+const MIN_PUBLIC_PEOPLE = 5;
+
+const publicFloor = (minPeople) => Math.max(MIN_PUBLIC_PEOPLE, Math.floor(Number(minPeople) || 0));
+
+/** A person is a stable ID: a nonblank string without surrounding whitespace (an account, `usr_…`). An object
+ * is not an ID (one person as two objects would count twice and slip past an opt-out), a blank string is not
+ * one person, and a number or a padded string would miss an opt-out listed as the plain string. */
+const personId = (who, where) => {
+    if (typeof who === 'string' && who.trim() !== '' && who === who.trim()) return who;
+    const shown = typeof who === 'string' ? JSON.stringify(who) : typeof who;
+    throw new TypeError(`${where} must be a stable, nonblank person ID string, not ${shown}`);
+};
+
+const optedOutOf = (optedOut) => {
+    if (typeof optedOut === 'function') return optedOut;
+    const set = new Set();
+    for (const who of optedOut || []) set.add(personId(who, 'publicAggregate: an optedOut entry'));
+    return (who) => set.has(who);
+};
+
+/** A numeric bucket or count is a finite number: NaN and Infinity serialize as null and Infinity passes any floor. */
+const finite = (n, what, shown = String(n)) => {
+    if (!Number.isFinite(n)) throw new TypeError(`${what} must be a finite number, not ${shown}`);
+    return n;
+};
+
+/**
+ * Public numbers from raw event rows (the analytics review: public answers are aggregates only, counts
+ * under five are hidden, nothing about a person is public). Returns one row per group — { group, people,
+ * events } — with people counted distinctly and opted-out people excluded before anything is counted, so
+ * an opted-out person's events contribute to nothing published. A group under the floor is omitted
+ * entirely, never shown as a smaller number. Rows whose group reads null are skipped; rows without a
+ * subject (null or undefined: anonymous edge counts) count as events but never as people. A subject is a
+ * stable person ID string (see personId): a daily-rotating visitor hash is not one, since one person becomes
+ * a new "person" every day and cannot be matched to an opt-out. A bucket is a string, a finite number
+ * (hourly summaries) or a boolean (bot/human): anything else is a programming mistake and throws, like
+ * `may()` on an unknown use, rather than publishing a group nobody's formatter can render.
+ */
+function publicAggregate(rows, { groupOf, subjectOf, optedOut = null, minPeople = MIN_PUBLIC_PEOPLE } = {}) {
+    const out = optedOutOf(optedOut);
+    const floor = publicFloor(minPeople);
+    const groups = new Map();
+    for (const row of rows || []) {
+        const group = groupOf ? groupOf(row) : null;
+        if (group == null || group === '') continue;
+        const kind = typeof group;
+        if (kind !== 'string' && kind !== 'number' && kind !== 'boolean') {
+            throw new TypeError(`publicAggregate: groupOf must return a string, number or boolean bucket, not ${kind}`);
+        }
+        if (kind === 'number') finite(group, 'publicAggregate: a numeric bucket');
+        const raw = subjectOf ? subjectOf(row) : null;
+        const who = raw == null ? null : personId(raw, 'publicAggregate: subjectOf');
+        if (who != null && out(who)) continue;
+        let g = groups.get(group);
+        if (!g) { g = { group, people: new Set(), events: 0 }; groups.set(group, g); }
+        g.events++;
+        if (who != null) g.people.add(who);
+    }
+    return [...groups.values()]
+        .filter((g) => g.people.size >= floor)
+        .map((g) => ({ group: g.group, people: g.people.size, events: g.events }))
+        .sort((a, b) => (String(a.group) < String(b.group) ? -1 : String(a.group) > String(b.group) ? 1 : 0));
+}
+
+/** A rollup's people count: a number, a bigint or a numeric string (a COUNT as Postgres returns it). A count
+ * that is missing or does not read as a finite number is a mistake and throws: it cannot be checked against
+ * the floor, and Infinity would pass it. */
+const peopleCount = (n) => {
+    const v = typeof n === 'number' ? n : typeof n === 'bigint' ? Number(n)
+        : typeof n === 'string' && n.trim() !== '' ? Number(n) : NaN;
+    return finite(v, 'hideSmallCounts: a people count', typeof n === 'string' ? JSON.stringify(n) : String(n));
+};
+
+/** The same floor for numbers already aggregated (rollups, query results): drop the groups under it. */
+function hideSmallCounts(groups, { minPeople = MIN_PUBLIC_PEOPLE, peopleOf = (g) => g && g.people } = {}) {
+    const floor = publicFloor(minPeople);
+    return (groups || []).filter((g) => peopleCount(peopleOf(g)) >= floor);
+}
+
+module.exports = {
+    SOURCES, USES, REVIEW_DAYS, MIN_PUBLIC_PEOPLE, may, why, only,
+    allowed, credit, keepMs, due, scan, sourceOf, publicAggregate, hideSmallCounts,
+};
