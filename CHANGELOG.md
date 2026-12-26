@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.255.0 — 2026-12-26
+
+- svg.sanitize: write each root attribute once (#456)
+
 ## 0.254.0 — 2026-12-26
 
 - SDK: shared codec graph for passthrough, remux and transcode planning (#387)
