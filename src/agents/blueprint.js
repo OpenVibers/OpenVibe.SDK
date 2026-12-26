@@ -384,7 +384,8 @@ function compile(doc, { install = null, inputs, text = '', context, tryIt = fals
     if (d.rules.budget.run_usd != null) budget.usd = d.rules.budget.run_usd;
     if (d.rules.budget.run_seconds != null) budget.seconds = d.rules.budget.run_seconds;
     if (d.rules.budget.run_steps != null) budget.steps = d.rules.budget.run_steps;
-    if (once) budget.usd = Math.min(budget.usd != null ? budget.usd : 0.05, 0.05);
+    // Not installed: at most 5¢, also when the blueprint's own run_usd is not a number (Math.min with NaN is NaN, no cap).
+    if (once) budget.usd = typeof budget.usd === 'number' && !Number.isNaN(budget.usd) ? Math.min(budget.usd, 0.05) : 0.05;
 
     const lines = [d.knows.instructions.trim()];
     if (d.face.tone) lines.push(`How you talk: ${d.face.tone}`);

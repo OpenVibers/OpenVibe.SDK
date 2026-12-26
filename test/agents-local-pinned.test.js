@@ -156,6 +156,52 @@ run([
             assert.deepEqual(seen[0].budget, { usd: 0.1 });
         } finally { local.runLocal = real; }
     }],
+    ['budget-numeric-overflow-refused: --budget-usd too big to be a number is refused (exit 2) before anything runs', async () => {
+        const a = actor((id, v) => (v === 2 ? doc(2) : null));
+        const seen = [];
+        const real = local.runLocal;
+        local.runLocal = async (o) => { seen.push(o); return { stop: 'done', turns: 1, usage: { tokens: 1 }, cost: { usd: 0 }, model: 'm', text: '' }; };
+        try {
+            for (const big of ['9'.repeat(400), `1${'0'.repeat(309)}`, `${'9'.repeat(400)}.5`]) {
+                const r = await quiet(() => cli.main(['run', `${ID}@2`, '--text', 'go', '--budget-usd', big], { fetchImpl: a.fetchImpl }));
+                assert.equal(r.code, 2, r.err);
+                assert.match(r.err, /--budget-usd takes dollars as a number/);
+            }
+            assert.equal(seen.length, 0, 'nothing ran');
+            assert.equal(a.urls.length, 0, 'refused before Actor was even asked');
+            // What was checked is what runs: the number itself, not the text converted again later.
+            const ok = await quiet(() => cli.main(['run', `${ID}@2`, '--text', 'go', '--budget-usd', ' 0.25 '], { fetchImpl: a.fetchImpl }));
+            assert.equal(ok.code, 0, ok.err);
+            assert.deepEqual(seen[0].budget, { usd: 0.25 });
+        } finally { local.runLocal = real; }
+    }],
+    ['runLocal refuses a budget that is not a finite limit before it starts; it never runs uncapped', async () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-agent-pin-'));
+        let calls = 0;
+        const ex = { async chat() { calls++; return { choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { total_tokens: 1 } }; } };
+        for (const budget of [{ usd: Infinity }, { usd: NaN }, { usd: Number('9'.repeat(400)) }, { usd: '1' }, { usd: null }, { usd: undefined }, { usd: -1 }, { turns: Infinity }, 5]) {
+            await assert.rejects(() => local.runLocal({ doc: doc(2), once: true, text: 'go', exchange: ex, root, budget }), (e) => e.code === 'invalid-amount' && /budget/.test(e.message), JSON.stringify(budget));
+        }
+        assert.equal(calls, 0, 'the model was never called');
+        const ok = await local.runLocal({ doc: doc(2), once: true, text: 'go', exchange: ex, root, budget: { usd: 0 } });
+        assert.equal(ok.stop, 'budget', 'a zero budget is a limit, and it holds');
+    }],
+    ['a published version whose own run_usd is not a number still spends at most 5¢', async () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-agent-pin-'));
+        const blueprint = require('../src/agents/blueprint');
+        for (const runUsd of ['lots', JSON.parse('1e400'), true]) {
+            const theirs = doc(2, { rules: { level: 'auto-edits', budget: { run_usd: runUsd } } });
+            assert.equal(blueprint.compile(theirs, { install: null, inputs: {}, text: 'go' }).loop.budget.usd, 0.05, String(runUsd));
+            let n = 0;
+            // Each answer costs 3¢ and asks for another turn: under 5¢ it stops after two; uncapped it would go to 24.
+            const ex = { async chat() { n++; return { choices: [{ message: { role: 'assistant', content: '', tool_calls: [{ id: `c${n}`, type: 'function', function: { name: 'nope', arguments: '{}' } }] }, finish_reason: 'tool_calls' }], usage: { total_tokens: 1 }, x_openvibe: { cost_usd: 0.03 } }; } };
+            const out = await local.runLocal({ doc: theirs, once: true, text: 'go', exchange: ex, root });
+            assert.equal(out.stop, 'budget', String(runUsd));
+            assert.equal(n, 2, `held to 5¢ with run_usd ${String(runUsd)}`);
+        }
+        // Installed from a file (not once), the blueprint's own non-number cap is refused, never run without one.
+        await assert.rejects(() => local.runLocal({ doc: doc(2, { rules: { level: 'auto-edits', budget: { run_usd: 'lots' } } }), text: 'go', exchange: { async chat() { throw new Error('never'); } }, root }), (e) => e.code === 'invalid-amount');
+    }],
     ['a run records the version it ran', async () => {
         const ex = { async chat() { return { model: 'fake/model', choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { total_tokens: 3 } }; } };
         const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-agent-pin-'));

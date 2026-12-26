@@ -49,9 +49,15 @@ function parseArgs(argv) {
         else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
         else out._.push(a);
     }
-    // Dollars, as a plain number: anything else (0,05, five, Infinity) would be NaN or no limit, and the run would then
-    // spend past its 5¢ or the blueprint's own cap.
-    if (out.budgetUsd != null && !/^(\d+(\.\d*)?|\.\d+)$/.test(String(out.budgetUsd).trim())) throw new Error(`--budget-usd takes dollars as a number, like 0.10, not ${JSON.stringify(out.budgetUsd)}`);
+    // Dollars, as a plain number: anything else (0,05, five, Infinity, or 400 nines, which is a number too big to hold)
+    // would be NaN or no limit, and the run would then spend past its 5¢ or the blueprint's own cap. It is kept as that
+    // number, so what is checked here is what runs.
+    if (out.budgetUsd != null) {
+        const said = String(out.budgetUsd).trim();
+        const usd = /^(\d+(\.\d*)?|\.\d+)$/.test(said) ? Number(said) : NaN;
+        if (!Number.isFinite(usd)) throw new Error(`--budget-usd takes dollars as a number, like 0.10, not ${JSON.stringify(out.budgetUsd)}`);
+        out.budgetUsd = usd;
+    }
     return out;
 }
 
@@ -124,7 +130,7 @@ async function main(argv, deps = {}) {
             developerKey: process.env.OPENVIBE_KEY || process.env.OPENVIBE_DEVELOPER_KEY || null,
             toolsToken: process.env.OPENVIBE_TOOLS_TOKEN || null,
             root: args.dir || process.cwd(),
-            budget: args.budgetUsd != null ? { usd: Number(args.budgetUsd) } : undefined,
+            budget: args.budgetUsd != null ? { usd: args.budgetUsd } : undefined,
             ask: yesToAsk, log, onEvent: quietEvents,
         });
         if (args.json) process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);

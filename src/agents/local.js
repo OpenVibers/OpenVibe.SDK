@@ -283,13 +283,23 @@ async function fetchPinned(address, { fetchImpl = globalThis.fetch, actorUrl = A
  * (overrides the pick), exchange (an Exchange client) or developerKey, root (the working folder; default cwd), ask
  * ({ tool, hand, input, writes }) → Promise<boolean>, log (line) → void, onEvent (the loop's events), budget, toolsUrl,
  * toolsToken, fetchImpl, signal. once: a version that is not installed here (one fetched by its address): every tool
- * asks first and the blueprint's own budget is held to 5¢ a run; `budget` (the person's own) still sets it.
+ * asks first and the blueprint's own budget is held to 5¢ a run; `budget` (the person's own) still sets it. A budget
+ * field that is not a finite number of 0 or more throws (code invalid-amount) before anything runs.
  */
 async function runLocal(o = {}) {
     const doc = o.doc;
     const v = blueprint.validate(doc);
     if (!v.ok) throw Object.assign(new Error(`not a valid blueprint: ${v.errors.map((e) => `${e.at} ${e.why}`).join('; ')}`), { errors: v.errors });
+    // A limit that is not a finite number (NaN, Infinity, a string, null) never stops the loop: refuse it before
+    // anything starts, rather than run with no cap. The person's own first, then the blueprint's.
+    const badLimit = (b) => Object.keys(b).find((k) => typeof b[k] !== 'number' || !Number.isFinite(b[k]) || b[k] < 0);
+    if (o.budget != null) {
+        const k = typeof o.budget === 'object' && !Array.isArray(o.budget) ? badLimit(o.budget) : 'budget';
+        if (k !== undefined) throw Object.assign(new Error(`budget.${k} is not a limit (a finite number, 0 or more): ${JSON.stringify(o.budget[k] === undefined ? null : o.budget[k])}`), { code: 'invalid-amount' });
+    }
     const plan = blueprint.compile(doc, { install: o.once ? null : { inputs: o.inputs || {} }, inputs: o.inputs || {}, text: o.text || '' });
+    const own = badLimit(plan.loop.budget);
+    if (own !== undefined) throw Object.assign(new Error(`the blueprint's budget (${own}) is not a limit (a finite number, 0 or more); nothing runs`), { code: 'invalid-amount' });
     const root = path.resolve(o.root || process.cwd());
     const log = typeof o.log === 'function' ? o.log : null;
     const fetchImpl = o.fetchImpl || globalThis.fetch;
