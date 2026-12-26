@@ -19,7 +19,14 @@
  *
  *   const { runLocal } = require('openvibe-sdk/agents/local');
  *   const out = await runLocal({ doc, inputs: { city: 'Lisbon' }, text: 'Plan my Saturday', developerKey, ask, log });
- *   // → { stop, text, turns, usage: { tokens }, cost: { usd }, model, tools: [names], skipped: [{ tool, why }] }
+ *   // → { stop, text, turns, usage: { tokens }, cost: { usd }, model, blueprint: 'bp_…@N', tools, skipped }
+ *
+ * A published version runs by its address: fetchPinned('bp_x@3') reads exactly that frozen version from
+ * OpenVibe.Actor's signed-out gallery (a public or link-shared one; a private one or a draft is not found) and refuses
+ * an answer that is not that id at that version, published (a retired version takes no new runs). `openvibe-agent run bp_x@3` does this; a bare bp_x is refused, so
+ * what runs on your machine never changes under you. Someone else's version is not installed here, so it runs as a
+ * version run once (blueprint.compile's rule): runLocal({ doc, once: true }) asks first for every tool and spends at
+ * most 5¢ unless the person gives a budget themselves.
  */
 const fs = require('fs');
 const path = require('path');
@@ -29,6 +36,8 @@ const { runLoop } = require('./loop');
 const mcp = require('../mcp');
 
 const TOOLS_MCP_URL = 'https://openvibe.tools/mcp';
+const ACTOR_URL = 'https://openvibe.actor';
+const PINNED_TIMEOUT_MS = 15_000;
 const CLIENT = { name: 'openvibe-agent', version: '1' };
 const DEFAULT_BUDGET = { usd: 0.5, turns: 24 };
 const READ_LIMIT = 200_000;
@@ -244,16 +253,53 @@ function exchangeModel(exchange, model) {
 }
 
 /**
+ * One published version, by its address (bp_…@N), from Actor's gallery: { doc, asks }. Throws when the address is not
+ * pinned, the version is not there, or the answer is not exactly that version. Run it with runLocal({ doc, once: true }).
+ */
+async function fetchPinned(address, { fetchImpl = globalThis.fetch, actorUrl = ACTOR_URL, signal } = {}) {
+    const pin = blueprint.parseRef(address);
+    if (!pin) throw new Error(/^bp_[A-Za-z0-9_-]{3,40}$/.test(String(address || '')) ? `pin a version: ${address}@1, not ${address}` : `${address} is not a blueprint version (bp_…@N)`);
+    const url = `${String(actorUrl).replace(/\/+$/, '')}/api/v1/gallery/${encodeURIComponent(pin.id)}?version=${pin.version}`;
+    let res;
+    try {
+        res = await fetchImpl(url, { headers: { Accept: 'application/json' }, signal: signal || AbortSignal.timeout(PINNED_TIMEOUT_MS) });
+    } catch (e) { throw new Error(`could not reach OpenVibe.Actor for ${address}: ${e.message}`); }
+    if (res.status === 404) throw new Error(`${address} is not published where you can see it (a private blueprint runs from its file)`);
+    if (!res.ok) throw new Error(`OpenVibe.Actor answered ${res.status} for ${address}`);
+    let body;
+    try { body = await res.json(); } catch { throw new Error(`OpenVibe.Actor's answer for ${address} is not JSON`); }
+    const doc = body && body.blueprint;
+    // agents.blueprint@1: a retired version takes no new installs (Actor refuses it an install and a try); a run by its
+    // address is a new one. Only a published version runs.
+    if (doc && doc.id === pin.id && doc.version === pin.version && doc.state === 'retired') throw new Error(`${address} is retired: it takes no new runs (one already installed keeps running)`);
+    if (!doc || doc.id !== pin.id || doc.version !== pin.version || doc.state !== 'published') throw new Error(`OpenVibe.Actor did not answer with ${address} itself; nothing runs`);
+    // Signed out, Actor answers a private blueprint 404; should it ever send one, it still does not run from here.
+    if (doc.visibility !== 'public' && doc.visibility !== 'link') throw new Error(`${address} is not published where you can see it (a private blueprint runs from its file)`);
+    return { doc, asks: blueprint.asks(doc) };
+}
+
+/**
  * Run a blueprint here. Options: doc (the blueprint), inputs, text (what to do; else the blueprint's own start), model
  * (overrides the pick), exchange (an Exchange client) or developerKey, root (the working folder; default cwd), ask
- * ({ tool, hand, input }) → Promise<boolean>, log (line) → void, onEvent (the loop's events), budget, toolsUrl,
- * toolsToken, fetchImpl, signal.
+ * ({ tool, hand, input, writes }) → Promise<boolean>, log (line) → void, onEvent (the loop's events), budget, toolsUrl,
+ * toolsToken, fetchImpl, signal. once: a version that is not installed here (one fetched by its address): every tool
+ * asks first and the blueprint's own budget is held to 5¢ a run; `budget` (the person's own) still sets it. A budget
+ * field that is not a finite number of 0 or more throws (code invalid-amount) before anything runs.
  */
 async function runLocal(o = {}) {
     const doc = o.doc;
     const v = blueprint.validate(doc);
     if (!v.ok) throw Object.assign(new Error(`not a valid blueprint: ${v.errors.map((e) => `${e.at} ${e.why}`).join('; ')}`), { errors: v.errors });
-    const plan = blueprint.compile(doc, { install: { inputs: o.inputs || {} }, inputs: o.inputs || {}, text: o.text || '' });
+    // A limit that is not a finite number (NaN, Infinity, a string, null) never stops the loop: refuse it before
+    // anything starts, rather than run with no cap. The person's own first, then the blueprint's.
+    const badLimit = (b) => Object.keys(b).find((k) => typeof b[k] !== 'number' || !Number.isFinite(b[k]) || b[k] < 0);
+    if (o.budget != null) {
+        const k = typeof o.budget === 'object' && !Array.isArray(o.budget) ? badLimit(o.budget) : 'budget';
+        if (k !== undefined) throw Object.assign(new Error(`budget.${k} is not a limit (a finite number, 0 or more): ${JSON.stringify(o.budget[k] === undefined ? null : o.budget[k])}`), { code: 'invalid-amount' });
+    }
+    const plan = blueprint.compile(doc, { install: o.once ? null : { inputs: o.inputs || {} }, inputs: o.inputs || {}, text: o.text || '' });
+    const own = badLimit(plan.loop.budget);
+    if (own !== undefined) throw Object.assign(new Error(`the blueprint's budget (${own}) is not a limit (a finite number, 0 or more); nothing runs`), { code: 'invalid-amount' });
     const root = path.resolve(o.root || process.cwd());
     const log = typeof o.log === 'function' ? o.log : null;
     const fetchImpl = o.fetchImpl || globalThis.fetch;
@@ -281,7 +327,7 @@ async function runLocal(o = {}) {
             const t = byName.get(toolCall.name);
             if (!t || t.mode !== 'ask') return undefined;
             if (typeof o.ask !== 'function') return { block: true, reason: `${t.name} needs the person's yes, and nobody is here to give it (run it in a terminal)` };
-            const yes = await o.ask({ tool: t.name, hand: t.hand, input });
+            const yes = await o.ask({ tool: t.name, hand: t.hand, input, writes: !!t.writes });
             return yes ? undefined : { block: true, reason: 'The person said no to this call.' };
         },
         onEvent: async (e) => {
@@ -291,8 +337,8 @@ async function runLocal(o = {}) {
     });
     return {
         stop: out.stop, error: out.error || null, text: last, turns: out.turns, usage: out.usage, cost: out.cost, model,
-        tools: tools.map((t) => t.name), skipped,
+        blueprint: blueprint.ref(doc), tools: tools.map((t) => t.name), skipped,
     };
 }
 
-module.exports = { runLocal, exchangeModel, createMcpClient, handsFor, mcpText, inside, TOOLS_MCP_URL, DEFAULT_BUDGET };
+module.exports = { runLocal, fetchPinned, exchangeModel, createMcpClient, handsFor, mcpText, inside, TOOLS_MCP_URL, ACTOR_URL, DEFAULT_BUDGET };
