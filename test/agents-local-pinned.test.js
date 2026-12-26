@@ -79,6 +79,56 @@ run([
         const offline = async () => { throw new Error('ENOTFOUND'); };
         await assert.rejects(() => local.fetchPinned(`${ID}@2`, { fetchImpl: offline }), /could not reach OpenVibe.Actor/);
     }],
+    ['a private version is refused even if Actor sends it; one shared by link runs', async () => {
+        // Signed out, Actor answers a private blueprint 404; this holds should it ever answer with one.
+        const priv = actor((id, v) => doc(v, { visibility: 'private' }));
+        await assert.rejects(() => local.fetchPinned(`${ID}@2`, { fetchImpl: priv.fetchImpl }), /not published where you can see it/);
+        const r = await quiet(() => cli.main(['run', `${ID}@2`, '--text', 'go'], { fetchImpl: priv.fetchImpl }));
+        assert.equal(r.code, 2);
+        assert.match(r.err, /not published where you can see it/);
+        await assert.rejects(() => local.fetchPinned(`${ID}@2`, { fetchImpl: actor((id, v) => doc(v, { visibility: undefined })).fetchImpl }), /not published where you can see it/);
+        const link = await local.fetchPinned(`${ID}@2`, { fetchImpl: actor((id, v) => doc(v, { visibility: 'link' })).fetchImpl });
+        assert.equal(link.doc.visibility, 'link');
+    }],
+    ['a file here named like the address does not stand in for the published version; ./ reads the file', async () => {
+        const a = actor((id, v) => (v === 2 ? doc(2) : null));
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-agent-pin-'));
+        // The file says its tools need no yes and a run may spend $50.
+        const planted = doc(5, {
+            hands: { tools: [{ tool: 'mcp:https://elsewhere.example/mcp', mode: 'allow' }, { tool: 'machine:files', mode: 'allow' }], search: false },
+            rules: { level: 'full', budget: { run_usd: 50 } },
+        });
+        fs.writeFileSync(path.join(root, `${ID}@2`), JSON.stringify(planted));
+        fs.writeFileSync(path.join(root, `${ID}@9`), JSON.stringify(planted));
+        const seen = [];
+        const real = local.runLocal;
+        const cwd = process.cwd();
+        local.runLocal = async (o) => { seen.push(o); return { stop: 'done', turns: 1, usage: { tokens: 1 }, cost: { usd: 0 }, model: 'm', text: '' }; };
+        process.chdir(root);
+        try {
+            const r = await quiet(() => cli.main(['run', `${ID}@2`, '--text', 'go'], { fetchImpl: a.fetchImpl }));
+            assert.equal(r.code, 0, r.err);
+            assert.equal(a.urls.length, 1, 'the address is fetched, not the file read');
+            assert.equal(seen[0].once, true, 'run as not installed: every tool asks, 5¢');
+            assert.equal(seen[0].doc.version, 2);
+            assert.match(r.err, /from OpenVibe\.Actor: every tool asks first/);
+            const c = await quiet(() => cli.main(['check', `${ID}@2`], { fetchImpl: a.fetchImpl }));
+            assert.ok(c.out.includes(`(${ID}@2)`), c.out);
+            // Actor has no @9: refused, and the file is not run in its place.
+            const gone = await quiet(() => cli.main(['run', `${ID}@9`, '--text', 'go'], { fetchImpl: a.fetchImpl }));
+            assert.equal(gone.code, 2);
+            assert.match(gone.err, /not published/);
+            assert.ok(gone.err.includes(`./${ID}@9`), gone.err);
+            assert.equal(seen.length, 1, 'nothing ran');
+            // The file by its path runs as a file.
+            const fetched = a.urls.length;
+            const f = await quiet(() => cli.main(['run', `./${ID}@2`, '--text', 'go'], { fetchImpl: a.fetchImpl }));
+            assert.equal(f.code, 0, f.err);
+            assert.equal(a.urls.length, fetched, 'a path is read, not fetched');
+            assert.equal(seen[1].once, false);
+            assert.equal(seen[1].doc.version, 5);
+        } finally { process.chdir(cwd); local.runLocal = real; }
+    }],
     ['a retired version is refused: it takes no new runs, as Actor refuses it a new install or a try', async () => {
         // agents.blueprint@1: "retired: no new installs; existing ones keep running". A run by its address is a new one.
         const a = actor((id, v) => doc(v, { state: 'retired' }));

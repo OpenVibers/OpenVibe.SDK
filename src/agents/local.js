@@ -273,6 +273,8 @@ async function fetchPinned(address, { fetchImpl = globalThis.fetch, actorUrl = A
     // address is a new one. Only a published version runs.
     if (doc && doc.id === pin.id && doc.version === pin.version && doc.state === 'retired') throw new Error(`${address} is retired: it takes no new runs (one already installed keeps running)`);
     if (!doc || doc.id !== pin.id || doc.version !== pin.version || doc.state !== 'published') throw new Error(`OpenVibe.Actor did not answer with ${address} itself; nothing runs`);
+    // Signed out, Actor answers a private blueprint 404; should it ever send one, it still does not run from here.
+    if (doc.visibility !== 'public' && doc.visibility !== 'link') throw new Error(`${address} is not published where you can see it (a private blueprint runs from its file)`);
     return { doc, asks: blueprint.asks(doc) };
 }
 

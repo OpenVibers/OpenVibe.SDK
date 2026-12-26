@@ -70,11 +70,21 @@ function asker() {
     });
 }
 
-/** The blueprint to run: a file here, else a published version by its address (deps.fetchImpl for tests). */
+/**
+ * The blueprint to run: a published version by its address (deps.fetchImpl for tests), else a file. Anything shaped like
+ * an address is the address, even when a file here has that name: a file there would otherwise run as installed (its
+ * own "allow" tools and budget) under a name that reads as the published version, which asks first and spends 5¢. A
+ * file of that name is still read by its path (./bp_…@N).
+ */
 async function loadDoc(file, deps) {
-    if (fs.existsSync(path.resolve(file)) || !/^bp_[A-Za-z0-9_-]+(@[^/\\.]*)?$/.test(file)) return { doc: readDoc(file), pinned: false };
-    const { doc } = await local.fetchPinned(file, { fetchImpl: deps.fetchImpl || globalThis.fetch });
-    return { doc, pinned: true };
+    if (!/^bp_[A-Za-z0-9_-]+(@[^/\\.]*)?$/.test(file)) return { doc: readDoc(file), pinned: false };
+    try {
+        const { doc } = await local.fetchPinned(file, { fetchImpl: deps.fetchImpl || globalThis.fetch });
+        return { doc, pinned: true };
+    } catch (e) {
+        if (fs.existsSync(path.resolve(file))) e.message += ` (to run the file of that name here, give its path: ./${file})`;
+        throw e;
+    }
 }
 
 async function main(argv, deps = {}) {
