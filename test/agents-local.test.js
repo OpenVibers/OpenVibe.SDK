@@ -144,7 +144,7 @@ run([
     }],
     ['the command: arguments, check, and bad usage', async () => {
         const a = cli.parseArgs(['run', 'ov-agent.json', '--text', 'go', '--input', 'tone=warm=ish', '--yes', '--budget-usd', '0.2']);
-        assert.deepEqual([a._, a.text, a.inputs, a.yes, a.budgetUsd], [['run', 'ov-agent.json'], 'go', { tone: 'warm=ish' }, true, '0.2']);
+        assert.deepEqual([a._, a.text, a.inputs, a.yes, a.budgetUsd], [['run', 'ov-agent.json'], 'go', { tone: 'warm=ish' }, true, 0.2]);
         assert.throws(() => cli.parseArgs(['run', 'x', '--input', 'novalue']), /name=value/);
         const root = tmp();
         const file = path.join(root, 'ov-agent.json');

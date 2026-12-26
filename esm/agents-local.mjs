@@ -2,7 +2,7 @@
 import cjs from '../src/agents/local.js';
 
 export const {
-    runLocal, exchangeModel, createMcpClient, handsFor, mcpText, inside,
-    TOOLS_MCP_URL, DEFAULT_BUDGET,
+    runLocal, fetchPinned, exchangeModel, createMcpClient, handsFor, mcpText,
+    inside, TOOLS_MCP_URL, ACTOR_URL, DEFAULT_BUDGET,
 } = cjs;
 export default cjs;
