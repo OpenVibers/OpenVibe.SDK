@@ -230,7 +230,7 @@ run([
             const fixture = path.join(dir, 'fixture.ts');
             const imp = (name) => path.join(ROOT, 'types', name).split(path.sep).join('/');
             fs.writeFileSync(fixture, [
-                `import { FindAnswer, FindSeen } from '${imp('find')}';`,
+                `import { FindAnswer, FindSeen, FindRequest, checkFindInput } from '${imp('find')}';`,
                 `import { createExchangeClient } from '${imp('exchange')}';`,
                 `import bundle, * as bundled from '${imp('bundle')}';`,
                 // What OpenVibe.AI's /v1/find sends for a photo of a plain wall (server/search/find.js, AI #989).
@@ -248,7 +248,15 @@ run([
                 `const asked: Promise<FindAnswer> = exchange.find({ q: 'sonic timberland' });`,
                 `const fromBundle: string = bundle.find.factText({ amount: 0.125, currency: 'USD' });`,
                 `const named: typeof bundle.find = bundled.find;`,
-                `void [wall, unreadable, name, noFlag, asked, fromBundle, named];`,
+                // checkFindInput returns a plain copy (src/find.js snapshotOf): a class instance's methods are not on it.
+                `class Ask { q = 'boot'; get max_cost_usd() { return 0.05; } label() { return this.q; } }`,
+                `const sent: FindRequest = checkFindInput(new Ask());`,
+                `const cap: number | undefined = checkFindInput(new Ask()).max_cost_usd;`,
+                `// @ts-expect-error the copy is plain: a method of the class passed in is not on it`,
+                `checkFindInput(new Ask()).label();`,
+                `// @ts-expect-error the bundle's copy is plain too`,
+                `bundle.find.checkFindInput(new Ask()).label();`,
+                `void [wall, unreadable, name, noFlag, asked, fromBundle, named, sent, cap];`,
             ].join('\n'));
             const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs, esModuleInterop: true });
             const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));

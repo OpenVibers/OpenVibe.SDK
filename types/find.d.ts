@@ -91,8 +91,11 @@ export declare const FIND_PROFILES: readonly FindProfile[];
 export declare const FIND_STATUSES: readonly FindStatus[];
 export declare const FIND_FIXTURES: { readonly sonicTimberland: Omit<FindAnswer, 'receipt'> };
 
-/** Checks a request before it is sent → the plain copy that is sent (each field read once, getters and inherited fields included); throws a TypeError. */
-export function checkFindInput<T extends FindRequest>(input: T): T;
+/**
+ * Checks a request before it is sent → the plain copy that is sent (each field read once, getters and inherited fields
+ * included); throws a TypeError. The copy is a plain FindRequest, never the object passed in: a class's methods are not on it.
+ */
+export function checkFindInput(input: FindRequest): FindRequest;
 /** Whether every part a page reads is there (names, facts, pages, gaps, a receipt with engine 'find', its profile and its cost). */
 export function isFindAnswer(answer: unknown): answer is FindAnswer;
 /** True when the answer names at least one thing. */
