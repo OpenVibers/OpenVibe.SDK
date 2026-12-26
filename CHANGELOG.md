@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.250.0 — 2026-12-25
+
+- events waits: wake a wait when an allowed HTTP condition holds (#434)
+
 ## 0.249.0 — 2026-12-25
 
 - account-data: uncovered() checks how a table is owned, not just its name (#411)
