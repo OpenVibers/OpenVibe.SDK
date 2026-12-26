@@ -486,6 +486,12 @@
       "import": "./esm/timeline.mjs",
       "default": "./src/timeline.js"
     },
+    "./moments": {
+      "types": "./types/moments.d.ts",
+      "browser": "./src/moments.js",
+      "import": "./esm/moments.mjs",
+      "default": "./src/moments.js"
+    },
     "./find": {
       "types": "./types/find.d.ts",
       "browser": "./src/find.js",
