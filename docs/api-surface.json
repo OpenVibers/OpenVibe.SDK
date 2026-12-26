@@ -730,6 +730,11 @@
   "openvibe-sdk/actor": {
     "createActorClient": "function"
   },
+  "openvibe-sdk/agent": {
+    "discover": "function",
+    "fetchTwin": "function",
+    "searchSite": "function"
+  },
   "openvibe-sdk/agent-sheet": {
     "createAgentSheetClient": "function"
   },
