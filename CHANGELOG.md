@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.250.0 — 2026-12-25
+
+- events waits: wake a wait when an allowed HTTP condition holds (#434)
+
+## 0.249.0 — 2026-12-25
+
+- account-data: uncovered() checks how a table is owned, not just its name (#411)
+
+## 0.248.0 — 2026-12-25
+
+- codes: mission() reads Mission Control (GET /api/v1/me/mission) (#455)
+
+## 0.247.0 — 2026-12-25
+
+- SDK timeline: signals() on the Node and browser clients, checked against the Contracts shape (#453)
+- SDK timeline: search() is the same on every build, checked through the package imports (#454)
+
+## 0.246.0 — 2026-12-24
+
+- job-inputs and timed-pieces: sound outside the job row, cut on silence, cached by hash (#438)
+
+## 0.245.0 — 2026-12-24
+
+- SDK timeline: at() and search() accept only the answer to the question asked (#439)
+
+## 0.244.0 — 2026-12-24
+
+- SDK connections: expose status and next_step fields and lists (#415)
+
 ## 0.243.0 — 2026-12-23
 
 - ai-training: a reader for the AI training switch that keeps the newest answer per person (#445)
