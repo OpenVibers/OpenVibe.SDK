@@ -15,10 +15,11 @@ export const {
     frame, frames, clips, transcript, timeline, tools,
     projects, resources, vip, quest, live, inventory,
     tips, blog, reviews, wiki, coupons, deals,
-    shoes, trade, space, host, news, food,
-    actor, codes, run, video, broadcast, pics,
-    work, zone, git, play, download, openre,
-    geo, history, usage, commerce, moneyReasons, analytics,
-    telemetry, usernames, userCard, player, agentSheet, streaming,
+    shoes, find, trade, space, host, news,
+    food, actor, codes, run, video, broadcast,
+    pics, work, zone, git, play, download,
+    openre, geo, history, usage, commerce, moneyReasons,
+    analytics, telemetry, usernames, userCard, player, agentSheet,
+    streaming,
 } = cjs;
 export default cjs;

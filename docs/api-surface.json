@@ -279,6 +279,21 @@
         "createFeedClient"
       ]
     },
+    "find": {
+      "object": [
+        "FIND_FIXTURES",
+        "FIND_PROFILES",
+        "FIND_STATUSES",
+        "checkFindInput",
+        "confirmedValue",
+        "createFindFake",
+        "disagreements",
+        "factOf",
+        "factText",
+        "isFindAnswer",
+        "recognised"
+      ]
+    },
     "food": {
       "object": [
         "createFoodClient"
@@ -1396,6 +1411,23 @@
   },
   "openvibe-sdk/feed": {
     "createFeedClient": "function"
+  },
+  "openvibe-sdk/find": {
+    "FIND_FIXTURES": {
+      "object": [
+        "sonicTimberland"
+      ]
+    },
+    "FIND_PROFILES": "array",
+    "FIND_STATUSES": "array",
+    "checkFindInput": "function",
+    "confirmedValue": "function",
+    "createFindFake": "function",
+    "disagreements": "function",
+    "factOf": "function",
+    "factText": "function",
+    "isFindAnswer": "function",
+    "recognised": "function"
   },
   "openvibe-sdk/food": {
     "createFoodClient": "function"
