@@ -795,19 +795,64 @@ run([
         await db.exec(telemetrySchema());
         const scan = { table: 'scan_tasks', key: 'subject', parent: 'plans' };
         assert.deepEqual(await uncovered(db, {
-            tables: ['plans'],
+            tables: [{ table: 'plans', subject: 'owner' }],
             taskKeyed: [scan],
             exempt: { account_data_events: 'the ledger of requests itself' },
         }), ['members', 'mixed', 'notes', 'orders', 'posts'], 'telemetry_samples covered, author is a person column, one entry per table');
         assert.deepEqual(await uncovered(db, {
-            tables: ['plans', { table: 'notes' }, 'orders', 'members', 'mixed', 'posts'],
+            tables: [{ table: 'plans', subject: 'owner' }, { table: 'notes', handles: ['created_by'] }, { table: 'orders', subject: 'user_id' },
+                { table: 'members', subject: 'person' }, { table: 'mixed', handles: ['owner', 'subject'] }, { table: 'posts', subject: 'author' }],
             taskKeyed: [scan],
             exempt: { account_data_events: 'the ledger of requests itself' },
         }), [], 'every person table covered');
-        await assert.rejects(uncovered(db, { tables: ['plans'], exempt: { notes: '' } }), /needs a reason/);
-        await assert.rejects(uncovered(db, { tables: ['plans'], exempt: { 'notes.created_by': ' ' } }), /needs a reason/);
-        await assert.rejects(uncovered(db, { tables: ['plans'], exempt: { 'a.b.c': 'why' } }), /'table' or 'table.column'/);
+        const plans = [{ table: 'plans', subject: 'owner' }];
+        await assert.rejects(uncovered(db, { tables: plans, exempt: { notes: '' } }), /needs a reason/);
+        await assert.rejects(uncovered(db, { tables: plans, exempt: { 'notes.created_by': ' ' } }), /needs a reason/);
+        await assert.rejects(uncovered(db, { tables: plans, exempt: { 'a.b.c': 'why' } }), /'table' or 'table.column'/);
         await assert.rejects(uncovered(db, { tables: 'plans' }), /must be an array/);
+        await db.close();
+    }],
+
+    ['uncovered(): a table the service\'s own code handles names its owner columns, and a bare name covers nothing', async () => {
+        const db = createDb({ pglite: true });
+        // Toy tables only: a two-role table, a role outside the common names, one with no person column at all, and a
+        // task child of a handled table.
+        await db.exec(`CREATE TABLE swaps (id TEXT PRIMARY KEY, owner TEXT, created_by TEXT, note TEXT);
+            CREATE TABLE trades (id TEXT, buyer_id TEXT, amount INT);
+            CREATE TABLE notes (id TEXT, owner TEXT, body TEXT);
+            CREATE TABLE plain (id TEXT, body TEXT);
+            CREATE TABLE swap_legs (id TEXT, subject TEXT REFERENCES swaps(id) ON DELETE CASCADE)`);
+        const leg = { table: 'swap_legs', key: 'subject', parent: 'swaps' };
+        const check = (tables, more = {}) => uncovered(db, { tables, taskKeyed: [leg], ...more });
+        const notes = { table: 'notes', subject: 'owner' };
+        // A bare name proved nothing about which columns anyone handles: refused, with the fix in the message.
+        await assert.rejects(check(['swaps']), /tables entry "swaps" is a bare name; say which owner columns .* handles: \['owner'\]/);
+        await assert.rejects(check([{ table: 'swaps' }]), /bare name/);
+        await assert.rejects(check([{ table: 'swaps', handles: [] }]), /handles must list the owner columns/);
+        await assert.rejects(check([{ table: 'swaps', handles: 'owner' }]), /handles must list the owner columns/);
+        await assert.rejects(check([{ table: 'swaps', handles: ['Owner'] }]), /not a plain identifier/);
+        await assert.rejects(check([{ table: 'swaps', subject: 'owner', handles: ['owner'] }]), /both subject and handles/);
+        // Both person roles named: covered, and the handled table owns its cascading task child. One role left unsaid:
+        // the table is reported, not covered by its name; the other role may be set aside by column with a reason.
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner', 'created_by'] }, notes]), []);
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner'] }, notes]), ['swaps']);
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner'] }, notes], { exempt: { 'swaps.created_by': 'the clerk on duty, kept for the audit' } }), []);
+        // Two entries for one table add up, and a table map entry's subject covers its column too.
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner'] }, { table: 'swaps', handles: ['created_by'] }, notes]), []);
+        assert.deepEqual(await check([{ table: 'swaps', subject: 'owner' }, { table: 'swaps', handles: ['created_by'] }, notes]), []);
+        // A column the table does not have (misspelt, or dropped by a migration) is reported, even on a table with no
+        // common person column, and its task child no longer has an owned parent; a role outside the common names is
+        // fine once the table has it.
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner', 'created_by', 'creator'] }, notes]), ['swap_legs', 'swaps']);
+        assert.deepEqual(await check([{ table: 'trades', handles: ['seller_id'] }, { table: 'swaps', handles: ['owner', 'created_by'] }, notes]), ['trades']);
+        assert.deepEqual(await check([{ table: 'trades', handles: ['buyer_id'] }, { table: 'swaps', handles: ['owner', 'created_by'] }, notes]), []);
+        // A table not made yet is benign; one with no person column is never reported.
+        assert.deepEqual(await check([{ table: 'not_shipped', handles: ['owner'] }, { table: 'swaps', handles: ['owner', 'created_by'] }, notes]), []);
+        // A person column added later turns a handled table red until the code handles it and says so; a table map
+        // table is red too until an entry or a handled column covers it.
+        await db.exec('ALTER TABLE notes ADD COLUMN updated_by TEXT; ALTER TABLE swaps ADD COLUMN user_id TEXT');
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner', 'created_by'] }, notes]), ['notes', 'swaps']);
+        assert.deepEqual(await check([{ table: 'swaps', handles: ['owner', 'created_by', 'user_id'] }, notes, { table: 'notes', handles: ['updated_by'] }]), []);
         await db.close();
     }],
 
@@ -921,8 +966,10 @@ run([
         // The caller migration: the old shape (bare names in taskKeyed for tables the service's own code handles) is
         // refused with where each name moves; the migrated shape passes.
         await assert.rejects(uncovered(db, { tables: accountData.tables, taskKeyed: ['handled_here'] }),
-            /taskKeyed "handled_here" needs \{ table, key, parent \}.*moves to tables: \['handled_here'\].*exempt with the reason/);
-        assert.deepEqual(await uncovered(db, { tables: [...accountData.tables, 'handled_here'] }), [], 'the migrated caller');
+            /taskKeyed "handled_here" needs \{ table, key, parent \}.*moves to tables: \[\{ table: 'handled_here', handles: \['owner'\] \}\].*exempt with the reason/);
+        assert.deepEqual(await uncovered(db, { tables: [...accountData.tables, { table: 'handled_here', handles: ['user_id', 'owner'] }] }), [], 'the migrated caller');
+        // Moved as a bare name, it is refused too: a bare name says nothing about which columns the code handles.
+        await assert.rejects(uncovered(db, { tables: [...accountData.tables, 'handled_here'] }), /tables entry "handled_here" is a bare name/);
         await db.close();
     }],
 
@@ -1007,6 +1054,78 @@ run([
         assert.deepEqual(await accountData.erase([A]), { erased: { scan_tasks: 1 }, retained: {} });
         assert.deepEqual((await db.many('SELECT id FROM scan_results ORDER BY id')).map((r) => r.id), ['r2']);
         assert.deepEqual((await db.many('SELECT id FROM scan_notes ORDER BY id')).map((r) => r.id), ['n2']);
+        await db.close();
+    }],
+
+    ['the three rules hold together: per-role files keep the columns ceiling and their status, export and erase share the owner rule, strict mode never confirms an unscoped role', async () => {
+        const db = createDb({ pglite: true });
+        // A toy, wallet-free fixture: a two-role table (two guarded person columns) with approved fields (id, label) and an internal-only one, a
+        // table exported whole on purpose, and a table with no person column (the control).
+        await db.exec(`CREATE TABLE swaps (id TEXT PRIMARY KEY, author_id TEXT, owner_id TEXT, label TEXT, internal_note TEXT, created_at TIMESTAMPTZ DEFAULT now());
+            CREATE TABLE notes (id TEXT PRIMARY KEY, owner TEXT, body TEXT, created_at TIMESTAMPTZ DEFAULT now());
+            CREATE TABLE colours (id TEXT PRIMARY KEY, name TEXT)`);
+        await db.exec(`INSERT INTO swaps (id, author_id, owner_id, label, internal_note) VALUES
+                ('w1', '${A}', '${B}', 'red ball', 'staff only'), ('w2', '${B}', '${A}', 'blue kite', 'staff only'), ('w3', '${B}', '${B}', 'not yours', 'staff only');
+            INSERT INTO notes (id, owner, body) VALUES ('n1', '${A}', 'mine'), ('n2', '${B}', 'not yours');
+            INSERT INTO colours (id, name) VALUES ('c1', 'teal')`);
+        const map = [
+            { table: 'swaps', subject: 'author_id', columns: ['id', 'label', 'gone_field'] },
+            // N−1: this role's only approved field is not in the installed schema.
+            { table: 'swaps', subject: 'owner_id', columns: ['gone_field'] },
+            { table: 'notes', subject: 'owner', columns: 'all' },
+            { table: 'later', subject: 'owner', columns: ['id'] },
+        ];
+        const make = (opts = {}) => createAccountData({ db, service: 'toy', log: quiet, requireColumns: true, tables: map, ...opts });
+        const accountData = make();
+        await accountData.ensureSchema();
+
+        // The map: per-role default names, frozen; an explicit null or a missing list is refused even next to 'all'.
+        assert.deepEqual(accountData.tables.map((t) => [t.file, t.columns]),
+            [['swaps.author_id.json', ['id', 'label', 'gone_field']], ['swaps.owner_id.json', ['gone_field']], ['notes.json', 'all'], ['later.json', ['id']]]);
+        assert.ok(Object.isFrozen(accountData.tables[0].columns));
+        assert.throws(() => make({ tables: [...map.slice(0, 3), { table: 'later', subject: 'owner', columns: null }] }), /later: columns lists at least one column, or says 'all'/);
+        assert.throws(() => make({ tables: [...map.slice(0, 3), { table: 'later', subject: 'owner' }] }), /later: list the columns a person may read/);
+        // Coverage: both roles and the whole-row table are covered by the frozen map; the control is never reported.
+        const exempt = { account_data_events: 'the ledger of requests itself' };
+        assert.deepEqual(await uncovered(db, { tables: accountData.tables, exempt }), []);
+        assert.deepEqual(await uncovered(db, { tables: accountData.tables.filter((t) => t.subject !== 'owner_id'), exempt }), ['swaps'], 'one role left out reports the table');
+
+        // The export: each role its own file, each under its own ceiling; the role with no approved field installed is
+        // left out (never the whole row) and named incomplete because it holds the person's row.
+        const { part, tables } = await accountData.exportReport(A);
+        assert.deepEqual(part.files.map((f) => [f.name, f.content]), [
+            ['swaps.author_id.json', [{ id: 'w1', label: 'red ball' }]],
+            ['notes.json', [{ id: 'n1', owner: A, body: 'mine', created_at: part.files[1].content[0].created_at }]],
+        ]);
+        assert.deepEqual(tables, { 'swaps.author_id.json': 'exported', 'swaps.owner_id.json': 'incompatible', 'notes.json': 'exported', 'later.json': 'absent', 'telemetry.json': 'absent' });
+        assert.deepEqual(part.truncated, ['swaps.owner_id.json']);
+        const text = JSON.stringify(part);
+        for (const hidden of ['staff only', 'not yours', 'blue kite']) assert.ok(!text.includes(hidden), hidden);
+        // A custom reader cannot carry the left-out role's rows under its per-role name.
+        await assert.rejects(make({ extraExport: async () => [{ name: 'swaps.owner_id.json', content: [{ internal_note: 'staff only' }] }] }).exportPart(A),
+            /extraExport file "swaps.owner_id.json" is a table map export file/);
+
+        // Through apply(): the part is the contract shape, a redelivery sends nothing more.
+        const { stub, calls, send } = await network();
+        assert.equal(await accountData.apply(exportEvent, { send }), 'exported');
+        assert.equal(await accountData.apply(exportEvent, { send }), 'unchanged');
+        assert.equal(calls.length, 1);
+        assert.equal(validate('network.account-export-part@1', calls[0].body).valid, true);
+        assert.ok(!JSON.stringify(calls[0].body).includes('staff only'));
+
+        // A migration renames one role's column: strict mode throws for the export and the deletion alike, so nothing
+        // is confirmed and the deletion is retried; the default mode marks that role incompatible and erases the rest.
+        await db.exec('ALTER TABLE swaps RENAME COLUMN owner_id TO holder_id');
+        await assert.rejects(accountData.exportReport(A), /the installed swaps has no subject column owner_id/);
+        await assert.rejects(accountData.apply({ ...deleteEvent, payload: { deletion_id: DEL, subject: A } }, { send }), /no subject column owner_id/);
+        assert.equal(calls.length, 1, 'no confirmation');
+        assert.equal(await db.value(`SELECT COUNT(*)::int FROM account_data_events WHERE id = '${DEL}'`), 0);
+        const lenient = make({ requireColumns: false });
+        assert.equal((await lenient.exportReport(A)).tables['swaps.owner_id.json'], 'incompatible');
+        assert.deepEqual(await lenient.erase([A]), { erased: { swaps: 1, notes: 1 }, retained: {} });
+        assert.deepEqual((await db.many('SELECT id FROM swaps ORDER BY id')).map((r) => r.id), ['w2', 'w3'], 'the author role erased; the unscoped role untouched');
+        assert.deepEqual((await db.many('SELECT id FROM colours')).map((r) => r.id), ['c1'], 'the control is never touched');
+        await stub.close();
         await db.close();
     }],
 

@@ -80,6 +80,21 @@ run([
         await self.srv.close();
     }],
 
+    ['an inherited property is never a service origin, from baseUrls or from discovery', async () => {
+        const n = await networkStub();
+        const requested = [];
+        const client = createClient({ network: n.srv.url, baseUrls: { media: 'https://pinned.media' }, fetch: (url, init) => { requested.push(String(url)); return fetch(url, init); } });
+        await client.discover();
+        assert.equal(await client.origin('media'), 'https://pinned.media');
+        requested.length = 0;
+        for (const service of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+            await assert.rejects(client.origin(service), { code: 'sdk.unknown_service' }, service);
+            await assert.rejects(client.json({ service, path: '/api/v1/x', auth: false }), { code: 'sdk.unknown_service' }, service);
+        }
+        assert.deepEqual(requested, [], 'nothing was fetched, least of all a relative URL');
+        await n.srv.close();
+    }],
+
     ['version negotiation: warn by default, throw when strict', async () => {
         const n = await networkStub({ version: '1.2.0' });
         const warnings = [];

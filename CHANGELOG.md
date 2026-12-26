@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.252.0 — 2026-12-25
+
+- account-data: a bare name in uncovered() tables must name its owner columns (#435)
+
+## 0.251.0 — 2026-12-25
+
+- SDK: exchange.find and openvibe-sdk/find, OpenVibe Find's typed client and fake (#406)
+- SDK: unified per-object media facade (media-brain) (#373)
+- account-data: #401, #411 and #412 together, with the overlap fixed by hand (#437)
+
 ## 0.250.0 — 2026-12-25
 
 - events waits: wake a wait when an allowed HTTP condition holds (#434)
