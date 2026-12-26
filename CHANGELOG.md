@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.257.0 — 2026-12-26
+
+- openvibe-agent run bp_x@N: run one published blueprint version by its address (#428)
+
 ## 0.256.0 — 2026-12-26
 
 - AI: ai.allowance.mine() reads a person's own AI allowance for today (#457)
