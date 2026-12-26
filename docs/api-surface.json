@@ -573,7 +573,10 @@
     "startSpan": "function",
     "streaming": {
       "object": [
-        "createStreamingRegistry"
+        "CAPABILITIES_PATH",
+        "capabilities",
+        "createStreamingRegistry",
+        "validateCapabilities"
       ]
     },
     "telemetry": {
@@ -731,6 +734,11 @@
   },
   "openvibe-sdk/actor": {
     "createActorClient": "function"
+  },
+  "openvibe-sdk/agent": {
+    "discover": "function",
+    "fetchTwin": "function",
+    "searchSite": "function"
   },
   "openvibe-sdk/agent-sheet": {
     "createAgentSheetClient": "function"
@@ -1991,7 +1999,10 @@
     "validateStorageOffer": "function"
   },
   "openvibe-sdk/streaming": {
-    "createStreamingRegistry": "function"
+    "CAPABILITIES_PATH": "string",
+    "capabilities": "function",
+    "createStreamingRegistry": "function",
+    "validateCapabilities": "function"
   },
   "openvibe-sdk/streaming/graph": {
     "plan": "function"

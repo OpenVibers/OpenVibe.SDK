@@ -4,6 +4,7 @@ import type { ClipsClient } from './clips';
 import type { TranscriptClient } from './transcript';
 import type { TimelineClient } from './timeline';
 import type { BroadcastClient } from './broadcast';
+import type { ViewsClient } from './views';
 import type { StreamingCapabilitiesClient } from './streaming-capabilities';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
 
@@ -138,6 +139,8 @@ export interface OpenVibeClient {
     media(objectId: string): MediaObjectClient;
     /** Bind the Media canonical-broadcast owner reads (list/get/parts/health/events). */
     broadcast(): BroadcastClient;
+    /** The Media view counts client: record views, read public/real counts, aggregates and retention. */
+    views: ViewsClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
     discover(opts?: { force?: boolean }): Promise<Discovery>;
     discovery(): Discovery | null;
