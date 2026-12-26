@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.252.0 — 2026-12-25
+
+- account-data: a bare name in uncovered() tables must name its owner columns (#435)
+
 ## 0.251.0 — 2026-12-25
 
 - SDK: exchange.find and openvibe-sdk/find, OpenVibe Find's typed client and fake (#406)
