@@ -3,6 +3,7 @@ import type { FramesClient } from './frames';
 import type { ClipsClient } from './clips';
 import type { TranscriptClient } from './transcript';
 import type { TimelineClient } from './timeline';
+import type { MomentsClient } from './moments';
 import type { ViewsClient } from './views';
 import type { StreamingCapabilitiesClient } from './streaming-capabilities';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
@@ -132,6 +133,8 @@ export interface OpenVibeClient {
     transcript(objectId: string): TranscriptClient;
     /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
     timeline(objectId: string): TimelineClient;
+    /** Bind the Media automatic highlight moments API (GET /v1/moments/:objectId) to one canonical object. */
+    moments(objectId: string): MomentsClient;
     /** Read a streaming service's capabilities (ingest, egress, transcode) under contracts/streaming/capabilities.v1.json. */
     streamingCapabilities(): StreamingCapabilitiesClient;
     /** Bind every Media object API (timeline, frames, transcript) to one canonical object at once. */

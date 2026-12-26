@@ -20,6 +20,7 @@ const { createFramesClient } = require('../frames');
 const { createClipsClient } = require('../clips');
 const { createTranscriptClient } = require('../transcript');
 const { createTimelineClient } = require('../timeline');
+const { createMomentsClient } = require('../moments');
 const { createViewsClient } = require('../views');
 const { createStreamingCapabilitiesClient } = require('../streaming-capabilities');
 
@@ -343,6 +344,8 @@ function build(cfg, shared, ctx) {
         transcript: (objectId) => createTranscriptClient(client, objectId),
         /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
         timeline: (objectId) => createTimelineClient(client, objectId),
+        /** Bind the Media automatic highlight moments API (GET /v1/moments/:objectId) to one canonical object. */
+        moments: (objectId) => createMomentsClient(client, objectId),
         /** Read a streaming service's capabilities (ingest, egress, transcode) under contracts/streaming/capabilities.v1.json. */
         streamingCapabilities: () => createStreamingCapabilitiesClient(client),
         /** Bind every Media object API (timeline, frames, transcript) to one canonical object at once. */
