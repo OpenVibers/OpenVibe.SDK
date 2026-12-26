@@ -80,6 +80,7 @@ module.exports = {
     codes: require('./src/codes'),
     run: require('./src/run'),
     video: require('./src/video'),
+    broadcast: require('./src/broadcast'),
     pics: require('./src/pics'),
     work: require('./src/work'),
     zone: require('./src/zone'),

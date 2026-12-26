@@ -20,6 +20,7 @@ const { createFramesClient } = require('../frames');
 const { createClipsClient } = require('../clips');
 const { createTranscriptClient } = require('../transcript');
 const { createTimelineClient } = require('../timeline');
+const { createBroadcastClient } = require('../broadcast');
 const { createViewsClient } = require('../views');
 const { createStreamingCapabilitiesClient } = require('../streaming-capabilities');
 
@@ -355,6 +356,8 @@ function build(cfg, shared, ctx) {
                 transcript: createTranscriptClient(client, objectId),
             });
         },
+        /** Bind the Media canonical-broadcast owner reads (list/get/parts/health/events). */
+        broadcast: () => createBroadcastClient(client),
         /** request() but resolves to the parsed body only. */
         async json(opts) { return (await request(opts)).data; },
         discover,
