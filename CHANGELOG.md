@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.254.0 — 2026-12-26
+
+- SDK: shared codec graph for passthrough, remux and transcode planning (#387)
+- data-rights: public numbers are aggregates only, counts under five hidden (#393)
+- streaming.capabilities() client: fetch + strictly validate a server's discovery document (#381)
+- SDK agent module: discover, fetchTwin and searchSite for agent surfaces (plan-agent-web 17) (#395)
+- SDK views: bound aggregate/retention reads + client.views attach (#388)
+
 ## 0.253.0 — 2026-12-25
 
 - SDK chat: archive.stream SSE tail client (plan-public-chat piece 4) (#385)
