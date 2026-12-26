@@ -20,8 +20,9 @@
  * `. _ ~ -`) and sends it with its events. `fetchImpl` (default globalThis.fetch) lets a server or a test pass its own
  * fetch. Browser-safe: no Node modules.
  *
- * The older createViewsClient(client) (an openvibe-sdk/core client) stays for existing callers: record() posts up to
- * 20 events and counts(ref) reads one item's counts.
+ * createViewsClient(client) (an openvibe-sdk/core client, also attached as client.views) runs the same calls over the
+ * core transport and the client's Media origin: record() posts up to 20 events, counts(ref) reads one item's counts,
+ * aggregate(options) and retention(ref) read the same routes as the standalone functions.
  */
 const { OpenVibeError } = require('./core/errors');
 
@@ -176,9 +177,9 @@ async function counts(refs, { token, real = false, fetchImpl = globalThis.fetch,
  * views by service and kind, `by_kind: [{ service, kind, views, …real }]`; `people`: new vs returning people for the
  * window, `people`, real answers only for one item or one creator).
  */
-async function aggregate(options = {}) {
-    const { scope, id, days, real = false, token, creator, service, kind, item_id, limit, offset_days, by_day = false, by_agent = false,
-        by_hour = false, by_kind = false, people = false, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = options;
+function aggregateQuery(options = {}) {
+    const { scope, id, days, real = false, creator, service, kind, item_id, limit, offset_days, by_day = false, by_agent = false,
+        by_hour = false, by_kind = false, people = false } = options;
     const s = scope == null ? 'item' : String(scope);
     if (!['item', 'creator', 'site'].includes(s)) throw new TypeError('views.aggregate: scope is item, creator or site');
     const q = new URLSearchParams();
@@ -209,6 +210,12 @@ async function aggregate(options = {}) {
     if (by_hour) q.set('by_hour', '1');
     if (by_kind) q.set('by_kind', '1');
     if (people) q.set('people', '1');
+    return q;
+}
+
+async function aggregate(options = {}) {
+    const q = aggregateQuery(options);
+    const { token, fetchImpl = globalThis.fetch, baseUrl = MEDIA_URL, signal } = options;
     const base = trimSlash(baseUrl || MEDIA_URL);
     return await requestJson({ fetchImpl, url: `${base}/api/v1/views/aggregate?${q.toString()}`, token, signal });
 }
@@ -241,9 +248,14 @@ const report = {
     },
 };
 
-function createViewsClient(client, { baseUrl = MEDIA_URL } = {}) {
+/**
+ * The views client over an openvibe-sdk/core client. With no `baseUrl` each call goes to the client's own Media
+ * origin (`baseUrls.media`, else discovery), so a staging, local or self-hosted client never sends its token to
+ * production Media; an explicit `baseUrl` still wins for existing callers.
+ */
+function createViewsClient(client, { baseUrl } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createViewsClient: pass an openvibe-sdk/core client');
-    const base = trimSlash(baseUrl || MEDIA_URL);
+    const base = baseUrl ? trimSlash(baseUrl) : undefined;
     return {
         /**
          * Record one event or up to 20 at once. → { results: [{ accepted, counted, engaged, public, reason? }] }
@@ -263,6 +275,23 @@ function createViewsClient(client, { baseUrl = MEDIA_URL } = {}) {
             const r = refOf(ref);
             return client.json({
                 baseUrl: base, path: '/api/v1/views/counts',
+                query: { service: r.service, kind: r.kind, id: r.id }, signal, service: 'media',
+            });
+        },
+        /** The same aggregate read as the standalone `aggregate()`, over this client's transport. */
+        aggregate(options = {}) {
+            const q = aggregateQuery(options);
+            const { signal, timeoutMs, deadlineMs } = options || {};
+            return client.json({
+                baseUrl: base, path: '/api/v1/views/aggregate',
+                query: Object.fromEntries(q), signal, timeoutMs, deadlineMs, service: 'media',
+            });
+        },
+        /** One item's watch-through curve (20 buckets), over this client's transport. */
+        retention(ref, { signal } = {}) {
+            const r = refOf(ref);
+            return client.json({
+                baseUrl: base, path: '/api/v1/views/retention',
                 query: { service: r.service, kind: r.kind, id: r.id }, signal, service: 'media',
             });
         },

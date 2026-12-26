@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.253.0 — 2026-12-25
+
+- SDK chat: archive.stream SSE tail client (plan-public-chat piece 4) (#385)
+- SDK: streaming capabilities client validates the discovery document (#382)
+
 ## 0.252.0 — 2026-12-25
 
 - account-data: a bare name in uncovered() tables must name its owner columns (#435)

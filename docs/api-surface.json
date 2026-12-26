@@ -568,7 +568,10 @@
     "startSpan": "function",
     "streaming": {
       "object": [
-        "createStreamingRegistry"
+        "CAPABILITIES_PATH",
+        "capabilities",
+        "createStreamingRegistry",
+        "validateCapabilities"
       ]
     },
     "telemetry": {
@@ -726,6 +729,11 @@
   },
   "openvibe-sdk/actor": {
     "createActorClient": "function"
+  },
+  "openvibe-sdk/agent": {
+    "discover": "function",
+    "fetchTwin": "function",
+    "searchSite": "function"
   },
   "openvibe-sdk/agent-sheet": {
     "createAgentSheetClient": "function"
@@ -1230,6 +1238,7 @@
     "createCredentialsClient": "function"
   },
   "openvibe-sdk/data-rights": {
+    "MIN_PUBLIC_PEOPLE": "number",
     "REVIEW_DAYS": "number",
     "SOURCES": {
       "object": [
@@ -1252,9 +1261,11 @@
     "allowed": "function",
     "credit": "function",
     "due": "function",
+    "hideSmallCounts": "function",
     "keepMs": "function",
     "may": "function",
     "only": "function",
+    "publicAggregate": "function",
     "scan": "function",
     "sourceOf": "function",
     "why": "function"
@@ -1980,7 +1991,13 @@
     "validateStorageOffer": "function"
   },
   "openvibe-sdk/streaming": {
-    "createStreamingRegistry": "function"
+    "CAPABILITIES_PATH": "string",
+    "capabilities": "function",
+    "createStreamingRegistry": "function",
+    "validateCapabilities": "function"
+  },
+  "openvibe-sdk/streaming/graph": {
+    "plan": "function"
   },
   "openvibe-sdk/streams": {
     "createStreamsClient": "function"
