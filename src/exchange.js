@@ -21,6 +21,11 @@
  *   for await (const { event, data } of exchange.search('louvre opening hours', { depth: 'standard', output: 'answer', stream: true })) { ... }
  * Leaving the loop early (break, return, a throw) ends the search on the server: it stops and is charged only what ran.
  * exchange.search.stop(id) ends a running search by its id (the stream's `started` event, or the search_id given).
+ * exchange.find({ url, image, q, profile }) answers what a thing is and its facts, each with its pages (OpenVibe Find);
+ * exchange.find.profiles() lists the profiles. openvibe-sdk/find reads the answer and fakes it in tests. Find is off
+ * until it is given an origin: the Exchange's public ingress does not route /v1/find yet (it answers 404), so
+ * createExchangeClient({ findUrl }) names the origin that serves POST /v1/find; without it exchange.find refuses and
+ * sends nothing.
  *
  * The seller side registers an offer in one of two forms. With `machineId`, it reports a Link machine's offer to the
  * Network's user-owned AI offers (POST /internal/ai/offers/report, the capability network.resource.report). With
@@ -52,6 +57,7 @@
  */
 
 const crypto = require('node:crypto');
+const { checkFindInput, isFindAnswer } = require('./find');
 
 /** The Exchange's own origin. */
 const EXCHANGE_BASE_URL = 'https://api.openvibe.exchange';
@@ -83,16 +89,38 @@ const DEFAULT_PATHS = {
 };
 
 class ExchangeError extends Error {
-    constructor(message, { status = null, code = null, body = null, retryAfter = null } = {}) {
+    constructor(message, { status = null, code = null, body = null, retryAfter = null, retryable = null } = {}) {
         super(message);
         this.name = 'ExchangeError';
         this.status = status;
         this.code = code;
         this.body = body;
         this.retryAfter = retryAfter;
+        // A paid call (exchange.find) sets this false when the outcome is uncertain: it may have run and been charged.
+        Object.defineProperty(this, 'replay', { value: typeof retryable === 'boolean' ? retryable : null, enumerable: false });
     }
-    /** No status (the network, a timeout, a token), 5xx, 429 and 401 are worth retrying; a refusal is not. */
-    get retryable() { return this.status == null || this.status >= 500 || this.status === 429 || this.status === 401; }
+    /**
+     * No status (the network, a timeout, a token), 5xx, 429 and 401 are worth retrying; a refusal is not. A paid call
+     * whose outcome is uncertain (no answer, a 5xx, a redirect, an unreadable success) is never worth retrying.
+     */
+    get retryable() {
+        if (this.replay != null) return this.replay;
+        return this.status == null || this.status >= 500 || this.status === 429 || this.status === 401;
+    }
+}
+
+/**
+ * A findUrl is a bare http(s) origin: no path (the client adds /v1/find, so https://host/v1 would call /v1/v1/find), no
+ * query, fragment or credentials. → the origin, like https://find.example; throws a TypeError.
+ */
+function originOnly(value, name) {
+    let u;
+    try { u = new URL(String(value)); } catch { throw new TypeError(`createExchangeClient: ${name} is an http(s) origin, like https://host`); }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.search || u.hash
+        || u.pathname !== '/' || /[?#]$/.test(String(value))) {
+        throw new TypeError(`createExchangeClient: ${name} is an http(s) origin, like https://host, with no path, query or credentials`);
+    }
+    return u.origin;
 }
 
 function trimSlash(s) { return String(s).replace(/\/+$/, ''); }
@@ -343,6 +371,7 @@ function createExchangeClient({
     baseUrl = EXCHANGE_BASE_URL,
     networkUrl = NETWORK_BASE_URL,
     siteUrl = CATALOG_SEARCH_URL,
+    findUrl = null,
     fetchImpl = globalThis.fetch,
     timeoutMs = 60000,
     maxRetries = 3,
@@ -365,19 +394,29 @@ function createExchangeClient({
     if (!/^https?:\/\/[^/]+/i.test(exchange)) throw new TypeError('createExchangeClient: baseUrl is an http(s) origin');
     if (!/^https?:\/\/[^/]+/i.test(network)) throw new TypeError('createExchangeClient: networkUrl is an http(s) origin');
     if (!/^https?:\/\/[^/]+/i.test(site)) throw new TypeError('createExchangeClient: siteUrl is an http(s) origin');
+    const findOrigin = findUrl == null ? null : originOnly(findUrl, 'findUrl');
     const paths = { ...DEFAULT_PATHS, ...pathOptions };
     const key = developerKey || networkKey;
     const networkBearer = networkKey || developerKey;
 
-    /** One call: the fetch, the retries and the answer. → { res, json } */
-    async function call(method, path, { base = exchange, json, query, headers = {}, signal, accept = 'application/json', idempotent = false, bearer = key } = {}) {
+    /**
+     * One call: the fetch, the retries and the answer. → { res, json }
+     *
+     * `paid` (exchange.find): the call is charged what ran, so a redirect is not followed (that would send the request
+     * again, elsewhere) and an error whose outcome is uncertain says retryable: false. `shape` checks a success's JSON;
+     * an answer that fails it is an ExchangeError (malformed_response), never a null typed as the answer.
+     */
+    async function call(method, path, { base = exchange, json, query, headers = {}, signal, accept = 'application/json', idempotent = false, bearer = key, paid = false, shape = null } = {}) {
         const url = `${base}${path}${queryOf(query)}`;
         const send = {
             method,
             headers: { Accept: accept, ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}), ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(agent ? { 'User-Agent': agent } : {}), ...headers },
             body: json !== undefined ? JSON.stringify(json) : undefined,
+            ...(paid ? { redirect: 'manual' } : {}),
         };
-        const mayRetry = SAFE_METHODS.has(method) || idempotent;
+        const mayRetry = !paid && (SAFE_METHODS.has(method) || idempotent);
+        // A paid call's error is worth retrying only when it was surely refused before it ran: a 429 or a 401.
+        const fail = (message, init = {}) => new ExchangeError(message, paid && init.status !== 429 && init.status !== 401 ? { ...init, retryable: false } : init);
         let attempt = 0;
         for (;;) {
             const link = linkedSignal(signal, timeoutMs);
@@ -386,19 +425,29 @@ function createExchangeClient({
                 res = await fetchImpl(url, { ...send, signal: link.signal });
             } catch (err) {
                 link.done();
-                if (signal && signal.aborted) throw new ExchangeError('the request was aborted');
+                if (signal && signal.aborted) throw fail('the request was aborted');
                 if (attempt < maxRetries && mayRetry) {
                     attempt++;
                     await sleep(backoffMs(attempt - 1, retryBaseMs, random));
                     continue;
                 }
-                throw new ExchangeError(`the exchange is unreachable: ${err.message}`);
+                throw fail(`the exchange is unreachable: ${err.message}`);
+            }
+            if (paid && (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400))) {
+                link.done();
+                // Any fetch's body: a cancel that throws or returns no promise must not turn this into a bare TypeError,
+                // which this API uses for "refused, nothing was sent".
+                try { if (res.body && typeof res.body.cancel === 'function') Promise.resolve(res.body.cancel()).catch(() => {}); } catch { /* the 3xx is reported below */ }
+                throw fail('the server answered a redirect; a paid request is not sent again elsewhere', { status: res.type === 'opaqueredirect' ? null : res.status, code: 'redirect' });
             }
             if (res.ok) {
                 if (accept === 'application/json') {
-                    const data = await res.json().catch(() => null);
+                    const data = await res.json().catch(() => undefined);
                     link.done();
-                    return { res, json: data };
+                    if (shape && (data === undefined || !shape(data))) {
+                        throw fail('the server\'s answer is not the expected JSON', { status: res.status, code: 'malformed_response', retryable: false });
+                    }
+                    return { res, json: data === undefined ? null : data };
                 }
                 link.done();
                 return { res, json: null };
@@ -413,7 +462,7 @@ function createExchangeClient({
                 continue;
             }
             const { message, code } = openAiError(data, res.status);
-            throw new ExchangeError(message, { status: res.status, code, body: data, retryAfter: Number.isFinite(retryAfter) ? retryAfter : null });
+            throw fail(message, { status: res.status, code, body: data, retryAfter: Number.isFinite(retryAfter) ? retryAfter : null });
         }
     }
 
@@ -611,6 +660,25 @@ function createExchangeClient({
         if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw new TypeError('search.stop: id is the search id (the stream\'s started event, or the search_id you gave)');
         return jsonCall('POST', '/v1/search/stop', { json: { id }, signal });
     };
+    // OpenVibe Find (POST /v1/find): what a link, a photo or words are about, each fact with its pages. Charged what ran
+    // within its hold, so it is never retried; openvibe-sdk/find reads the answer and has a fake for tests. Off unless
+    // findUrl names an origin that serves it: the Exchange's own ingress answers 404 for /v1/find until it routes it.
+    const findServed = () => {
+        if (findOrigin == null) throw new TypeError('exchange.find: OpenVibe Find is off; the Exchange\'s ingress does not serve /v1/find yet, so pass createExchangeClient({ findUrl }) with an origin that does');
+        return findOrigin;
+    };
+    // A redirect is not followed and an uncertain outcome is not retryable (paid); an answer that is not one is an error.
+    // An answer has all four parts the server always sends (isFindAnswer: things, sources, gaps, and the receipt with what it
+    // cost), each entry whole and the receipt Find's own with its profile, so a reader of things[0].name, answer.gaps,
+    // answer.receipt.profile or answer.receipt.cost_usd never meets undefined. The body is checkFindInput's plain copy, never
+    // the caller's object: the max_cost_usd that was checked is the one JSON writes, whatever getter or prototype gave it.
+    const isRecord = (d) => d != null && typeof d === 'object' && !Array.isArray(d);
+    const findProfiles = (d) => isRecord(d) && Array.isArray(d.data) && Array.isArray(d.types);
+    const find = async (input, { signal } = {}) => {
+        const base = findServed();
+        return jsonCall('POST', '/v1/find', { base, json: checkFindInput(input), signal, paid: true, shape: isFindAnswer });
+    };
+    find.profiles = async ({ signal } = {}) => jsonCall('GET', '/v1/find/profiles', { base: findServed(), signal, shape: findProfiles });
     return {
         keys: {
             list: ({ signal } = {}) => jsonCall('GET', '/api/v1/exchange/keys', { signal }),
@@ -624,6 +692,7 @@ function createExchangeClient({
             stop: (id, { signal } = {}) => { if (!id) throw new TypeError('deployments.stop: id is required'); return jsonCall('POST', '/api/v1/exchange/deployments/' + encodeURIComponent(id) + '/stop', { signal }); },
         },
         search,
+        find,
         images: (q, opts = {}) => { const { signal, ...query } = opts; return jsonCall('POST', '/v1/search/images', { json: { ...query, q }, signal }); },
         /**
          * A picture (the OpenAI shape, /v1/images/generations). A `task` names the job, so its model order, most a picture,
