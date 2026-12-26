@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.255.0 — 2026-12-26
+
+- svg.sanitize: write each root attribute once (#456)
+
+## 0.254.0 — 2026-12-26
+
+- SDK: shared codec graph for passthrough, remux and transcode planning (#387)
+- data-rights: public numbers are aggregates only, counts under five hidden (#393)
+- streaming.capabilities() client: fetch + strictly validate a server's discovery document (#381)
+- SDK agent module: discover, fetchTwin and searchSite for agent surfaces (plan-agent-web 17) (#395)
+- SDK views: bound aggregate/retention reads + client.views attach (#388)
+
+## 0.253.0 — 2026-12-25
+
+- SDK chat: archive.stream SSE tail client (plan-public-chat piece 4) (#385)
+- SDK: streaming capabilities client validates the discovery document (#382)
+
+## 0.252.0 — 2026-12-25
+
+- account-data: a bare name in uncovered() tables must name its owner columns (#435)
+
+## 0.251.0 — 2026-12-25
+
+- SDK: exchange.find and openvibe-sdk/find, OpenVibe Find's typed client and fake (#406)
+- SDK: unified per-object media facade (media-brain) (#373)
+- account-data: #401, #411 and #412 together, with the overlap fixed by hand (#437)
+
+## 0.250.0 — 2026-12-25
+
+- events waits: wake a wait when an allowed HTTP condition holds (#434)
+
+## 0.249.0 — 2026-12-25
+
+- account-data: uncovered() checks how a table is owned, not just its name (#411)
+
+## 0.248.0 — 2026-12-25
+
+- codes: mission() reads Mission Control (GET /api/v1/me/mission) (#455)
+
+## 0.247.0 — 2026-12-25
+
+- SDK timeline: signals() on the Node and browser clients, checked against the Contracts shape (#453)
+- SDK timeline: search() is the same on every build, checked through the package imports (#454)
+
+## 0.246.0 — 2026-12-24
+
+- job-inputs and timed-pieces: sound outside the job row, cut on silence, cached by hash (#438)
+
+## 0.245.0 — 2026-12-24
+
+- SDK timeline: at() and search() accept only the answer to the question asked (#439)
+
+## 0.244.0 — 2026-12-24
+
+- SDK connections: expose status and next_step fields and lists (#415)
+
+## 0.243.0 — 2026-12-23
+
+- ai-training: a reader for the AI training switch that keeps the newest answer per person (#445)
+
+## 0.242.0 — 2026-12-23
+
+- account-data: a whole-row export is asked for by name; export and erase share one owner rule (#412)
+- SDK routes: open a connection on a route from the best healthy location (#426)
+- account-data: a custom reader may name a left-out dataset in truncated (#431)
+
+## 0.241.0 — 2026-12-23
+
+- account-data: a columns list is a hard ceiling on the export, never widened (#401)
+
+## 0.240.0 — 2026-12-23
+
+- SDK: terms registry client (link graph piece 6 slice) (#370)
+- SDK clips client: create and read Media timeline clip jobs (#390)
+
+## 0.239.0 — 2026-12-22
+
+- SDK timeline: events() verified event page reads (continuity) (#372)
+
+## 0.238.0 — 2026-12-22
+
+- migrate: several processes starting together no longer deadlock on an index built concurrently (#418)
+- CI: the macOS leg runs on main, not on every pull request (#419)
+- events: createPgWaits, a durable wait that wakes once on a verified event, a time or the person (#410)
+- SDK: an app or an agent can report one analytics event (#384)
+- account-data: repair this service's own Events subscriptions at boot (#407)
+- SDK testing: crawlRoutes route walker for security fixtures (#404)
+- analytics.forService: one call wires a site's request counting (#402)
+- SDK timeline: at() wall-clock locator client (plan-dvr) (#374)
+- SDK core: media(objectId) binds timeline, frames and transcript (media brain) (#376)
+
 ## 0.237.0 — 2026-12-22
 
 - A Contracts pin re-copies the contract types it changed (#417)

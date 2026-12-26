@@ -125,8 +125,13 @@ private and never cached; a 401/403 is an `OpenVibeError` with the problem code.
 Every failure is an `OpenVibeError` (`openvibe-sdk/core`): an HTTP error carries `status` and the service's `code`
 and `detail`; a network failure is `sdk.network_error`; an aborted `signal` is `sdk.aborted`.
 
-## The older `createViewsClient(client)`
+## `createViewsClient(client)` and `client.views`
 
-`createViewsClient(client)` (an `openvibe-sdk/core` client) stays for existing callers:
-`record(events)` posts up to 20 events (more throws) and `counts(ref)` reads one item's counts.
+`createViewsClient(client)` (an `openvibe-sdk/core` client) runs the views calls over the core transport (its token,
+retries, deadlines and trace); every `createClient()` carries one as `client.views`.
+`record(events)` posts up to 20 events (more throws), `counts(ref)` reads one item's counts,
+`aggregate(options)` reads the same aggregate as `aggregate()` (`signal`, `timeoutMs` and `deadlineMs` go to the
+call) and `retention(ref)` reads one item's 20-bucket curve.
+The calls go to the client's own Media origin (`baseUrls.media`, else discovery), so a staging, local or self-hosted
+client never sends its token to production Media; `createViewsClient(client, { baseUrl })` still pins a host.
 `refOf` and `eventOf` validate and normalize a ref and an event.
