@@ -8006,8 +8006,8 @@ function (module, exports) {
  * retried (Chat does not deduplicate them); reads are. A missing or unreadable room or conversation is
  * null from get().
  *
- * Public archive (plan-public-chat-1218, pieces 3 and 4): `archive.messages`, `.search`, `.message` and
- * `.person` read OpenVibe.Chat's public archive anonymously by default (the shared client's login is never
+ * Public archive (plan-public-chat-1218, pieces 3 and 4): `archive.messages`, `.search`, `.message`,
+ * `.person` and the SSE `.stream` tail read OpenVibe.Chat's public archive anonymously by default (the shared client's login is never
  * attached, so it never spends that account's quota); pass `{ token }` (or `{ chatToken }`) to delegate an
  * explicit Chat token for a higher rate tier. The `chat_archive_search` MCP tool exposes the same whole-word
  * search to agents; each result carries its permalink ref (`/logs/m/<ref>`). Live channel archive
@@ -8025,6 +8025,7 @@ function (module, exports) {
  *   await feed.publish({ eventType: 'prompt', text: 'Add a dark mode' });           // or a list, or Live's envelopes
  */
 const { OpenVibeError, isOpenVibeError } = __load(3);
+const { parseSSE } = __load(31);
 
 const enc = encodeURIComponent;
 const history = __load(54);
@@ -8053,6 +8054,16 @@ function embedOf(value) {
 function readEmbeds(message) {
     if (!message || !Array.isArray(message.embeds)) return [];
     return message.embeds.map(embedOf).filter(Boolean);
+}
+
+/** One archive message as the typed shape, or false when the frame carries a malformed element. */
+function isArchiveMessage(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    if (typeof value.ref !== 'string' || !/^[crl][0-9]+$/.test(value.ref)) return false;
+    if (typeof value.source !== 'string' || typeof value.scope !== 'string') return false;
+    if (!value.author || typeof value.author !== 'object' || Array.isArray(value.author)) return false;
+    if (typeof value.author.kind !== 'string' || typeof value.author.name !== 'string') return false;
+    return typeof value.text === 'string' && typeof value.timestamp === 'string';
 }
 
 /** MCP tool descriptors for the public chat archive (mounted by an MCP server fronting this client). */
@@ -8142,6 +8153,35 @@ function createChatClient(client, defaults = {}) {
             const q = typeof query === 'number' ? { context: query } : archiveQuery(query);
             if (q.context !== undefined && (!Number.isInteger(q.context) || q.context < 0)) throw new OpenVibeError({ code: 'chat.archive_context_invalid', message: 'archive.message: context must be a non-negative integer' });
             return orNull(archiveCall({ path: `/api/v1/archive/messages/${enc(ref)}`, query: q }, o));
+        },
+        /**
+         * Live tail of the public archive (SSE): each `messages` frame yields its messages in order.
+         * The stream stays open until the server closes it or `signal` aborts; breaking out of the
+         * iteration cancels the read. Other event types and heartbeats are skipped, a malformed frame
+         * is skipped rather than ending the tail, and a refused query (400) throws before any frame.
+         * Same filters and validation as messages(); anonymous unless opts.token/chatToken is given.
+         */
+        stream: async function* (query = {}, o = {}) {
+            const q = archiveListQuery(query, 'archive.stream');
+            const token = o && typeof o === 'object'
+                ? [o.token, o.chatToken, o.userToken].find((t) => typeof t === 'string' && t) || null
+                : null;
+            const res = await client.request({
+                service: 'chat', baseUrl, audience: 'openvibe.chat',
+                path: '/api/v1/archive/messages/stream', query: q,
+                responseType: 'response', retries: 0,
+                credentials: 'omit', stripHeaders: ['authorization', 'cookie'],
+                ...(token ? { token } : { auth: false }),
+                signal: o && typeof o === 'object' ? o.signal : undefined,
+                headers: { Accept: 'text/event-stream', 'Cache-Control': 'no-cache' },
+            });
+            for await (const msg of parseSSE(res.data.body)) {
+                if (msg.event && msg.event !== 'messages' && msg.event !== 'message') continue;
+                let frame = null;
+                try { frame = JSON.parse(msg.data); } catch { continue; }
+                if (!frame || !Array.isArray(frame.messages)) continue;
+                for (const m of frame.messages) if (isArchiveMessage(m)) yield m;
+            }
         },
         /** One person's public archive identity, counts and newest page (username, display name, relay name or subject id). Anonymous by default. */
         person: async (name, query = {}, o = {}) => {
