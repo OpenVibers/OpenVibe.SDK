@@ -2,6 +2,6 @@
 import cjs from '../src/connections.js';
 
 export const {
-    createConnectionsClient,
+    createConnectionsClient, STATUSES, NEXT_STEPS,
 } = cjs;
 export default cjs;

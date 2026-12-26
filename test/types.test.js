@@ -180,6 +180,42 @@ run([
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 
+    ['data-rights declarations compile: a public group may be a numeric bucket, never forced to string', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = path.join(ROOT, 'types', 'data-rights').split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { publicAggregate, hideSmallCounts, PublicAggregateRow } from '${imp}';`,
+                `declare const rows: { hour: number; site: string; who: string }[];`,
+                `const hourly: PublicAggregateRow[] = publicAggregate(rows, { groupOf: (r) => r.hour, subjectOf: (r) => r.who });`,
+                `const gs: (string | number | boolean)[] = hourly.map((g) => g.group);`,
+                `// @ts-expect-error a bucket may be a number: assigning the group to a string must not compile`,
+                `const forced: string = hourly[0].group;`,
+                `const bySite = publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => r.who });`,
+                `const kept = hideSmallCounts(bySite);`,
+                `declare const flags: { bot: boolean; who: string }[];`,
+                `const byKind = publicAggregate(flags, { groupOf: (r) => r.bot, subjectOf: (r) => r.who });`,
+                `const all: (string | number | boolean)[] = byKind.map((g) => g.group);`,
+                `// @ts-expect-error an object is not a bucket a public number may be grouped by`,
+                `publicAggregate(rows, { groupOf: (r) => ({ hour: r.hour }), subjectOf: (r) => r.who });`,
+                `// @ts-expect-error a person is a stable ID string, not an object: one person as two objects would count twice`,
+                `publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => ({ id: r.who }) });`,
+                `// @ts-expect-error a numeric opt-out never matches a person ID string`,
+                `publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: (r) => r.who, optedOut: new Set([5]) });`,
+                `const anon = publicAggregate(rows, { groupOf: (r) => r.site, subjectOf: () => null, optedOut: new Set(['usr_x']) });`,
+                `declare const counts: { site: string; people: string }[];`,
+                `const fromPg = hideSmallCounts(counts, { peopleOf: (g) => g.people });`,
+                `void [gs, forced, kept, all, anon, fromPg];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the data-rights declarations match the runtime group types');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
     ['timeline ranges declarations compile: ranges() projects the snapshot and hands back nothing else', async () => {
         const ts = require('typescript');
         const os = require('node:os');
@@ -219,6 +255,56 @@ run([
             const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs });
             const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
             assert.deepEqual(diags, [], 'the timeline ranges declarations compile as the runtime behaves');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }],
+
+    ['find declarations compile: a photo nothing could be named in has null fields, exchange.find takes findUrl, and a request takes a schema', async () => {
+        const ts = require('typescript');
+        const os = require('node:os');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-types-'));
+        try {
+            const fixture = path.join(dir, 'fixture.ts');
+            const imp = (name) => path.join(ROOT, 'types', name).split(path.sep).join('/');
+            fs.writeFileSync(fixture, [
+                `import { FindAnswer, FindSeen, FindRequest, checkFindInput, createFindFake } from '${imp('find')}';`,
+                `import { createExchangeClient } from '${imp('exchange')}';`,
+                `import bundle, * as bundled from '${imp('bundle')}';`,
+                // What OpenVibe.AI's /v1/find sends for a photo of a plain wall (server/search/find.js, AI #989).
+                `const wall: FindAnswer = {`,
+                `  things: [],`,
+                `  seen: { recognised: false, name: null, kind: null, maker: null, words: [], confidence: 'low', why: 'a plain wall' },`,
+                `  sources: [], gaps: ['Nothing in the photo could be named: a plain wall'],`,
+                `  receipt: { engine: 'find', profile: 'shoe_release', cost_usd: 0.004 },`,
+                `};`,
+                `const unreadable: FindSeen = { recognised: false, name: null, kind: null, maker: null, why: null };`,
+                `const name: string | null | undefined = wall.seen && wall.seen.name;`,
+                `// @ts-expect-error recognised is always a boolean`,
+                `const noFlag: FindSeen = { name: null };`,
+                `const exchange = createExchangeClient({ developerKey: 'k', findUrl: 'https://find.example.test' });`,
+                `const asked: Promise<FindAnswer> = exchange.find({ q: 'sonic timberland' });`,
+                `const fromBundle: string = bundle.find.factText({ amount: 0.125, currency: 'USD' });`,
+                `const named: typeof bundle.find = bundled.find;`,
+                // checkFindInput returns a plain copy (src/find.js snapshotOf): a class instance's methods are not on it.
+                `class Ask { q = 'boot'; get max_cost_usd() { return 0.05; } label() { return this.q; } }`,
+                `const sent: FindRequest = checkFindInput(new Ask());`,
+                `const cap: number | undefined = checkFindInput(new Ask()).max_cost_usd;`,
+                `// @ts-expect-error the copy is plain: a method of the class passed in is not on it`,
+                `checkFindInput(new Ask()).label();`,
+                `// @ts-expect-error the bundle's copy is plain too`,
+                `bundle.find.checkFindInput(new Ask()).label();`,
+                // A caller's own JSON schema instead of fields (AI server/search/find.js reads b.schema; src/find.js keeps it).
+                `const withSchema: FindRequest = checkFindInput({ q: 'boot', schema: { properties: { brand: { type: 'string' } } } });`,
+                `const schemaAsked: Promise<FindAnswer> = exchange.find({ q: 'boot', schema: { type: 'object', properties: { brand: { type: 'string', description: 'the maker', 'x-owner': true }, sizes: { type: 'array', items: { type: 'number' } }, out: { type: 'string', format: 'date' } } } });`,
+                `const fakeSchema: Promise<FindAnswer> = createFindFake().find({ q: 'boot', schema: { properties: { pairs: { type: 'integer' } } } });`,
+                `// @ts-expect-error a schema property is a string, number, integer or boolean, or an array of one`,
+                `checkFindInput({ q: 'boot', schema: { properties: { brand: { type: 'object' } } } });`,
+                `// @ts-expect-error a schema has properties`,
+                `checkFindInput({ q: 'boot', schema: { type: 'object' } });`,
+                `void [wall, unreadable, name, noFlag, asked, fromBundle, named, sent, cap, withSchema, schemaAsked, fakeSchema];`,
+            ].join('\n'));
+            const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs, esModuleInterop: true });
+            const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+            assert.deepEqual(diags, [], 'the find declarations take what /v1/find sends');
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }],
 

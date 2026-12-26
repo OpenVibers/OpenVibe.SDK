@@ -193,6 +193,8 @@ export interface ChatClient {
         search(query: ChatArchiveSearchRequest | string, opts?: ChatArchiveOpts): Promise<ChatArchiveMessagesResult>;
         message(ref: string, query?: { context?: number } | number, opts?: ChatArchiveOpts): Promise<ChatArchiveMessageResult | null>;
         person(name: string, query?: { platform?: string; cursor?: string; limit?: number; order?: 'asc' | 'desc' }, opts?: ChatArchiveOpts): Promise<ChatArchivePersonResult>;
+        /** Live tail (SSE): yields each archived message as it arrives; ends on server close or opts.signal abort. */
+        stream(query?: ChatArchiveRequest, opts?: ChatArchiveOpts): AsyncIterable<ChatArchiveMessage>;
     };
     /** The MCP tool list fronting the public archive. */
     mcpTools: ChatMcpTool[];
