@@ -8,6 +8,12 @@
  * serve any endpoint. Adapters must supply only approved, independently access-checked
  * endpoints, without stream keys or other secrets in the path. The registry does no I/O.
  * DVR and signed exchanges are not emitted: this API has no verified timeline or exchange.
+ *
+ * capabilities(origin) is the client half of the same contract
+ * (streaming.capabilities@1): it fetches a server's PUBLIC discovery document
+ * (GET /api/v1/streaming/capabilities, no credential — discovery is not access)
+ * and strictly validates it before handing it back, so a page or agent never
+ * guesses a server's ingest/egress surface from an unvalidated body.
  */
 const NAME = /^[a-z][a-z0-9-]{1,23}$/;
 const SERVICE = /^[a-z][a-z0-9-]{1,40}$/;
@@ -183,4 +189,219 @@ function createStreamingRegistry({ service, transcode } = {}) {
     return api;
 }
 
-module.exports = { createStreamingRegistry };
+
+const CAPABILITIES_PATH = '/api/v1/streaming/capabilities';
+const CAPABILITY_KEYS = new Set(['service', 'ingest', 'egress', 'transcode']);
+const INGEST_KEYS = new Set(['kind', 'codecs', 'url', 'enabled']);
+const EGRESS_KEYS = new Set(['tech', 'codecs', 'latency_class', 'enabled']);
+const TRANSCODE_KEYS = new Set(['allowed', 'targets']);
+
+function capError(message) {
+    return new TypeError(`streaming.capabilities: ${message}`);
+}
+
+function capabilityCodecs(value, where) {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value) || value.length > 16) throw capError(`${where} codecs must be an array of at most 16`);
+    for (const c of value) {
+        if (typeof c !== 'string' || !CODEC.test(c)) throw capError(`${where} has an invalid codec`);
+    }
+    return [...new Set(value)];
+}
+
+function capabilityEntry(entry, where) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw capError(`${where} must be an object`);
+    return entry;
+}
+
+/**
+ * Strictly validate a streaming.capabilities@1 document (the wire shape a
+ * server's registry emits and Live's public endpoint serves). Throws TypeError
+ * on any contract violation; returns a normalized copy (codec lists deduped,
+ * absent optionals omitted) so callers never mutate or trust the raw body.
+ */
+function validateCapabilities(doc) {
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw capError('document must be an object');
+    for (const key of Object.keys(doc)) {
+        if (!CAPABILITY_KEYS.has(key)) throw capError(`unknown property ${key}`);
+    }
+    if (typeof doc.service !== 'string' || !SERVICE.test(doc.service)) throw capError('service must be a lower-case service name');
+    if (!Array.isArray(doc.ingest) || doc.ingest.length > MAX_ADAPTERS) throw capError('ingest must be an array of at most 32');
+    if (!Array.isArray(doc.egress) || doc.egress.length > MAX_ADAPTERS) throw capError('egress must be an array of at most 32');
+
+    const ingest = doc.ingest.map((entry, i) => {
+        const where = `ingest[${i}]`;
+        capabilityEntry(entry, where);
+        for (const key of Object.keys(entry)) {
+            if (!INGEST_KEYS.has(key)) throw capError(`${where} has unknown property ${key}`);
+        }
+        if (typeof entry.kind !== 'string' || !NAME.test(entry.kind)) throw capError(`${where} kind is invalid`);
+        const codecs = capabilityCodecs(entry.codecs, where);
+        let url;
+        if (entry.url !== undefined) {
+            url = endpoint(entry.url, INGEST_SCHEMES.get(entry.kind));
+            if (!url) throw capError(`${where} url is not a valid ${entry.kind} endpoint`);
+        }
+        if (entry.enabled !== undefined && typeof entry.enabled !== 'boolean') throw capError(`${where} enabled must be a boolean`);
+        return {
+            kind: entry.kind,
+            ...(codecs ? { codecs } : {}),
+            ...(url ? { url } : {}),
+            ...(entry.enabled !== undefined ? { enabled: entry.enabled } : {}),
+        };
+    });
+
+    const egress = doc.egress.map((entry, i) => {
+        const where = `egress[${i}]`;
+        capabilityEntry(entry, where);
+        for (const key of Object.keys(entry)) {
+            if (!EGRESS_KEYS.has(key)) throw capError(`${where} has unknown property ${key}`);
+        }
+        if (typeof entry.tech !== 'string' || !NAME.test(entry.tech)) throw capError(`${where} tech is invalid`);
+        if (entry.latency_class !== undefined && !LATENCY.includes(entry.latency_class)) {
+            throw capError(`${where} latency_class must be realtime, low or standard`);
+        }
+        const codecs = capabilityCodecs(entry.codecs, where);
+        if (entry.enabled !== undefined && typeof entry.enabled !== 'boolean') throw capError(`${where} enabled must be a boolean`);
+        return {
+            tech: entry.tech,
+            ...(codecs ? { codecs } : {}),
+            ...(entry.latency_class !== undefined ? { latency_class: entry.latency_class } : {}),
+            ...(entry.enabled !== undefined ? { enabled: entry.enabled } : {}),
+        };
+    });
+
+    let transcode;
+    if (doc.transcode !== undefined) {
+        const t = capabilityEntry(doc.transcode, 'transcode');
+        for (const key of Object.keys(t)) {
+            if (!TRANSCODE_KEYS.has(key)) throw capError(`transcode has unknown property ${key}`);
+        }
+        if (t.allowed !== undefined && typeof t.allowed !== 'boolean') throw capError('transcode.allowed must be a boolean');
+        const targets = capabilityCodecs(t.targets, 'transcode');
+        transcode = {
+            ...(t.allowed !== undefined ? { allowed: t.allowed } : {}),
+            ...(targets ? { targets } : {}),
+        };
+    }
+
+    return { service: doc.service, ingest, egress, ...(transcode ? { transcode } : {}) };
+}
+
+const MAX_CAPABILITIES_BYTES = 256 * 1024;
+
+/**
+ * Read a discovery body under a hard byte cap, streamed where the response
+ * offers a reader, so a hostile or broken server cannot make the client
+ * buffer an arbitrarily large document before the entry caps apply.
+ */
+async function readCappedJson(res, onReader) {
+    const declared = res.headers && typeof res.headers.get === 'function' ? Number(res.headers.get('content-length')) : NaN;
+    if (Number.isFinite(declared) && declared > MAX_CAPABILITIES_BYTES) throw capError('response too large');
+    if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        if (onReader) onReader(reader);
+        const decoder = new TextDecoder();
+        let total = 0;
+        const parts = [];
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength) {
+                total += value.byteLength;
+                if (total > MAX_CAPABILITIES_BYTES) {
+                    try { await reader.cancel(); } catch { /* already failing closed */ }
+                    throw capError('response too large');
+                }
+                parts.push(decoder.decode(value, { stream: true }));
+            }
+        }
+        parts.push(decoder.decode());
+        try {
+            return JSON.parse(parts.join(''));
+        } catch {
+            throw capError('response is not JSON');
+        }
+    }
+    if (typeof res.text === 'function') {
+        const text = await res.text();
+        if (new TextEncoder().encode(text).length > MAX_CAPABILITIES_BYTES) throw capError('response too large');
+        try {
+            return JSON.parse(text);
+        } catch {
+            throw capError('response is not JSON');
+        }
+    }
+    try {
+        return await res.json();
+    } catch {
+        throw capError('response is not JSON');
+    }
+}
+
+/**
+ * Fetch and validate one streaming server's public capabilities document.
+ * `origin` is the server origin only (https://host[:port]); the fixed
+ * discovery path is appended here, never taken from the caller or the body.
+ * No credential is sent: capabilities discovery is public and is not access.
+ */
+async function capabilities(origin, { fetchImpl, timeoutMs = 10000 } = {}) {
+    if (typeof origin !== 'string' || !origin || origin.trim() !== origin) throw capError('origin must be a server origin string');
+    let url;
+    try {
+        url = new URL(origin);
+    } catch {
+        throw capError('origin must be a server origin string');
+    }
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password
+        || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
+        throw capError('origin must be an http(s) origin with no path, query or credentials');
+    }
+    const doFetch = fetchImpl || globalThis.fetch;
+    if (typeof doFetch !== 'function') throw capError('no fetch implementation available');
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    // The deadline is enforced here, not delegated to the transport: a fetch,
+    // reader, text() or json() that ignores the abort signal must not keep the
+    // call open past timeoutMs, and whatever it produces afterwards is dropped.
+    let reader = null;
+    let expired = false;
+    const work = (async () => {
+        const res = await doFetch(url.origin + CAPABILITIES_PATH, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+            credentials: 'omit',
+            redirect: 'manual',
+            ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (expired) throw capError('deadline exceeded');
+        if (!res || typeof res.ok !== 'boolean') throw capError('fetch returned no response');
+        if (!res.ok) throw new Error(`streaming.capabilities: HTTP ${res.status}`);
+        return readCappedJson(res, (r) => {
+            reader = r;
+            if (expired) { try { Promise.resolve(r.cancel()).catch(() => {}); } catch { /* best effort */ } }
+        });
+    })();
+    let doc;
+    if (timeoutMs > 0) {
+        let timer;
+        const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                expired = true;
+                if (controller) controller.abort();
+                if (reader) { try { Promise.resolve(reader.cancel()).catch(() => {}); } catch { /* best effort */ } }
+                reject(capError(`deadline of ${timeoutMs}ms exceeded`));
+            }, timeoutMs);
+        });
+        work.catch(() => {}); // a late failure after the deadline is not an unhandled rejection
+        try {
+            doc = await Promise.race([work, deadline]);
+        } finally {
+            clearTimeout(timer);
+        }
+    } else {
+        doc = await work;
+    }
+    return validateCapabilities(doc);
+}
+
+module.exports = { createStreamingRegistry, capabilities, validateCapabilities, CAPABILITIES_PATH };

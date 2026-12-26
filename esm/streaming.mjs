@@ -2,6 +2,6 @@
 import cjs from '../src/streaming.js';
 
 export const {
-    createStreamingRegistry,
+    createStreamingRegistry, capabilities, validateCapabilities, CAPABILITIES_PATH,
 } = cjs;
 export default cjs;

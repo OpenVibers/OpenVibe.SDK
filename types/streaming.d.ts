@@ -78,3 +78,17 @@ export interface StreamingRegistry {
 }
 
 export function createStreamingRegistry(opts: { service: string; transcode?: TranscodePolicy }): StreamingRegistry;
+
+/** The normalized document `validateCapabilities` returns (absent optionals omitted). */
+export interface DiscoveredCapabilities {
+    service: string;
+    ingest: { kind: string; codecs?: string[]; url?: string; enabled?: boolean }[];
+    egress: { tech: string; codecs?: string[]; latency_class?: LatencyClass; enabled?: boolean }[];
+    transcode?: { allowed?: boolean; targets?: string[] };
+}
+
+export declare const CAPABILITIES_PATH: string;
+/** Strictly validate a streaming.capabilities@1 document; throws TypeError on any contract violation. */
+export declare function validateCapabilities(doc: unknown): DiscoveredCapabilities;
+/** Fetch and strictly validate one server's public discovery document (no credential sent, redirects not followed). */
+export declare function capabilities(origin: string, opts?: { fetchImpl?: typeof fetch; timeoutMs?: number }): Promise<DiscoveredCapabilities>;
