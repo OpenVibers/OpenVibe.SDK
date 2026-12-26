@@ -13,56 +13,56 @@ function (module, exports) {
 const core = __load(1);
 
 module.exports = {
-    createWalletClient: __load(12).createWalletClient,
+    createWalletClient: __load(13).createWalletClient,
     ...core,
-    auth: __load(13),
-    locker: __load(14),
-    registry: __load(25),
-    trust: __load(26),
-    levels: __load(27),
-    modules: __load(28),
-    connections: __load(29),
-    friends: __load(30),
-    realtime: __load(32),
-    media: __load(33),
-    composer: __load(35),
-    cam: __load(36),
-    mediaUpload: __load(37),
-    ui: __load(38),
-    uiLayout: __load(39),
-    community: __load(40),
-    homeFeed: __load(41),
-    feed: __load(42),
-    views: __load(43),
-    bot: __load(44),
-    search: __load(45),
-    compare: __load(46),
-    meme: __load(47),
-    vision: __load(48),
-    themes: __load(49),
-    elements: __load(50),
-    design: __load(51),
-    redact: __load(52),
-    chat: __load(53),
-    ai: __load(55),
-    credentials: __load(57),
-    jobs: __load(58),
-    agents: __load(60),
-    frame: __load(61),
+    auth: __load(14),
+    locker: __load(15),
+    registry: __load(26),
+    trust: __load(27),
+    levels: __load(28),
+    modules: __load(29),
+    connections: __load(30),
+    friends: __load(31),
+    realtime: __load(33),
+    media: __load(34),
+    composer: __load(36),
+    cam: __load(37),
+    mediaUpload: __load(38),
+    ui: __load(39),
+    uiLayout: __load(40),
+    community: __load(41),
+    homeFeed: __load(42),
+    feed: __load(43),
+    views: __load(44),
+    bot: __load(45),
+    search: __load(46),
+    compare: __load(47),
+    meme: __load(48),
+    vision: __load(49),
+    themes: __load(50),
+    elements: __load(51),
+    design: __load(52),
+    redact: __load(53),
+    chat: __load(54),
+    ai: __load(56),
+    credentials: __load(58),
+    jobs: __load(59),
+    agents: __load(61),
+    frame: __load(62),
     frames: __load(7),
     clips: __load(8),
     transcript: __load(9),
     timeline: __load(10),
-    find: __load(62),
-    tools: __load(63),
-    projects: __load(64),
-    geo: __load(65),
-    history: __load(66),
-    usernames: __load(31),
-    userCard: __load(67),
-    player: __load(68),
-    agentSheet: __load(69),
-    streaming: __load(70),
+    find: __load(63),
+    tools: __load(64),
+    projects: __load(65),
+    geo: __load(66),
+    history: __load(67),
+    usernames: __load(32),
+    userCard: __load(68),
+    player: __load(69),
+    agentSheet: __load(70),
+    streaming: __load(71),
 };
 },
 // ── 1: src/core/index.js ───────────────────────────────────────────
@@ -73,7 +73,7 @@ const { createClient, CONTRACTS_RANGE, DEFAULT_NETWORK } = __load(2);
 const { OpenVibeError, isOpenVibeError } = __load(3);
 const { parseTraceparent, startSpan, contextFromHeaders } = __load(4);
 const { ulid, newEventId, newIdempotencyKey, isActingSubjectId } = __load(5);
-const { paginate, offsetPager } = __load(11);
+const { paginate, offsetPager } = __load(12);
 const semver = __load(6);
 
 /** The package version (test/version.test.js keeps it equal to package.json). */
@@ -123,6 +123,7 @@ const { createFramesClient } = __load(7);
 const { createClipsClient } = __load(8);
 const { createTranscriptClient } = __load(9);
 const { createTimelineClient } = __load(10);
+const { createStreamingCapabilitiesClient } = __load(11);
 
 const DEFAULT_NETWORK = 'https://openvibe.network';
 /** Contract releases this SDK version was built and tested against. */
@@ -188,7 +189,7 @@ function normalize(o) {
 }
 
 function build(cfg, shared, ctx) {
-    const audienceOf = (service) => cfg.audiences[service] || `openvibe.${service}`;
+    const audienceOf = (service) => (Object.hasOwn(cfg.audiences, service) && cfg.audiences[service]) || `openvibe.${service}`;
 
     function cachedDiscovery() {
         return shared.discovery && Date.now() - shared.discoveredAt < cfg.discoveryTtlMs ? shared.discovery : null;
@@ -238,13 +239,13 @@ function build(cfg, shared, ctx) {
         return shared.inflight;
     }
 
-    /** Origin for a service: explicit baseUrls win, then the registry. */
+    /** Origin for a service: explicit baseUrls win, then the registry. Only own entries count: 'constructor' is no origin. */
     async function origin(service) {
-        if (cfg.baseUrls[service]) return cfg.baseUrls[service];
+        if (Object.hasOwn(cfg.baseUrls, service) && cfg.baseUrls[service]) return cfg.baseUrls[service];
         if (service === 'network') return cfg.network;
         let d = cachedDiscovery();
         if (!d && cfg.autoDiscover) d = await discover();
-        if (d && d.origins[service]) return d.origins[service];
+        if (d && Object.hasOwn(d.origins, service) && d.origins[service]) return d.origins[service];
         throw new OpenVibeError({ code: 'sdk.unknown_service', message: `no base URL for service "${service}" (pass baseUrls.${service} or let discover() find it)` });
     }
 
@@ -444,6 +445,8 @@ function build(cfg, shared, ctx) {
         transcript: (objectId) => createTranscriptClient(client, objectId),
         /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
         timeline: (objectId) => createTimelineClient(client, objectId),
+        /** Read a streaming service's capabilities (ingest, egress, transcode) under contracts/streaming/capabilities.v1.json. */
+        streamingCapabilities: () => createStreamingCapabilitiesClient(client),
         /** Bind every Media object API (timeline, frames, transcript) to one canonical object at once. */
         media: (objectId) => {
             const timeline = createTimelineClient(client, objectId);
@@ -1901,7 +1904,109 @@ function createTimelineClient(client, sourceId) {
 
 module.exports = { createTimelineClient };
 },
-// ── 11: src/core/paginate.js ────────────────────────────────────────
+// ── 11: src/streaming-capabilities.js ───────────────────────────────
+function (module, exports) {
+'use strict';
+
+const { OpenVibeError } = __load(3);
+
+const SERVICE_NAME = /^[a-z][a-z0-9-]{1,40}$/;
+const KIND_NAME = /^[a-z][a-z0-9-]{1,23}$/;
+const CODEC_NAME = /^[a-z0-9][a-z0-9.+-]{0,31}$/;
+const ENDPOINT_URL = /^(?:https|wss|rtmp|rtmps|srt|rtsp|rtsps):\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:\/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[A-Fa-f0-9]{2})*)?$/;
+const LATENCY_CLASSES = new Set(['realtime', 'low', 'standard']);
+// Kind-specific endpoint schemes from contracts/streaming/capabilities.v1.json.
+const KIND_SCHEMES = {
+    whip: ['https'],
+    webrtc: ['https', 'wss'],
+    rtmp: ['rtmp', 'rtmps'],
+    srt: ['srt'],
+    rtsp: ['rtsp', 'rtsps'],
+    'hls-pull': ['https'],
+    jsmpeg: ['https', 'wss'],
+};
+
+const record = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+
+function exact(value, required, optional = []) {
+    if (!record(value)) return false;
+    const allowed = new Set([...required, ...optional]);
+    return required.every((key) => Object.hasOwn(value, key))
+        && Object.keys(value).every((key) => allowed.has(key));
+}
+function invalid(response, what) {
+    throw new OpenVibeError({
+        code: 'sdk.bad_response',
+        message: `Streaming service returned an invalid ${what}`,
+        status: response && response.status,
+        requestId: response && response.requestId,
+        traceId: response && response.traceId,
+    });
+}
+function typeOf(response) {
+    return String((response.headers && response.headers.get && response.headers.get('content-type')) || '').split(';')[0].trim().toLowerCase();
+}
+function readJson(response, what) {
+    if (!response || response.status !== 200 || typeOf(response) !== 'application/json' || !record(response.data)) invalid(response, what);
+    return response.data;
+}
+function validCodecs(value) {
+    return Array.isArray(value) && value.length <= 16
+        && value.every((codec) => typeof codec === 'string' && CODEC_NAME.test(codec));
+}
+function validEndpoint(kind, url) {
+    if (typeof url !== 'string' || url.length < 10 || url.length > 2048 || !ENDPOINT_URL.test(url)) return false;
+    const schemes = Object.hasOwn(KIND_SCHEMES, kind) ? KIND_SCHEMES[kind] : null;
+    return !schemes || schemes.includes(url.slice(0, url.indexOf(':')));
+}
+function validIngestItem(item) {
+    return exact(item, ['kind'], ['codecs', 'url', 'enabled'])
+        && typeof item.kind === 'string' && KIND_NAME.test(item.kind)
+        && (!Object.hasOwn(item, 'codecs') || validCodecs(item.codecs))
+        && (!Object.hasOwn(item, 'url') || validEndpoint(item.kind, item.url))
+        && (!Object.hasOwn(item, 'enabled') || typeof item.enabled === 'boolean');
+}
+function validEgressItem(item) {
+    return exact(item, ['tech'], ['codecs', 'latency_class', 'enabled'])
+        && typeof item.tech === 'string' && KIND_NAME.test(item.tech)
+        && (!Object.hasOwn(item, 'codecs') || validCodecs(item.codecs))
+        && (!Object.hasOwn(item, 'latency_class') || LATENCY_CLASSES.has(item.latency_class))
+        && (!Object.hasOwn(item, 'enabled') || typeof item.enabled === 'boolean');
+}
+function validCapabilities(data, service) {
+    return exact(data, ['service', 'ingest', 'egress'], ['transcode'])
+        && data.service === service
+        && Array.isArray(data.ingest) && data.ingest.length <= 32 && data.ingest.every(validIngestItem)
+        && Array.isArray(data.egress) && data.egress.length <= 32 && data.egress.every(validEgressItem)
+        && (!Object.hasOwn(data, 'transcode') || (exact(data.transcode, [], ['allowed', 'targets'])
+            && (!Object.hasOwn(data.transcode, 'allowed') || typeof data.transcode.allowed === 'boolean')
+            && (!Object.hasOwn(data.transcode, 'targets') || validCodecs(data.transcode.targets))));
+}
+
+/** Streaming capabilities discovery (contracts/streaming/capabilities.v1.json) for one streaming service. */
+function createStreamingCapabilitiesClient(client) {
+    if (!client || typeof client.request !== 'function') throw new TypeError('createStreamingCapabilitiesClient requires an OpenVibe client');
+    return Object.freeze({
+        /** Read one service's ingest/egress/transcode capabilities; the answer is validated against the contract. */
+        async capabilities(service = 'live', { signal } = {}) {
+            if (typeof service !== 'string' || !SERVICE_NAME.test(service)) throw new TypeError('streaming capabilities service must match [a-z][a-z0-9-]{1,40}');
+            // Anyone may read discovery: never an SDK token, never a configured or context Authorization/Cookie.
+            const response = await client.request({
+                service, auth: false,
+                credentials: 'omit', stripHeaders: ['authorization', 'cookie'], redirect: 'manual',
+                path: `/api/v1/streaming/capabilities?service=${encodeURIComponent(service)}`,
+                signal,
+            });
+            const data = readJson(response, 'streaming capabilities');
+            if (!validCapabilities(data, service)) invalid(response, 'streaming capabilities');
+            return data;
+        },
+    });
+}
+
+module.exports = { createStreamingCapabilitiesClient };
+},
+// ── 12: src/core/paginate.js ────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -1945,7 +2050,7 @@ function offsetPager(load, { limit = 50 } = {}) {
 
 module.exports = { paginate, offsetPager };
 },
-// ── 12: src/wallet.js ───────────────────────────────────────────────
+// ── 13: src/wallet.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -2021,7 +2126,7 @@ function createWalletClient(client, { billingUrl, inventoryUrl, networkUrl } = {
 
 module.exports = { createWalletClient };
 },
-// ── 13: src/auth/browser.js ─────────────────────────────────────────
+// ── 14: src/auth/browser.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2164,16 +2269,16 @@ function unverifiedClaims(token) {
 
 module.exports = { createPkcePair, createState, buildAuthorizeUrl, startAuthorization, readCallback, base64url, decodeUnverified, unverifiedClaims };
 },
-// ── 14: src/locker.js ───────────────────────────────────────────────
+// ── 15: src/locker.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
  * openvibe-sdk/locker: the subpath entry. The format, the three locks, the streams and the
  * keys. WebCrypto only, in Node and in the browser.
  */
-module.exports = __load(15);
+module.exports = __load(16);
 },
-// ── 15: src/locker/index.js ─────────────────────────────────────────
+// ── 16: src/locker/index.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2187,14 +2292,14 @@ function (module, exports) {
  *   const sealed = await seal('a note', { lock: 'people', keys: [{ subject, publicKey: person.ecdhPublic }] });
  *   const note = await open(sealed, { privateKey: person.ecdh.privateKey, subject });
  */
-const format = __load(16);
-const keys = __load(20);
-const seal = __load(22);
-const { padme } = __load(19);
-const { inspect } = __load(23);
-const { recoveryWords, isRecoveryPhrase, RECOVERY_WORDS } = __load(24);
-const { WORDS } = __load(21);
-const { LockerError } = __load(18);
+const format = __load(17);
+const keys = __load(21);
+const seal = __load(23);
+const { padme } = __load(20);
+const { inspect } = __load(24);
+const { recoveryWords, isRecoveryPhrase, RECOVERY_WORDS } = __load(25);
+const { WORDS } = __load(22);
+const { LockerError } = __load(19);
 
 module.exports = {
     // The format.
@@ -2245,7 +2350,7 @@ module.exports = {
     LockerError,
 };
 },
-// ── 16: src/locker/format.js ────────────────────────────────────────
+// ── 17: src/locker/format.js ────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2264,9 +2369,9 @@ function (module, exports) {
  *   | len  | flags| nonce (12 bytes)         | ciphertext + 16-byte tag |
  *   +------+------+--------------------------+--------------------------+
  */
-const { utf8, fromUtf8, concat, base64, fromBase64, u32be, readU32be, canonicalJson } = __load(17);
-const { fail } = __load(18);
-const { padme } = __load(19);
+const { utf8, fromUtf8, concat, base64, fromBase64, u32be, readU32be, canonicalJson } = __load(18);
+const { fail } = __load(19);
+const { padme } = __load(20);
 
 /** The four bytes that say "this is a Locker envelope". */
 const MAGIC = 'OVLK';
@@ -2394,7 +2499,7 @@ module.exports = {
     chunkCount, lastChunkSize, paddedSize, chunkNonce, encodeChunk, nonceBaseBytes,
 };
 },
-// ── 17: src/locker/bytes.js ─────────────────────────────────────────
+// ── 18: src/locker/bytes.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2483,7 +2588,7 @@ module.exports = {
     u32be, readU32be, u64be, readU64be, canonicalJson,
 };
 },
-// ── 18: src/locker/errors.js ────────────────────────────────────────
+// ── 19: src/locker/errors.js ────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2509,7 +2614,7 @@ function fail(code, message) { throw new LockerError(code, message); }
 
 module.exports = { LockerError, fail };
 },
-// ── 19: src/locker/padme.js ─────────────────────────────────────────
+// ── 20: src/locker/padme.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2560,7 +2665,7 @@ function padme(size) {
 
 module.exports = { padme, exponentOf };
 },
-// ── 20: src/locker/keys.js ──────────────────────────────────────────
+// ── 21: src/locker/keys.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2570,9 +2675,9 @@ function (module, exports) {
  * WebCrypto only: globalThis.crypto.subtle. No other crypto library, nothing hand-rolled: the
  * ECDH, the ECDSA, the HKDF, the PBKDF2 and the AES-GCM are all the browser's own.
  */
-const { utf8, concat, base64, base64url, fromBase64, canonicalJson } = __load(17);
-const { fail } = __load(18);
-const { WORDS } = __load(21);
+const { utf8, concat, base64, base64url, fromBase64, canonicalJson } = __load(18);
+const { fail } = __load(19);
+const { WORDS } = __load(22);
 
 /** The suite of the key pairs: P-256, which every browser's WebCrypto has. */
 const CURVE = 'P-256';
@@ -2928,7 +3033,7 @@ module.exports = {
     peopleSlotAad, passwordSlotAad, wrapFor, unwrapPeopleSlot, wrapForPassword, unwrapPasswordSlot,
 };
 },
-// ── 21: src/locker/words.js ─────────────────────────────────────────
+// ── 22: src/locker/words.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2978,7 +3083,7 @@ const WORDS = [
 
 module.exports = { WORDS };
 },
-// ── 22: src/locker/seal.js ──────────────────────────────────────────
+// ── 23: src/locker/seal.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -2990,17 +3095,17 @@ function (module, exports) {
  */
 const {
     utf8, fromUtf8, concat, base64, base64url, fromBase64url, u32be, readU32be, u64be, readU64be,
-} = __load(17);
-const { fail } = __load(18);
+} = __load(18);
+const { fail } = __load(19);
 const {
     MAGIC, VERSION, SUITE, CHUNK_SIZE, TAG_SIZE, NONCE_BASE_SIZE, LENGTH_PREFIX, MIN_PADDED_SIZE,
     FINAL_FLAG, coreOf, chunkAad, encodeHeader, encodeEnvelope, readHeader, chunkCount,
     lastChunkSize, paddedSize, chunkNonce, encodeChunk, nonceBaseBytes,
-} = __load(16);
+} = __load(17);
 const {
     KEY_BYTES, PASSWORD_ITERATIONS, subtle, platformRandom, importContentKey, publicJwk,
     jwkThumbprint, wrapFor, unwrapPeopleSlot, wrapForPassword, unwrapPasswordSlot, resolveEphemeral,
-} = __load(20);
+} = __load(21);
 
 /** The content as bytes: a string is UTF-8, anything else is taken as it is. */
 function toBytes(content) {
@@ -3588,7 +3693,7 @@ module.exports = {
     publicKeyOf, privateKeyOf, slotForPerson,
 };
 },
-// ── 23: src/locker/inspect.js ───────────────────────────────────────
+// ── 24: src/locker/inspect.js ───────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3601,8 +3706,8 @@ function (module, exports) {
  * The header holds no content, only wrapped keys, so this says nothing the server does not
  * already see.
  */
-const { envelopeBytes, readCore } = __load(22);
-const { readHeader } = __load(16);
+const { envelopeBytes, readCore } = __load(23);
+const { readHeader } = __load(17);
 
 /**
  * What an envelope says about itself.
@@ -3634,7 +3739,7 @@ function inspect(bytes) {
 
 module.exports = { inspect };
 },
-// ── 24: src/locker/recovery.js ──────────────────────────────────────
+// ── 25: src/locker/recovery.js ──────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3648,9 +3753,9 @@ function (module, exports) {
  * wrong simply does not open anything. isRecoveryPhrase only says whether every word is one of
  * the 256, so a UI can tell a typo from a word that was never in the list.
  */
-const { fail } = __load(18);
-const { platformRandom } = __load(20);
-const { WORDS } = __load(21);
+const { fail } = __load(19);
+const { platformRandom } = __load(21);
+const { WORDS } = __load(22);
 
 /** How many words a recovery phrase has, unless the caller says otherwise. */
 const RECOVERY_WORDS = 24;
@@ -3685,7 +3790,7 @@ function isRecoveryPhrase(phrase) {
 
 module.exports = { RECOVERY_WORDS, recoveryWords, isRecoveryPhrase };
 },
-// ── 25: src/registry.js ─────────────────────────────────────────────
+// ── 26: src/registry.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3722,7 +3827,7 @@ function createRegistryClient(client, { baseUrl } = {}) {
 
 module.exports = { createRegistryClient };
 },
-// ── 26: src/trust.js ────────────────────────────────────────────────
+// ── 27: src/trust.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -3780,7 +3885,7 @@ function atLeast(signals, band) {
 
 module.exports = { createTrustClient, isNew, atLeast, AGE_BANDS };
 },
-// ── 27: src/levels.js ───────────────────────────────────────────────
+// ── 28: src/levels.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** Network owns experience. Reads are public; awards require network.levels.award. */
@@ -3804,7 +3909,7 @@ function createLevelsClient(client, { baseUrl } = {}) {
 }
 module.exports = { createLevelsClient };
 },
-// ── 28: src/modules.js ──────────────────────────────────────────────
+// ── 29: src/modules.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3883,7 +3988,7 @@ function createModulesClient(client, { baseUrl, maxAttempts = 5 } = {}) {
 
 module.exports = { createModulesClient };
 },
-// ── 29: src/connections.js ──────────────────────────────────────────
+// ── 30: src/connections.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -3908,7 +4013,7 @@ function (module, exports) {
  * OpenVibeError: connections.exists (409), connections.limit (409), connections.not_found (404),
  * connections.grant_required (403), connections.rate_limited (429, Retry-After), …
  */
-const { unverifiedClaims } = __load(13);
+const { unverifiedClaims } = __load(14);
 const { beforeSend, isCoreClient } = __load(2);
 const { OpenVibeError } = __load(3);
 
@@ -4079,7 +4184,7 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
 
 module.exports = { createConnectionsClient, STATUSES, NEXT_STEPS };
 },
-// ── 30: src/friends.js ──────────────────────────────────────────────
+// ── 31: src/friends.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4100,7 +4205,7 @@ function (module, exports) {
  * The person's own calls need their own token (list, add, accept, remove); subjects() needs a service
  * token holding network.friends.read. Browser-safe.
  */
-const { normalizeUsername, displayUsername } = __load(31);
+const { normalizeUsername, displayUsername } = __load(32);
 
 /** The path segment a call names: a usr_ subject or a username. */
 function who(subjectOrUsername) {
@@ -4149,7 +4254,7 @@ function createFriendsClient(client, { baseUrl } = {}) {
 
 module.exports = { createFriendsClient };
 },
-// ── 31: src/usernames.js ────────────────────────────────────────────
+// ── 32: src/usernames.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** Network owns names. Syntax checks and availability are hints, never grants of ownership. */
@@ -4277,7 +4382,7 @@ function createUsernameClient(client, { baseUrl } = {}) {
 
 module.exports = { createUsernameClient, normalizeUsername, displayUsername, profilePath };
 },
-// ── 32: src/realtime.js ─────────────────────────────────────────────
+// ── 33: src/realtime.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4530,7 +4635,7 @@ function createRealtimeClient(client, defaults = {}) {
 
 module.exports = { subscribe, createRealtimeClient, parseSSE, DEFAULT_ORIGIN };
 },
-// ── 33: src/media.js ────────────────────────────────────────────────
+// ── 34: src/media.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4552,8 +4657,8 @@ function (module, exports) {
  * `public_url` to null for them; other files get `public_url` (the absolute `url`).
  */
 const { isOpenVibeError } = __load(3);
-const { paginate, offsetPager } = __load(11);
-const { createObjectsClient } = __load(34);
+const { paginate, offsetPager } = __load(12);
+const { createObjectsClient } = __load(35);
 
 const DEFAULT_PUBLIC_ORIGIN = 'https://openvibe.media';
 const enc = encodeURIComponent;
@@ -4815,7 +4920,7 @@ function createMediaClient(client, { app, apiKey, actingUserId, baseUrl, publicO
 
 module.exports = { createMediaClient, createObjectsClient, mediaUrls, DEFAULT_PUBLIC_ORIGIN };
 },
-// ── 34: src/objects.js ──────────────────────────────────────────────
+// ── 35: src/objects.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -4846,7 +4951,7 @@ function (module, exports) {
  */
 const { createClient } = __load(2);
 const { OpenVibeError, isOpenVibeError } = __load(3);
-const { paginate } = __load(11);
+const { paginate } = __load(12);
 
 const MIB = 1024 * 1024;
 const enc = encodeURIComponent;
@@ -5143,7 +5248,7 @@ function createObjectsClient({
 
 module.exports = { createObjectsClient };
 },
-// ── 35: src/composer.js ─────────────────────────────────────────────
+// ── 36: src/composer.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5286,7 +5391,7 @@ function createComposerClient(client, { mediaBaseUrl, networkBaseUrl } = {}) {
 
 module.exports = { createComposerClient, MEDIA_ORIGIN, NETWORK_ORIGIN, ATTACHMENT_MAX };
 },
-// ── 36: src/cam/index.js ────────────────────────────────────────────
+// ── 37: src/cam/index.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5433,10 +5538,10 @@ function defineOvCamera(options = {}) {
 
 module.exports = { defineOvCamera, OV_CAMERA_SRC, CAM_KIT_SRC, CAM_KIT_SRI, loadCamKit, open, capture, settings };
 },
-// ── 37: src/media-upload.js ─────────────────────────────────────────
+// ── 38: src/media-upload.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
-const { createObjectsClient } = __load(33);
+const { createObjectsClient } = __load(34);
 const MIB = 1024 * 1024;
 
 /** Media's resumable multipart transport, configured for 8 MiB parts and three in flight. */
@@ -5453,7 +5558,7 @@ function createUploadClient(config) {
 
 module.exports = { createUploadClient };
 },
-// ── 38: src/ui.js ───────────────────────────────────────────────────
+// ── 39: src/ui.js ───────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -5466,7 +5571,7 @@ function progress(el, options) {
 
 module.exports = { progress };
 },
-// ── 39: src/ui-layout.js ────────────────────────────────────────────
+// ── 40: src/ui-layout.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5772,7 +5877,7 @@ function merge(layout, patch) {
 
 module.exports = { validate, applyDefaults, merge, PRESSED_PX };
 },
-// ── 40: src/community.js ────────────────────────────────────────────
+// ── 41: src/community.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -5795,7 +5900,7 @@ function (module, exports) {
  */
 const { isOpenVibeError } = __load(3);
 const { isActingSubjectId } = __load(5);
-const { paginate, offsetPager } = __load(11);
+const { paginate, offsetPager } = __load(12);
 
 const enc = encodeURIComponent;
 
@@ -5955,7 +6060,7 @@ function createCommunityClient(client, defaults = {}) {
 
 module.exports = { createCommunityClient, actingHeaders };
 },
-// ── 41: src/home-feed.js ────────────────────────────────────────────
+// ── 42: src/home-feed.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** The menu's portable Home layout, network day counts, what people do now and personal wall. Pass a user-token core
@@ -5987,7 +6092,7 @@ function createHomeFeedClient(client, { networkBaseUrl, communityBaseUrl } = {})
 
 module.exports = { createHomeFeedClient };
 },
-// ── 42: src/feed.js ─────────────────────────────────────────────────
+// ── 43: src/feed.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -6005,7 +6110,7 @@ function createFeedClient(client, { communityBaseUrl } = {}) {
 
 module.exports = { createFeedClient };
 },
-// ── 43: src/views.js ────────────────────────────────────────────────
+// ── 44: src/views.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -6283,7 +6388,7 @@ module.exports = {
     refOf, eventOf, MEDIA_URL, REPORT_URL, MAX_BATCH, COUNTS_BATCH, DAYS, HOWS,
 };
 },
-// ── 44: src/bot.js ──────────────────────────────────────────────────
+// ── 45: src/bot.js ──────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -6321,7 +6426,7 @@ function (module, exports) {
  */
 const { isOpenVibeError, OpenVibeError } = __load(3);
 const { isActingSubjectId } = __load(5);
-const { paginate } = __load(11);
+const { paginate } = __load(12);
 
 const enc = encodeURIComponent;
 const DEFAULT_BOT_URL = 'https://openvibe.bot';
@@ -6524,7 +6629,7 @@ function createBotClient(client, defaults = {}) {
 
 module.exports = { createBotClient, actingHeaders };
 },
-// ── 45: src/search.js ───────────────────────────────────────────────
+// ── 46: src/search.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -6670,7 +6775,7 @@ function createSearchClient(client, defaults = {}) {
 
 module.exports = { createSearchClient, queryOf, fabricOf, codeOf };
 },
-// ── 46: src/compare.js ──────────────────────────────────────────────
+// ── 47: src/compare.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -6798,7 +6903,7 @@ function createCompareClient(client, defaults = {}) {
 
 module.exports = { createCompareClient };
 },
-// ── 47: src/meme.js ─────────────────────────────────────────────────
+// ── 48: src/meme.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -6881,7 +6986,7 @@ function createMemeClient(client, defaults = {}) {
 
 module.exports = { createMemeClient };
 },
-// ── 48: src/vision.js ───────────────────────────────────────────────
+// ── 49: src/vision.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -7039,7 +7144,7 @@ function pick(o, keys) {
 
 module.exports = { createVisionClient, DEFAULT_AUDIENCE };
 },
-// ── 49: src/themes.js ───────────────────────────────────────────────
+// ── 50: src/themes.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -7189,7 +7294,7 @@ function followTheme(fn, opts = {}) {
 
 module.exports = { createThemesClient, followTheme, readTheme, applyTheme, seasonOn, onColor, DISPLAY_OPTIONS, TOKENS };
 },
-// ── 50: src/elements.js ─────────────────────────────────────────────
+// ── 51: src/elements.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -7617,7 +7722,7 @@ module.exports = {
     PRODUCTS, ACTION_KINDS, ACTION_SET, TRIGGER_KINDS, TRIGGER_SET, ROBOT_ACTIONS, ROLES, ROLE_RANK,
 };
 },
-// ── 51: src/design.js ───────────────────────────────────────────────
+// ── 52: src/design.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -7740,7 +7845,7 @@ function createDesignClient({ accessToken = null, baseUrl = DEFAULT_DESIGN_URL, 
 
 module.exports = { createDesignClient, DEFAULT_DESIGN_URL, GROUNDS, ROUNDINGS };
 },
-// ── 52: src/redact.js ───────────────────────────────────────────────
+// ── 53: src/redact.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -7987,7 +8092,7 @@ function onlySecret(text) {
 
 module.exports = { redact, onlySecret };
 },
-// ── 53: src/chat.js ─────────────────────────────────────────────────
+// ── 54: src/chat.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -8028,7 +8133,7 @@ const { OpenVibeError, isOpenVibeError } = __load(3);
 const { parseSSE } = __load(31);
 
 const enc = encodeURIComponent;
-const history = __load(54);
+const history = __load(55);
 
 /** The kinds chat.embed@1 names; anything else is not a preview this SDK returns. */
 const EMBED_KINDS = new Set(['link', 'video', 'image', 'live', 'picture', 'design', 'post', 'profile', 'game']);
@@ -8466,7 +8571,7 @@ function createFeedPublisher(client, { feed, key, baseUrl } = {}) {
 
 module.exports = { createChatClient, createInboxVisitor, createFeedPublisher, history, readEmbeds, MCP_TOOLS };
 },
-// ── 54: src/chat-history.js ─────────────────────────────────────────
+// ── 55: src/chat-history.js ─────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -8545,7 +8650,7 @@ function attach({ feed, status = null, fetchPage, render, hasMore = true, thresh
 
 module.exports = { pages, attach };
 },
-// ── 55: src/ai.js ───────────────────────────────────────────────────
+// ── 56: src/ai.js ───────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -8794,7 +8899,7 @@ function createAiClient(client, defaults = {}) {
     };
 
     // Files live in Media; turns carry only their Media object references.
-    const fileObjects = defaults.objectsClient || (defaults.media ? __load(34).createObjectsClient(defaults.media) : null);
+    const fileObjects = defaults.objectsClient || (defaults.media ? __load(35).createObjectsClient(defaults.media) : null);
     const requireFiles = (method) => { if (!fileObjects) throw new TypeError(`ai.files.${method}: configure defaults.media or defaults.objectsClient`); };
     const files = {
         async attach(data, { filename, mediaType, subject, signal, ...options } = {}) {
@@ -8836,7 +8941,7 @@ function createAiClient(client, defaults = {}) {
         remove(id) { requireFiles('remove'); return fileObjects.delete(id); },
     };
 
-    const metrics = __load(56).createMetricsClient(call);
+    const metrics = __load(57).createMetricsClient(call);
     const api = { tasks, creations, choices, run, turn, admin, images, credits, runs, batches, files, metrics, decide, decideModels, TERMINAL, CLASSES };
     // Direct operations: a run of workflow ai.<op> with the input as the body, waited for by AI.
     for (const op of OPS) {
@@ -8849,7 +8954,7 @@ function createAiClient(client, defaults = {}) {
 
 module.exports = { createAiClient, TERMINAL, OPS, CLASSES };
 },
-// ── 56: src/ai-metrics.js ───────────────────────────────────────────
+// ── 57: src/ai-metrics.js ───────────────────────────────────────────
 function (module, exports) {
 'use strict';
 // Public measured reads: no bearer token, prompt, person or site identifiers.
@@ -8878,7 +8983,7 @@ function createMetricsClient(call) {
 }
 module.exports = { createMetricsClient };
 },
-// ── 57: src/credentials.js ──────────────────────────────────────────
+// ── 58: src/credentials.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -8896,7 +9001,7 @@ function createCredentialsClient(client, defaults = {}) {
 
 module.exports = { createCredentialsClient };
 },
-// ── 58: src/jobs.js ─────────────────────────────────────────────────
+// ── 59: src/jobs.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -8934,8 +9039,8 @@ function (module, exports) {
  */
 const { OpenVibeError, isOpenVibeError } = __load(3);
 const { newIdempotencyKey } = __load(5);
-const { appendFiles } = __load(59);
-const { parseSSE } = __load(32);
+const { appendFiles } = __load(60);
+const { parseSSE } = __load(33);
 
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 const TERMINAL_EVENTS = new Set(['job.succeeded', 'job.failed', 'job.cancelled']);
@@ -9098,7 +9203,7 @@ function createJobsClient(client, { baseUrl, service = 'tools', audience = 'open
 
 module.exports = { createJobsClient, isTerminal, TERMINAL_STATES: [...TERMINAL] };
 },
-// ── 59: src/core/form.js ────────────────────────────────────────────
+// ── 60: src/core/form.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -9132,7 +9237,7 @@ function appendFiles(form, list, where) {
 
 module.exports = { isBlob, isUpload, appendFiles };
 },
-// ── 60: src/agents.js ───────────────────────────────────────────────
+// ── 61: src/agents.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -9167,7 +9272,7 @@ function (module, exports) {
  * at the end of this file; `openvibe-sdk/agents/loop` is where they are called.
  */
 const { OpenVibeError, isOpenVibeError } = __load(3);
-const { parseSSE } = __load(32);
+const { parseSSE } = __load(33);
 
 const enc = encodeURIComponent;
 const pause = (ms, signal) => new Promise((resolve) => {
@@ -9427,10 +9532,10 @@ function createFrameAgentsClient(client, options = {}) {
 
 module.exports = { createAgentsClient, createFrameAgentsClient, KINDS, STATUSES, END_STATUSES, isEnd, refOf, parseRef, needsPerson };
 },
-// ── 61: src/frame.js ────────────────────────────────────────────────
+// ── 62: src/frame.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
-const { createAgentsClient } = __load(60);
+const { createAgentsClient } = __load(61);
 
 /**
  * openvibe-sdk/frame — the OpenVibe Frame: the navbar, footer and themes every OpenVibe site sits in, for any app: the universal navbar (one
@@ -9650,7 +9755,7 @@ function createFrameClient(client, { baseUrl, networkBaseUrl } = {}) {
 
 module.exports = { mountFrame, frameTags, frameConfig, scriptUrls, online, createFrameClient, DEFAULT_BASE };
 },
-// ── 62: src/find.js ─────────────────────────────────────────────────
+// ── 63: src/find.js ─────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -9903,7 +10008,7 @@ module.exports = {
     checkFindInput, isFindAnswer, recognised, factOf, confirmedValue, disagreements, factText, createFindFake,
 };
 },
-// ── 63: src/tools.js ────────────────────────────────────────────────
+// ── 64: src/tools.js ────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -9937,8 +10042,8 @@ function (module, exports) {
  */
 const { OpenVibeError, isOpenVibeError } = __load(3);
 const { newIdempotencyKey } = __load(5);
-const { isUpload, appendFiles } = __load(59);
-const { createJobsClient } = __load(58);
+const { isUpload, appendFiles } = __load(60);
+const { createJobsClient } = __load(59);
 
 const enc = encodeURIComponent;
 const ID_RE = /^[a-z][a-z0-9-]{0,39}$/;
@@ -10200,7 +10305,7 @@ function createToolsClient(client, { baseUrl, service = 'tools', audience = 'ope
 
 module.exports = { createToolsClient, ToolRunError, isToolRunError };
 },
-// ── 64: src/projects.js ─────────────────────────────────────────────
+// ── 65: src/projects.js ─────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -10222,7 +10327,7 @@ function (module, exports) {
  * Other mutations that Network does not dedupe are not retried either; reads, PUT and DELETE are.
  */
 const { isOpenVibeError } = __load(3);
-const { paginate } = __load(11);
+const { paginate } = __load(12);
 
 const enc = encodeURIComponent;
 
@@ -10316,7 +10421,7 @@ function createProjectsClient(client, { baseUrl } = {}) {
 
 module.exports = { createProjectsClient };
 },
-// ── 65: src/geo.js ──────────────────────────────────────────────────
+// ── 66: src/geo.js ──────────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /**
@@ -10380,7 +10485,7 @@ function createGeoClient(client, { baseUrl, fetch: fetchImpl = null, samples = 3
 
 module.exports = { createGeoClient };
 },
-// ── 66: src/history.js ──────────────────────────────────────────────
+// ── 67: src/history.js ──────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
@@ -10408,10 +10513,10 @@ function createHistoryClient(client, { baseUrl } = {}) {
 
 module.exports = { createHistoryClient };
 },
-// ── 67: src/user-card.js ────────────────────────────────────────────
+// ── 68: src/user-card.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
-const { displayUsername, normalizeUsername } = __load(31);
+const { displayUsername, normalizeUsername } = __load(32);
 /** One public Network aggregate. Hidden/unavailable fields stay absent; no credentials are needed. */
 function createUserCardClient(client, { baseUrl } = {}) {
     if (!client || typeof client.json !== 'function') throw new TypeError('createUserCardClient: pass an SDK core client');
@@ -10426,7 +10531,7 @@ function createUserCardClient(client, { baseUrl } = {}) {
 }
 module.exports = { createUserCardClient };
 },
-// ── 68: src/player.js ───────────────────────────────────────────────
+// ── 69: src/player.js ───────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** Browser facade for Shared's portable live player. */
@@ -10442,7 +10547,7 @@ function on(listener) {
 }
 module.exports = { current, handoff, on };
 },
-// ── 69: src/agent-sheet.js ──────────────────────────────────────────
+// ── 70: src/agent-sheet.js ──────────────────────────────────────────
 function (module, exports) {
 'use strict';
 /** Owner-only agent sheets through Network's fixed cross-site relay. The caller supplies their own Bearer. */
@@ -10473,7 +10578,7 @@ function createAgentSheetClient(client, { baseUrl } = {}) {
 
 module.exports = { createAgentSheetClient };
 },
-// ── 70: src/streaming.js ────────────────────────────────────────────
+// ── 71: src/streaming.js ────────────────────────────────────────────
 function (module, exports) {
 'use strict';
 
