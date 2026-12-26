@@ -112,7 +112,9 @@ export interface Discovery {
     raw: any;
 }
 
+/** Every Media object API bound to one canonical object (client.media). */
 export interface MediaObjectClient {
+    readonly objectId: string;
     readonly timeline: TimelineClient;
     readonly frames: FramesClient;
     readonly transcript: TranscriptClient;
