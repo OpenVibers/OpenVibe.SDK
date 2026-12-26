@@ -64,6 +64,7 @@ const { createLiveClient } = require('../src/live');
         assert.strictEqual(health.interruptions.causes.restart.total_ms, 25000);
         const signals = await live.broadcasts.signals(BROADCAST_ID, { kinds: ['speech', 'markers'], from: 0, to: 60000, bucket_ms: 5000 });
         assert.strictEqual(signals.bucket_ms, 5000);
+        await live.broadcasts.signals(BROADCAST_ID, { from_ms: 1000, to_ms: 61000 });
         assert.deepStrictEqual(seen.map((s) => `${s.method} ${s.url}`), [
             'GET /api/v1/broadcasts/' + BROADCAST_ID,
             'GET /api/v1/broadcasts?limit=2&before=' + BROADCAST_ID,
@@ -71,7 +72,9 @@ const { createLiveClient } = require('../src/live');
             'GET /api/v1/broadcasts/' + BROADCAST_ID + '/parts',
             'GET /api/v1/broadcasts/' + BROADCAST_ID + '/events?limit=3&cursor=next%40abc',
             'GET /api/v1/broadcasts/' + BROADCAST_ID + '/health',
-            'GET /api/v1/timelines/' + BROADCAST_ID + '/signals?kinds=speech%2Cmarkers&from=0&to=60000&bucket_ms=5000',
+            'GET /api/v1/timelines/' + BROADCAST_ID + '/signals?kinds=speech%2Cmarkers&from_ms=0&to_ms=60000&bucket_ms=5000',
+            // media.timeline-signals-query@1 names the window from_ms/to_ms; Media refuses from/to.
+            'GET /api/v1/timelines/' + BROADCAST_ID + '/signals?from_ms=1000&to_ms=61000',
         ]);
         assert.ok(seen.every((s) => s.auth === 'Bearer person-token' && s.method === 'GET'));
         assert.throws(() => live.broadcast('med_short'), /broadcast id/);
@@ -82,6 +85,7 @@ const { createLiveClient } = require('../src/live');
         assert.throws(() => live.broadcasts.signals(BROADCAST_ID, { from: -1 }), /from/);
         assert.throws(() => live.broadcasts.signals(BROADCAST_ID, { bucket_ms: 500 }), /bucket_ms/);
         assert.throws(() => live.broadcasts.signals(BROADCAST_ID, { from: 10, to: 10 }), /to must be greater/);
+        assert.throws(() => live.broadcasts.signals(BROADCAST_ID, { from: 0, from_ms: 0 }), /not both/);
         const askedAudiences = [];
         const mediaClient = createClient({ baseUrls: { live: base, media: base }, tokenProvider: { getToken: async (ctx) => { askedAudiences.push(ctx); return 'owner-token'; } } });
         await createLiveClient(mediaClient).broadcast(BROADCAST_ID);

@@ -8,7 +8,7 @@ const { paginate, offsetPager } = require('./paginate');
 const semver = require('./semver');
 
 /** The package version (test/version.test.js keeps it equal to package.json). */
-const SDK_VERSION = '0.246.0';
+const SDK_VERSION = '0.252.0';
 
 module.exports = {
     createClient,

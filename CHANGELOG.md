@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.252.0 — 2026-12-25
+
+- account-data: a bare name in uncovered() tables must name its owner columns (#435)
+
+## 0.251.0 — 2026-12-25
+
+- SDK: exchange.find and openvibe-sdk/find, OpenVibe Find's typed client and fake (#406)
+- SDK: unified per-object media facade (media-brain) (#373)
+- account-data: #401, #411 and #412 together, with the overlap fixed by hand (#437)
+
+## 0.250.0 — 2026-12-25
+
+- events waits: wake a wait when an allowed HTTP condition holds (#434)
+
+## 0.249.0 — 2026-12-25
+
+- account-data: uncovered() checks how a table is owned, not just its name (#411)
+
+## 0.248.0 — 2026-12-25
+
+- codes: mission() reads Mission Control (GET /api/v1/me/mission) (#455)
+
+## 0.247.0 — 2026-12-25
+
+- SDK timeline: signals() on the Node and browser clients, checked against the Contracts shape (#453)
+- SDK timeline: search() is the same on every build, checked through the package imports (#454)
+
 ## 0.246.0 — 2026-12-24
 
 - job-inputs and timed-pieces: sound outside the job row, cut on silence, cached by hash (#438)

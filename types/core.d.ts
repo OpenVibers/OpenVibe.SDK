@@ -3,6 +3,7 @@ import type { FramesClient } from './frames';
 import type { ClipsClient } from './clips';
 import type { TranscriptClient } from './transcript';
 import type { TimelineClient } from './timeline';
+import type { StreamingCapabilitiesClient } from './streaming-capabilities';
 export type { SubjectRef, ServiceTokenClaims, EntityRef, Problem, ServiceManifest, Capability, EventEnvelope, ModuleNamespace, ModuleRecord, AppManifest } from './contracts';
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -112,7 +113,9 @@ export interface Discovery {
     raw: any;
 }
 
+/** Every Media object API bound to one canonical object (client.media). */
 export interface MediaObjectClient {
+    readonly objectId: string;
     readonly timeline: TimelineClient;
     readonly frames: FramesClient;
     readonly transcript: TranscriptClient;
@@ -128,6 +131,8 @@ export interface OpenVibeClient {
     transcript(objectId: string): TranscriptClient;
     /** Bind the Media canonical timeline snapshot, playback text and creator markers to one canonical object. */
     timeline(objectId: string): TimelineClient;
+    /** Read a streaming service's capabilities (ingest, egress, transcode) under contracts/streaming/capabilities.v1.json. */
+    streamingCapabilities(): StreamingCapabilitiesClient;
     /** Bind every Media object API (timeline, frames, transcript) to one canonical object at once. */
     media(objectId: string): MediaObjectClient;
     json<T = any>(opts: RequestOptions): Promise<T>;
