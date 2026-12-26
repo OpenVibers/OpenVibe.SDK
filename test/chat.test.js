@@ -15,6 +15,16 @@ async function chatStub() {
         if (req.url.startsWith('/api/chat/rooms/private-one')) return send(res, 404, { error: 'Room not found' });
         if (req.url === '/api/v1/rooms/missing/insight') return send(res, 404, { error: 'Room insight not found' });
         if (req.url === '/api/v1/archive/messages/c404') return send(res, 404, { ok: false, error: 'Message not found in the public archive' });
+        if (req.url.startsWith('/api/v1/archive/messages/stream')) {
+            if (req.url.includes('bogus=1')) return send(res, 400, { ok: false, error: 'unknown field: bogus' });
+            const msg = (ref, text) => ({ ref, source: 'chat', scope: 'global', author: { kind: 'account', name: 'alice' }, text, timestamp: '2026-12-19T00:00:00.000Z' });
+            res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+            res.write(': ping\n\n');
+            res.write(`event: messages\ndata: ${JSON.stringify({ ok: true, messages: [msg('c1', 'first'), msg('c2', 'second')] })}\n\n`);
+            res.write(`event: presence\ndata: ${JSON.stringify({ ok: true, messages: [{ ref: 'cx', text: 'not a message batch' }] })}\n\n`);
+            res.write(`event: messages\ndata: ${JSON.stringify({ ok: true, messages: [null, { ref: 'bad' }, 'nope', { ...msg('r999', 'bad source'), source: 7 }, msg('c3', 'third')] })}\n\n`);
+            return res.end();
+        }
         if (req.url === '/api/chat/send' && busy++ === 0) return send(res, 503, { error: 'busy' });
         return send(res, 200, { ok: true, url: req.url });
     });
@@ -208,6 +218,20 @@ run([
         await chat.mcpCall('chat_archive_search', { q: 'hello' }, { token: 'delegated-chat-token-3' });
         assert.equal(srv.requests[srv.requests.length - 1].headers.authorization, 'Bearer delegated-chat-token-3', 'explicit MCP delegation sends that token');
         assert.equal(srv.requests[srv.requests.length - 1].headers.cookie, undefined);
+        await srv.close();
+    }],
+    ['archive stream: message batches flatten in order, other events skipped, refusals surface, reads stay anonymous', async () => {
+        const srv = await chatStub();
+        const chat = createChatClient(createClient({ baseUrls: { chat: srv.url }, token: 'person-token', headers: { Authorization: 'Bearer [REDACTED]', Cookie: 'sid=inherited' } }));
+        const seen = [];
+        for await (const m of chat.archive.stream({ scope: 'global' })) seen.push(m);
+        assert.deepEqual(seen.map((m) => m.ref), ['c1', 'c2', 'c3'], 'null and malformed batch elements are skipped');
+        assert.equal(srv.requests[0].url, '/api/v1/archive/messages/stream?scope=global');
+        assert.equal(srv.requests[0].headers.accept, 'text/event-stream');
+        assert.equal(srv.requests[0].headers.authorization, undefined, 'stream reads are anonymous like the other archive reads');
+        assert.equal(srv.requests[0].headers.cookie, undefined);
+        await assert.rejects(async () => { for await (const _m of chat.archive.stream({ scope: 'everywhere' })) { /* never */ } }, (err) => err.code === 'chat.archive_query_invalid');
+        await assert.rejects(async () => { for await (const _m of chat.archive.stream({ bogus: 1 })) { /* never */ } }, (err) => /unknown field: bogus/.test(err.message), 'a server refusal is an error, not a silent empty stream');
         await srv.close();
     }],
     ['unsupported Live channel queries never drop the filter or contact discovery or Chat', async () => {

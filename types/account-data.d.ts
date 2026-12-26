@@ -59,12 +59,16 @@ export function createAccountData(opts: {
 }): AccountData;
 export function createNetworkSender(opts: { networkInternalUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch; timeoutMs?: number }): NetworkSend;
 /** A task child: its rows go with a task, and `key` holds the task's key. It counts only when the schema has a foreign
- * key from table(key) to `parent` declared ON DELETE CASCADE and `parent` is owned (a table map entry, a bare name, or
- * a task child that holds). */
+ * key from table(key) to `parent` declared ON DELETE CASCADE and `parent` is owned (a table map entry, a handled table
+ * with every column it names, or a task child that holds). */
 export interface TaskKeyedTable { table: string; key: string; parent: string }
 export interface UncoveredOptions {
-    /** The service's table map: an entry with `subject` covers that column only; a bare name covers the whole table. */
-    tables?: (string | Pick<AccountDataTable, 'table'> | Pick<AccountDataTable, 'table' | 'subject'>)[];
+    /**
+     * The service's table map entries ({ table, subject }: that column only) and the tables its own code handles, each
+     * with the owner columns it handles ({ table, handles }: those columns only, and only while the table has every one).
+     * A bare name throws.
+     */
+    tables?: (Pick<AccountDataTable, 'table' | 'subject'> | { table: string; handles: string[] })[];
     /** Task children with the link that proves who owns them; a bare name is refused. */
     taskKeyed?: TaskKeyedTable[];
     /** 'table' or 'table.column' → why it is left out; every exemption needs a reason. */
