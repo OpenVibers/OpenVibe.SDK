@@ -247,9 +247,11 @@ function sanitize(markup) {
     if (stack.length) return fail('the drawing is not closed');
     if (!viewBox) return fail('the drawing has no size');
 
-    // The root's attributes are read again, on their own, so the viewBox can be required.
+    // The root's attributes are read again, on their own, so the viewBox can be required. They are kept by name, so a
+    // root that names one twice (width="128" width="64", fill and FILL) is written with it once, the last value, as
+    // every other element is: a root with an attribute twice is not XML, and no browser draws it.
     const root = /<\s*svg\b([^>]*)>/i.exec(raw);
-    const keep = [];
+    const keep = new Map();
     for (const a of root[1].matchAll(ATTR)) {
         const key = a[1].toLowerCase();
         const value = a[3] !== undefined ? a[3] : (a[4] !== undefined ? a[4] : a[5]);
@@ -259,7 +261,7 @@ function sanitize(markup) {
         if (key === 'style') {
             const style = safeStyle(value);
             if (!style.ok) return fail(style.why);
-            if (style.value) keep.push('style="' + esc(style.value) + '"');
+            if (style.value) keep.set('style', style.value);
             continue;
         }
         if (NEVER.test(key)) return fail('the drawing carries a ' + key + ' attribute');
@@ -269,10 +271,11 @@ function sanitize(markup) {
             if (val.why) return fail(val.why);
             continue;
         }
-        keep.push(key + '="' + esc(val.value) + '"');
+        keep.set(key, val.value);
     }
 
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + esc(viewBox) + '"' + (keep.length ? ' ' + keep.join(' ') : '') + '>' + out.join('') + '</svg>';
+    const attrs = [...keep].map(([key, value]) => ' ' + key + '="' + esc(value) + '"').join('');
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + esc(viewBox) + '"' + attrs + '>' + out.join('') + '</svg>';
     return { ok: true, svg };
 }
 
