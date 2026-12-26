@@ -498,6 +498,12 @@
       "import": "./esm/clips.mjs",
       "default": "./src/clips.js"
     },
+    "./broadcasts": {
+      "types": "./types/broadcasts.d.ts",
+      "browser": "./src/broadcasts.js",
+      "import": "./esm/broadcasts.mjs",
+      "default": "./src/broadcasts.js"
+    },
     "./menu": {
       "types": "./types/menu.d.ts",
       "browser": null,
