@@ -51,6 +51,45 @@ run([
             assert.deepEqual(done, { status: null });
         } finally { await srv.close(); }
     }],
+    ...[
+        ['an array', []],
+        ['an object without a seq', {}],
+        ['a seq that is not a whole number', { seq: '5' }],
+        ['another step\'s seq', { seq: 7 }],
+        ['an earlier step\'s seq', { seq: 4 }],
+    ].map(([what, step]) => [`invalid-step-seq-not-acked: a step frame whose step is ${what} is neither delivered nor acknowledged`, async () => {
+        const headers = [];
+        const srv = await stubServer((req, res) => {
+            headers.push(req.headers['last-event-id']);
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            if (headers.length === 1) res.end(frame(4, 'step') + `id: 5\nevent: step\ndata: ${JSON.stringify({ type: 'step', step })}\n\n` + frame(6, 'step'));
+            else res.end(frame(4, 'step') + frame(5, 'step') + frame(6, 'step') + frame(9, 'end'));
+        });
+        try {
+            const client = createAgentsClient(createClient({ baseUrls: { network: srv.url }, token: 'test' }));
+            const steps = [];
+            const done = await client.runs.follow('r1', { after: 3, reconnectDelayMs: 0, onStep: (s) => steps.push(s.seq) });
+            assert.deepEqual(headers, ['3', '4']);
+            assert.deepEqual(steps, [4, 5, 6]);
+            assert.deepEqual(done, { status: null });
+        } finally { await srv.close(); }
+    }]),
+    ['a step frame without an id is delivered only with a well-formed step', async () => {
+        const headers = [];
+        const srv = await stubServer((req, res) => {
+            headers.push(req.headers['last-event-id']);
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            if (headers.length === 1) res.end(frame(4, 'step') + `event: step\ndata: ${JSON.stringify({ type: 'step', step: [] })}\n\n`);
+            else res.end(frame(5, 'step') + frame(9, 'end'));
+        });
+        try {
+            const client = createAgentsClient(createClient({ baseUrls: { network: srv.url }, token: 'test' }));
+            const steps = [];
+            await client.runs.follow('r1', { after: 3, reconnectDelayMs: 0, onStep: (s) => steps.push(s.seq) });
+            assert.deepEqual(headers, ['3', '4']);
+            assert.deepEqual(steps, [4, 5]);
+        } finally { await srv.close(); }
+    }],
     ['a step frame that never carries its step ends in a network error instead of skipping it', async () => {
         const headers = [];
         const srv = await stubServer((req, res) => {

@@ -4,7 +4,7 @@
 
 - Agent loop: cancellation settles every requested tool call, skips queued work, stops waiting for running tools and suppresses their late updates. Interrupted histories remain valid to resume; completed tool results are preserved. A model turn that ends `aborted` or `error` while naming tool calls pairs each call with an error result and runs none.
 - Agent loop: check `until.deadline` before model/tool dispatch and at turn boundaries, including tool-driven runs. The check is repeated after `message_start` is handled, so a slow listener cannot let a model request start after the deadline or Stop. In-flight model calls, tools and hooks retain their existing cancellation/timeout behavior.
-- Agent streams: snapshots, deltas and approvals no longer advance the step resume cursor past unseen steps; JSON-only event types receive the same treatment. A step frame without its step is not acknowledged: the stream reopens from the last delivered step so the step is replayed.
+- Agent streams: snapshots, deltas and approvals no longer advance the step resume cursor past unseen steps; JSON-only event types receive the same treatment. A step frame is delivered and acknowledged only when its step is an object (not an array) whose seq is a whole number equal to the frame's id; a frame without its step, with a malformed step or with another step's seq is neither yielded nor acknowledged, and the stream reopens from the last delivered step so the step is replayed.
 
 ## 0.259.0 — 2026-12-26
 
