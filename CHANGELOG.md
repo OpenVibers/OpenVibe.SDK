@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.260.0 — 2026-12-27
+
+- Fix agent cancellation, deadline boundaries and stream resume (#482)
+
 ## Unreleased
 
 - Agent loop: cancellation settles every requested tool call, skips queued work, stops waiting for running tools and suppresses their late updates. Interrupted histories remain valid to resume; completed tool results are preserved. A model turn that ends `aborted` or `error` while naming tool calls pairs each call with an error result and runs none.
