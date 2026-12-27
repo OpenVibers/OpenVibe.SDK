@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.259.0 — 2026-12-26
+
+- SDK: add the typed Media moments client (openvibe-sdk/moments, client.moments) (#367)
+
 ## 0.258.0 — 2026-12-26
 
 - Receipts of handled events are cleared, as sent events already are (#478)
