@@ -23,14 +23,17 @@
  * Sent rows are pruned once they are `pruneAfterMs` old (default 7 days; false keeps them), every 6 hours while the
  * relay runs and once soon after start(). Services that never called outbox.prune() kept every event they ever sent
  * (Work 52,130 rows / 119 MB, Trade, Deals and Help since September or early October, on 2026-10-23).
+ * The same timer also ages inbox receipts, independently of sent rows, in bounded commits (default 400 days).
  */
 const { createClient } = require('./core');
 const { createServiceTokenClient } = require('./auth/tokens');
+const { DEFAULT_RECEIPT_RETENTION_MS, createReceiptPruner, isDrill } = require('./receipt-prune');
 
 function createServiceOutbox({
     db, source, eventsUrl = null, networkInternalUrl = 'http://127.0.0.1:4000', clientId = null, clientSecret = null,
     table = 'event_outbox', intervalMs, now, fetch: fetchImpl, log = console, eventTypes = null, validate = null,
     autoDiscover, moderationOwnerSubject = true, pruneAfterMs = 7 * 24 * 60 * 60 * 1000,
+    receiptPruneAfterMs = DEFAULT_RECEIPT_RETENTION_MS,
 } = {}) {
     if (!db) throw new TypeError('createServiceOutbox: db is required');
     if (!source || !/^[a-z][a-z0-9_-]*$/.test(source)) throw new TypeError('createServiceOutbox: source is the service id (e.g. "trade")');
@@ -100,25 +103,27 @@ function createServiceOutbox({
     }
 
     const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
+    const receipts = createReceiptPruner({ db, source, olderThanMs: receiptPruneAfterMs, log });
     let pruneTimers = [];
     const prune = () => {
         if (!(pruneAfterMs > 0)) return Promise.resolve(0);
         return outbox.prune(pruneAfterMs).catch((err) => { log.warn(`[outbox:${source}] prune failed: ${err && err.message}`); return 0; });
     };
+    const sweep = () => Promise.all([prune(), receipts.prune()]);
     return {
-        emit, emitIn, moderationAction, outbox, events, enabled, prune,
+        emit, emitIn, moderationAction, outbox, events, enabled, prune, pruneReceipts: receipts.prune,
         start() {
             if (!enabled) return;
             outbox.start();
-            if (pruneAfterMs > 0 && !pruneTimers.length) {
-                const first = setTimeout(prune, 60 * 1000);
-                const every = setInterval(prune, PRUNE_EVERY_MS);
+            if (process.env.NODE_ENV !== 'test' && !isDrill(source) && (pruneAfterMs > 0 || receipts.enabled) && !pruneTimers.length) {
+                const first = setTimeout(sweep, 60 * 1000);
+                const every = setInterval(sweep, PRUNE_EVERY_MS);
                 if (first.unref) first.unref();
                 if (every.unref) every.unref();
                 pruneTimers = [first, every];
             }
         },
-        stop: () => { for (const t of pruneTimers) { clearTimeout(t); clearInterval(t); } pruneTimers = []; return outbox.stop(); },
+        stop: () => { for (const t of pruneTimers) { clearTimeout(t); clearInterval(t); } pruneTimers = []; return Promise.all([outbox.stop(), receipts.stop()]); },
         async kick() { if (enabled) await outbox.kick(); },
         status: async () => ({ enabled, pending: await outbox.pending(), rejected: await outbox.rejected(), last_error: lastError }),
     };

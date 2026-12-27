@@ -77,7 +77,7 @@ function parse(dir) {
  * @param {() => number} [o.now]
  * → { applied: [{ id, name, phase, ms }], pending: [...], held: [{ id, reason }] }
  */
-async function migrate({ db, dir, windowDays = 7, dryRun = false, now = () => Date.now(), log = console }) {
+async function migrate({ db, dir, windowDays = 7, dryRun = false, now = () => Date.now(), log = console, service = 'service' }) {
     const all = parse(dir);
     const out = { applied: [], pending: [], held: [] };
     const run = async (t) => {
@@ -131,7 +131,10 @@ async function migrate({ db, dir, windowDays = 7, dryRun = false, now = () => Da
     };
     try {
         await takeLock(session, log);
-        try { await run(session); } finally { await session.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]).catch(() => {}); }
+        try {
+            await run(session);
+            if (!dryRun && !out.held.length) await require('../receipt-prune').ensureReceiptIndex(session, { store: db.store, service, log });
+        } finally { await session.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]).catch(() => {}); }
     } finally { adapter.release(conn); }
     return out;
 }

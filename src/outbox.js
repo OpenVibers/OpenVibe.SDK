@@ -1,5 +1,6 @@
 'use strict';
 const { AsyncResource } = require('node:async_hooks');
+const { receiptIndexSql, steadyNow } = require('./receipt-prune');
 /**
  * openvibe-sdk/events (server): transactional outbox and inbox (ADR-004) on the service's own PostgreSQL database
  * (an openvibe-sdk/db handle, ADR-035): createPgOutbox / createPgInbox, with outboxSchema / inboxSchema for the
@@ -80,7 +81,8 @@ function inboxSchema(table = 'idempotency_receipts') {
     event_id     text NOT NULL,
     processed_at bigint NOT NULL,
     PRIMARY KEY (consumer, event_id)
-);`;
+);
+${receiptIndexSql(table)};`;
 }
 
 /**
@@ -232,7 +234,7 @@ function createPgOutbox(db, {
  * createPgInbox(db): run fn once per (consumer, eventId), in one transaction with its receipt.
  *   const r = await inbox.once('network', event.event_id, async (t) => { … writes with t … });   // { duplicate, result }
  */
-function createPgInbox(db, { table = 'idempotency_receipts', now = () => Date.now() } = {}) {
+function createPgInbox(db, { table = 'idempotency_receipts', now } = {}) {
     if (!db || typeof db.tx !== 'function') throw new TypeError('an openvibe-sdk/db handle is required');
     if (!TABLE_RE.test(table)) throw new TypeError('bad inbox table name');
     return {
@@ -241,7 +243,13 @@ function createPgInbox(db, { table = 'idempotency_receipts', now = () => Date.no
         async once(consumer, eventId, fn) {
             if (!consumer || !eventId) throw new TypeError('consumer and eventId are required');
             return db.tx(async (t) => {
-                const n = await t.exec(`INSERT INTO ${table} (consumer, event_id, processed_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [String(consumer), String(eventId), now()]);
+                // Retention uses the database clock too. An explicitly injected clock remains
+                // available for deterministic fixtures, not the default service wall clock. A
+                // backwards jump in the database's clock must not make a fresh receipt ancient.
+                const n = now
+                    ? await t.exec(`INSERT INTO ${table} (consumer, event_id, processed_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [String(consumer), String(eventId), now()])
+                    : await t.exec(`INSERT INTO ${table} (consumer, event_id, processed_at)
+                        VALUES ($1, $2, GREATEST(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint, $3::bigint)) ON CONFLICT DO NOTHING`, [String(consumer), String(eventId), steadyNow()]);
                 if (n === 0) return { duplicate: true };
                 return { duplicate: false, result: await fn(t) };
             });
