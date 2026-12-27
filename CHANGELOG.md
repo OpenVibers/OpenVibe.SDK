@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.258.0 — 2026-12-26
+
+- Receipts of handled events are cleared, as sent events already are (#478)
+
 ## 0.257.0 — 2026-12-26
 
 - openvibe-agent run bp_x@N: run one published blueprint version by its address (#428)
