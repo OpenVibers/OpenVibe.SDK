@@ -820,6 +820,7 @@
     "verdict": "function"
   },
   "openvibe-sdk/agents/local": {
+    "ACTOR_URL": "string",
     "DEFAULT_BUDGET": {
       "object": [
         "turns",
@@ -829,6 +830,7 @@
     "TOOLS_MCP_URL": "string",
     "createMcpClient": "function",
     "exchangeModel": "function",
+    "fetchPinned": "function",
     "handsFor": "function",
     "inside": "function",
     "mcpText": "function",
