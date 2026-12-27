@@ -76,7 +76,7 @@ export interface LoopUntil {
     open?(): number | unknown[] | { count?: number; open?: number; next?: unknown } | Promise<number | unknown[] | { count?: number; open?: number; next?: unknown }>;
     /** A person's turn (a CAPTCHA, a sign-in, a question): the run ends 'waiting' with this reason. */
     waiting?(): string | null | undefined | Promise<string | null | undefined>;
-    /** After this moment the run ends 'deadline'. */
+    /** Checked before model/tool dispatch and at turn boundaries. Ends 'deadline'; does not interrupt an in-flight model, tool or hook. */
     deadline?: Date | number;
     /** Reminders in a row with nothing closed before the run ends 'unfinished' (default 3). */
     nudges?: number;
@@ -96,6 +96,7 @@ export interface LoopOptions {
     followUp?(): Promise<LoopMessage[]> | LoopMessage[];
     finishTurn?(turn: { assistant: LoopMessage; results: LoopMessage[]; messages: LoopMessage[]; added: LoopMessage[]; totals: { tokens: number; usd: number; turns: number; toolCalls: number } }): Promise<{ action?: 'end' | 'continue' } | void> | { action?: 'end' | 'continue' } | void;
     onEvent?(event: LoopEvent): void | Promise<void>;
+    /** Cancels the wait for running tools and pairs skipped calls with error results. Models/hooks must cooperate; tools may still finish side effects. */
     signal?: AbortSignal;
     toolExecution?: 'parallel' | 'sequential';
     maxTurns?: number;

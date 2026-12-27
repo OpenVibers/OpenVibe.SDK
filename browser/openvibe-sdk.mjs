@@ -9441,17 +9441,18 @@ function createAgentsClient(client, { baseUrl, service = 'network', audience = '
                     headers: { Accept: 'text/event-stream', 'Cache-Control': 'no-cache', 'Last-Event-ID': last } });
                 if (res.status === 204) return;
                 for await (const msg of parseSSE(res.data.body, { onRetry: (ms) => { serverRetryMs = ms; } })) {
+                    let data; try { data = JSON.parse(msg.data); } catch { data = null; }
+                    // parseSSE names untyped frames 'message'; engine frames can carry their type only in JSON.
+                    const event = msg.event && msg.event !== 'message' ? msg.event : (data && data.type) || msg.event || null;
                     // Only a step advances the cursor and is skipped when already seen: a run snapshot, more text for a
                     // step, an approval and the end carry the newest step's seq as their id.
-                    const soft = msg.event === 'run' || msg.event === 'delta' || msg.event === 'approval' || msg.event === 'end';
-                    if (msg.id !== undefined && msg.id !== '') {
+                    const soft = event === 'run' || event === 'delta' || event === 'approval' || event === 'end';
+                    if (!soft && msg.id !== undefined && msg.id !== '') {
                         const numeric = /^\d+$/.test(msg.id);
-                        if (!soft && numeric && Number(msg.id) <= Number(last)) continue;
+                        if (numeric && Number(msg.id) <= Number(last)) continue;
                         if (!numeric || Number(msg.id) > Number(last)) last = msg.id;
                     }
-                    let data; try { data = JSON.parse(msg.data); } catch { data = null; }
                     delivered = true; failures = 0;
-                    const event = msg.event || (data && data.type) || null;
                     yield { id: msg.id ?? null, event, data };
                     if (event === 'end' || (data && ['RUN_FINISHED', 'RUN_ERROR'].includes(data.type))) return;
                 }

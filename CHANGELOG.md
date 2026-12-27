@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Agent loop: cancellation settles every requested tool call, skips queued work, stops waiting for running tools and suppresses their late updates. Interrupted histories remain valid to resume; completed tool results are preserved.
+- Agent loop: check `until.deadline` before model/tool dispatch and at turn boundaries, including tool-driven runs. In-flight model calls, tools and hooks retain their existing cancellation/timeout behavior.
+- Agent streams: snapshots, deltas and approvals no longer advance the step resume cursor past unseen steps; JSON-only event types receive the same treatment.
+
 ## 0.259.0 — 2026-12-26
 
 - SDK: add the typed Media moments client (openvibe-sdk/moments, client.moments) (#367)
