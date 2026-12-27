@@ -247,7 +247,7 @@ function createDb(o = {}) {
             return v === 1 ? { ok: true, detail: { store: adapter.store, pool: adapter.pool() } } : { ok: false, error: 'unexpected answer' };
         } catch (err) { return { ok: false, error: `${adapter.store}: ${err.message}` }; }
     };
-    db.migrate = (m) => require('./migrate').migrate({ db, ...m, log: m && m.log ? m.log : log });
+    db.migrate = (m) => require('./migrate').migrate({ db, ...m, service, log: m && m.log ? m.log : log });
     db.close = () => adapter.close();
     db._adapter = adapter;
     if (hist === null && o.registry && typeof o.registry.gauge === 'function') { /* histogram unsupported: counts still in stats() */ }

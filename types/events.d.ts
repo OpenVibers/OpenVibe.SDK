@@ -174,6 +174,8 @@ export interface ServiceOutboxOptions {
     moderationOwnerSubject?: boolean;
     /** Sent rows older than this are pruned every 6 hours while the relay runs (default 7 days); false keeps them. */
     pruneAfterMs?: number | false;
+    /** Handled event receipts: minimum/default 400 days; use a longer time or false for extended Events replay. */
+    receiptPruneAfterMs?: number | false;
 }
 export interface ServiceOutbox {
     /** Inside the change's ambient openvibe-sdk/db transaction. */
@@ -186,6 +188,8 @@ export interface ServiceOutbox {
     enabled: boolean;
     /** Prunes sent rows older than pruneAfterMs now; resolves with the count (0 when off or on failure). */
     prune(): Promise<number>;
+    /** Prune old inbox receipts in bounded batches; zero when disabled. */
+    pruneReceipts(): Promise<number>;
     start(): void;
     stop(): Promise<unknown>;
     kick(): Promise<void>;
