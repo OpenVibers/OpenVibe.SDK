@@ -9427,6 +9427,13 @@ function createAgentsClient(client, { baseUrl, service = 'network', audience = '
     async function stop(run, { reason, signal } = {}) {
         return (await call({ method: 'POST', path: `${at('agents.runs.stop', run)}/stop`, ...(reason !== undefined ? { json: { reason } } : {}), signal })).data;
     }
+    /** A step frame's step, checked: a plain object whose seq is a whole number equal to the frame's id (if any). */
+    function deliverableStep(data, id) {
+        const step = data && data.step;
+        if (!step || typeof step !== 'object' || Array.isArray(step)) return false;
+        if (!Number.isSafeInteger(step.seq) || step.seq < 0) return false;
+        return id === null || (/^\d+$/.test(id) && Number(id) === step.seq);
+    }
     /**
      * A run's stream, as an async iterator of `{ id, event, data }`. It reconnects with Last-Event-ID (a step's seq on
      * the engine's stream) and ends at the stream's `end` event (or AG-UI's RUN_FINISHED / RUN_ERROR on an Ask run).
@@ -9441,17 +9448,22 @@ function createAgentsClient(client, { baseUrl, service = 'network', audience = '
                     headers: { Accept: 'text/event-stream', 'Cache-Control': 'no-cache', 'Last-Event-ID': last } });
                 if (res.status === 204) return;
                 for await (const msg of parseSSE(res.data.body, { onRetry: (ms) => { serverRetryMs = ms; } })) {
+                    let data; try { data = JSON.parse(msg.data); } catch { data = null; }
+                    // parseSSE names untyped frames 'message'; engine frames can carry their type only in JSON.
+                    const event = msg.event && msg.event !== 'message' ? msg.event : (data && data.type) || msg.event || null;
                     // Only a step advances the cursor and is skipped when already seen: a run snapshot, more text for a
                     // step, an approval and the end carry the newest step's seq as their id.
-                    const soft = msg.event === 'run' || msg.event === 'delta' || msg.event === 'approval' || msg.event === 'end';
-                    if (msg.id !== undefined && msg.id !== '') {
-                        const numeric = /^\d+$/.test(msg.id);
-                        if (!soft && numeric && Number(msg.id) <= Number(last)) continue;
-                        if (!numeric || Number(msg.id) > Number(last)) last = msg.id;
-                    }
-                    let data; try { data = JSON.parse(msg.data); } catch { data = null; }
+                    const soft = event === 'run' || event === 'delta' || event === 'approval' || event === 'end';
+                    const hasId = msg.id !== undefined && msg.id !== '';
+                    const numeric = hasId && /^\d+$/.test(msg.id);
+                    if (!soft && numeric && Number(msg.id) <= Number(last)) continue;
+                    // A step frame is delivered only with its step: an object (not an array) whose seq is a whole
+                    // number and, when the frame has an id, that id. Anything else (no step, a malformed one, another
+                    // step's seq) is neither yielded nor acknowledged: the cursor stays at the last delivered step and
+                    // the stream is opened again from there, so the step is replayed instead of skipped.
+                    if (event === 'step' && !deliverableStep(data, hasId ? msg.id : null)) break;
+                    if (!soft && hasId && (!numeric || Number(msg.id) > Number(last))) last = msg.id;
                     delivered = true; failures = 0;
-                    const event = msg.event || (data && data.type) || null;
                     yield { id: msg.id ?? null, event, data };
                     if (event === 'end' || (data && ['RUN_FINISHED', 'RUN_ERROR'].includes(data.type))) return;
                 }

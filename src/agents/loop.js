@@ -25,7 +25,7 @@
  *   until: {
  *     open: () => 3 | ['Fix the footer', …] | { count: 3, next: 'Fix the footer' },   // what is still open in the queue
  *     waiting: () => 'Your turn: a CAPTCHA on example.com' | null,   // a person's turn: the run ends 'waiting'
- *     deadline: Date | ms,                                           // after it the run ends 'deadline'
+ *     deadline: Date | ms,                                           // ends 'deadline' at the next work boundary
  *     nudges: 3,   // reminders in a row with nothing closed, then the run ends 'unfinished' (default 3)
  *   }
  * Open work and no person's turn: the loop tells the model in the thread (a message from the loop, never the system
@@ -112,6 +112,10 @@ async function runLoop(o = {}) {
 
     let stop = 'done', error = null, terminated = false, explicit = false;
     const until = o.until && typeof o.until === 'object' ? o.until : null;
+    // The deadline gates new work; in-flight adapters/hooks retain cooperative cancellation.
+    const interruption = () => signal && signal.aborted ? 'aborted'
+        : until && until.deadline != null && now() >= +until.deadline ? 'deadline' : null;
+    const interruptedResult = () => errorResult(interruption() === 'deadline' ? 'The run deadline was reached.' : 'Stopped.');
     const held = { open: null, waiting: null, nudges: 0, inARow: 0, lastOpen: null };
     await emit({ type: 'agent_start' });
     let pending = (Array.isArray(o.prompts) ? o.prompts.filter(Boolean) : []).concat(await take(o.steering));
@@ -122,22 +126,29 @@ async function runLoop(o = {}) {
             await emit({ type: 'turn_start' });
             for (const m of pending) await push({ at: now(), ...m });
             pending = [];
-            if (signal && signal.aborted) { stop = 'aborted'; break outer; }
+            if (interruption()) { stop = interruption(); break outer; }
             if (overBudget()) { stop = 'budget'; break outer; }
             if (totals.turns >= cfg.maxTurns) { stop = 'turns'; break outer; }
 
             let visible = thread;
             if (typeof o.transformContext === 'function') { try { visible = (await o.transformContext(thread.slice(), signal)) || thread; } catch { visible = thread; } }
+            if (interruption()) { stop = interruption(); break outer; }
             const forModel = visible.filter((m) => m && !m.ui_only);
-            const assistant = await callModel(o.model, { messages: forModel, tools, system: o.system, signal, budgetLeft: left(budget, totals) }, emit);
+            const assistant = await callModel(o.model, { messages: forModel, tools, system: o.system, signal, budgetLeft: left(budget, totals) }, emit, interruption);
+            const skipped = assistant.interrupted || null;
+            delete assistant.interrupted;
             thread.push(assistant); added.push(assistant);
-            totals.turns += 1;
+            if (!skipped) totals.turns += 1;
             totals.tokens += (assistant.usage && assistant.usage.tokens) || 0;
             totals.usd += (assistant.cost && assistant.cost.usd) || 0;
 
             if (assistant.stop === 'error' || assistant.stop === 'aborted') {
-                await emit({ type: 'turn_end', message: assistant, toolResults: [] });
-                stop = assistant.stop; error = assistant.error || null;
+                // A turn that ended badly may still name tool calls: each gets an error result (none of them runs), so
+                // the saved history stays valid to resume.
+                const ended = Array.isArray(assistant.tool_calls) && assistant.tool_calls.length ? await failEnded(assistant) : [];
+                for (const r of ended) { thread.push(r); added.push(r); }
+                await emit({ type: 'turn_end', message: assistant, toolResults: ended });
+                stop = skipped || assistant.stop; error = assistant.error || null;
                 break outer;
             }
 
@@ -151,19 +162,22 @@ async function runLoop(o = {}) {
                 more = !batch.terminate;
             }
             let decision = null;
-            if (typeof o.finishTurn === 'function') { try { decision = await o.finishTurn({ assistant, results, messages: thread, added, totals: { ...totals } }); } catch { decision = null; } }
+            if (!interruption() && typeof o.finishTurn === 'function') { try { decision = await o.finishTurn({ assistant, results, messages: thread, added, totals: { ...totals } }); } catch { decision = null; } }
             await emit({ type: 'turn_end', message: assistant, toolResults: results });
+            if (interruption()) { stop = interruption(); break outer; }
             if (decision && decision.action === 'end') { stop = 'done'; break outer; }
             explicit = !!(decision && decision.action === 'continue');
             pending = await take(o.steering);
             if (more || pending.length) explicit = false;
         }
         const follow = await take(o.followUp);
+        if (interruption()) { stop = interruption(); break; }
         if (follow.length) { explicit = false; terminated = false; pending = follow; continue; }
         if (explicit) { explicit = false; continue; }
         if (terminated) { stop = 'terminated'; break; }
         if (until) {
             const verdict = await untilVerdict();
+            if (interruption()) { stop = interruption(); break; }
             if (verdict.nudge) { pending = [verdict.nudge]; continue; }
             if (verdict.stop) stop = verdict.stop;
         }
@@ -221,6 +235,19 @@ async function runLoop(o = {}) {
         return { messages, terminate: false };
     }
 
+    async function failEnded(assistant) {
+        const why = assistant.stop === 'aborted' ? 'the turn was stopped' : 'the model ended its turn with an error';
+        const messages = [];
+        for (const call of assistant.tool_calls) {
+            await emit({ type: 'tool_start', toolCall: call });
+            const done = { toolCall: call, ...errorResult(`The tool call "${call.name}" was not run: ${why}.`) };
+            messages.push(await finish(done));
+        }
+        return messages;
+    }
+
+    // Cancellation pairing follows earendil-works/pi (MIT), commit
+    // 295ba95efc37a1096fe9aea1f6ee518447968008, packages/agent/src/agent-loop.ts.
     async function runTools(calls, assistant) {
         const sequential = cfg.toolExecution === 'sequential' || calls.some((c) => { const t = tools.find((x) => x.name === c.name); return t && t.sequential; });
         const entries = [];
@@ -237,7 +264,6 @@ async function runLoop(o = {}) {
             } else {
                 entries.push(() => execute(prep, assistant));
             }
-            if (signal && signal.aborted) break;
         }
         const done = await Promise.all(entries.map((e) => (typeof e === 'function' ? e() : e)));
         const messages = [];
@@ -246,6 +272,7 @@ async function runLoop(o = {}) {
     }
 
     async function prepare(call, assistant) {
+        if (interruption()) return { immediate: interruptedResult() };
         const tool = tools.find((t) => t.name === call.name);
         if (!tool) return { immediate: errorResult(`There is no tool named ${call.name}.`) };
         let input = call.input && typeof call.input === 'object' ? call.input : {};
@@ -260,10 +287,10 @@ async function runLoop(o = {}) {
             if (tool.idempotent && memo.has(key)) return { immediate: { ...memo.get(key), memo: true } };
             if (typeof o.beforeToolCall === 'function') {
                 const gate = await o.beforeToolCall({ toolCall: call, input, tool, assistant, messages: thread }, signal);
-                if (signal && signal.aborted) return { immediate: errorResult('Stopped.') };
+                if (interruption()) return { immediate: interruptedResult() };
                 if (gate && gate.block) return { immediate: errorResult(gate.reason || 'This call was not allowed.', gate.terminate === true ? { terminate: true } : {}) };
             }
-            if (signal && signal.aborted) return { immediate: errorResult('Stopped.') };
+            if (interruption()) return { immediate: interruptedResult() };
             return { tool, call, input, key };
         } catch (err) {
             return { immediate: errorResult((err && err.message) || err) };
@@ -272,30 +299,44 @@ async function runLoop(o = {}) {
 
     async function execute(prep, assistant) {
         const { tool, call, input } = prep;
+        if (interruption()) {
+            const done = { toolCall: call, ...interruptedResult() };
+            await emit({ type: 'tool_end', toolCall: call, result: done.result, isError: done.isError });
+            return done;
+        }
         const started = now();
         const ctl = new AbortController();
-        const onAbort = () => ctl.abort();
-        if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+        const stopped = Symbol('stopped'), timedOut = Symbol('timedOut');
+        let onAbort;
+        const cancelled = new Promise((resolve) => { onAbort = () => { resolve(stopped); ctl.abort(); }; });
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
         const limit = Number(tool.timeoutMs || cfg.toolTimeoutMs) || DEFAULTS.toolTimeoutMs;
-        let timer = null;
+        let timer = null, settled = false, wasCancelled = false;
         let out;
         try {
-            const ran = Promise.resolve(tool.run(input, { toolCall: call, signal: ctl.signal, run: o.run || null, onUpdate: (partial) => emit({ type: 'tool_update', toolCall: call, partial }) }));
+            const ran = Promise.resolve(tool.run(input, { toolCall: call, signal: ctl.signal, run: o.run || null,
+                onUpdate: (partial) => { if (!settled && !ctl.signal.aborted) return emit({ type: 'tool_update', toolCall: call, partial }); },
+            }));
             // The timeout is settled before the tool is told to stop, so a tool that answers its abort never wins the race.
-            const timeout = new Promise((resolve) => { timer = setTimeout(() => { resolve({ timedOut: true }); ctl.abort(); }, limit); });
-            const got = await Promise.race([ran, timeout]);
-            if (got && got.timedOut) out = errorResult(`${tool.name} took longer than ${limit < 1000 ? `${limit} ms` : `${Math.round(limit / 1000)} s`} and was stopped.`);
+            const timeout = new Promise((resolve) => { timer = setTimeout(() => { resolve(timedOut); ctl.abort(); }, limit); });
+            // Cancellation also wins when a tool synchronously aborts the run and returns a value.
+            const got = await Promise.race([cancelled, ran, timeout]);
+            wasCancelled = got === stopped;
+            if (wasCancelled) out = errorResult('Stopped.');
+            else if (got === timedOut) out = errorResult(`${tool.name} took longer than ${limit < 1000 ? `${limit} ms` : `${Math.round(limit / 1000)} s`} and was stopped.`);
             else {
                 const r = got && typeof got === 'object' && ('result' in got || 'is_error' in got || 'terminate' in got) ? got : { result: got };
                 out = { result: r.result, isError: r.is_error === true, terminate: r.terminate === true, cost: r.cost || null, artifacts: Array.isArray(r.artifacts) ? r.artifacts : [] };
             }
         } catch (err) {
-            out = errorResult((err && err.message) || err);
+            wasCancelled = !!(signal && signal.aborted);
+            out = wasCancelled ? errorResult('Stopped.') : errorResult((err && err.message) || err);
         } finally {
+            settled = true;
             clearTimeout(timer);
             if (signal) signal.removeEventListener('abort', onAbort);
         }
-        if (typeof o.afterToolCall === 'function') {
+        if (!wasCancelled && typeof o.afterToolCall === 'function') {
             try {
                 const after = await o.afterToolCall({ toolCall: call, input, tool, assistant, result: out.result, isError: out.isError, messages: thread }, signal);
                 if (after) out = { ...out, ...('result' in after ? { result: after.result } : {}), ...('isError' in after ? { isError: !!after.isError } : {}), ...('terminate' in after ? { terminate: !!after.terminate } : {}) };
@@ -331,9 +372,17 @@ function left(budget, totals) {
 }
 
 /** One turn of the model, streamed into message_update events; a throw becomes stop: 'error' (or 'aborted'). */
-async function callModel(model, request, emit) {
+async function callModel(model, request, emit, interruption = () => null) {
     const message = { role: 'assistant', text: '', thinking: '', tool_calls: [], at: now() };
     await emit({ type: 'message_start', message: { ...message } });
+    // A listener of message_start can take long enough for the deadline to pass or the run to be stopped: the model is
+    // then never asked, and the started message ends as aborted.
+    const why = interruption();
+    if (why) {
+        const out = { role: 'assistant', at: message.at, text: '', stop: 'aborted', error: why === 'deadline' ? 'The run deadline was reached.' : 'Stopped.' };
+        await emit({ type: 'message_end', message: out });
+        return { ...out, interrupted: why };
+    }
     let turn;
     try {
         turn = await model.complete({
