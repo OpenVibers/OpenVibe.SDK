@@ -434,11 +434,6 @@
         "createModulesClient"
       ]
     },
-    "moments": {
-      "object": [
-        "createMomentsClient"
-      ]
-    },
     "moneyReasons": {
       "object": [
         "KINDS",
@@ -1710,9 +1705,6 @@
   },
   "openvibe-sdk/modules": {
     "createModulesClient": "function"
-  },
-  "openvibe-sdk/moments": {
-    "createMomentsClient": "function"
   },
   "openvibe-sdk/news": {
     "createNewsClient": "function"

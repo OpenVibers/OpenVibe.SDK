@@ -41,7 +41,6 @@ export * as frames from './frames';
 export * as clips from './clips';
 export * as transcript from './transcript';
 export * as timeline from './timeline';
-export * as moments from './moments';
 export * as tools from './tools';
 export * as projects from './projects';
 export * as resources from './resources';

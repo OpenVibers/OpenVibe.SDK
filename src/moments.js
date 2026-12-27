@@ -1,5 +1,12 @@
 'use strict';
 
+/*
+ * Not published. Media main serves no GET /v1/moments/:objectId (Media #727 closed unmerged), so every caller would get
+ * Media's catch-all 404. No package.json export, root, browser, ESM or bundle namespace and no client.moments(objectId)
+ * reaches this module, and test/moments.test.js fails if one does. Publish it in the change that follows the Media
+ * route landing on main, checked against the contract that route actually serves.
+ */
+
 const { OpenVibeError } = require('./core/errors');
 
 const READ = 'media.timeline.read';
@@ -78,7 +85,7 @@ function readDocument(response, source) {
     return doc;
 }
 
-/** Automatic highlight moments for one canonical Media object (GET /v1/moments/:objectId). */
+/** Automatic highlight moments for one canonical Media object (GET /v1/moments/:objectId; unpublished, see above). */
 function createMomentsClient(client, sourceId) {
     if (!client || typeof client.request !== 'function') throw new TypeError('createMomentsClient requires an OpenVibe client');
     const source = objectId(sourceId);
