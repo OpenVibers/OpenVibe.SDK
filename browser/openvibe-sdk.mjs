@@ -9450,6 +9450,9 @@ function createAgentsClient(client, { baseUrl, service = 'network', audience = '
                     if (!soft && msg.id !== undefined && msg.id !== '') {
                         const numeric = /^\d+$/.test(msg.id);
                         if (numeric && Number(msg.id) <= Number(last)) continue;
+                        // A step frame without its step is not delivered: the cursor stays at the last delivered step
+                        // and the stream is opened again from there, so the step is replayed instead of skipped.
+                        if (event === 'step' && !(data && data.step && typeof data.step === 'object')) break;
                         if (!numeric || Number(msg.id) > Number(last)) last = msg.id;
                     }
                     delivered = true; failures = 0;

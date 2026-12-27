@@ -134,15 +134,21 @@ async function runLoop(o = {}) {
             if (typeof o.transformContext === 'function') { try { visible = (await o.transformContext(thread.slice(), signal)) || thread; } catch { visible = thread; } }
             if (interruption()) { stop = interruption(); break outer; }
             const forModel = visible.filter((m) => m && !m.ui_only);
-            const assistant = await callModel(o.model, { messages: forModel, tools, system: o.system, signal, budgetLeft: left(budget, totals) }, emit);
+            const assistant = await callModel(o.model, { messages: forModel, tools, system: o.system, signal, budgetLeft: left(budget, totals) }, emit, interruption);
+            const skipped = assistant.interrupted || null;
+            delete assistant.interrupted;
             thread.push(assistant); added.push(assistant);
-            totals.turns += 1;
+            if (!skipped) totals.turns += 1;
             totals.tokens += (assistant.usage && assistant.usage.tokens) || 0;
             totals.usd += (assistant.cost && assistant.cost.usd) || 0;
 
             if (assistant.stop === 'error' || assistant.stop === 'aborted') {
-                await emit({ type: 'turn_end', message: assistant, toolResults: [] });
-                stop = assistant.stop; error = assistant.error || null;
+                // A turn that ended badly may still name tool calls: each gets an error result (none of them runs), so
+                // the saved history stays valid to resume.
+                const ended = Array.isArray(assistant.tool_calls) && assistant.tool_calls.length ? await failEnded(assistant) : [];
+                for (const r of ended) { thread.push(r); added.push(r); }
+                await emit({ type: 'turn_end', message: assistant, toolResults: ended });
+                stop = skipped || assistant.stop; error = assistant.error || null;
                 break outer;
             }
 
@@ -227,6 +233,17 @@ async function runLoop(o = {}) {
             messages.push(await finish(done));
         }
         return { messages, terminate: false };
+    }
+
+    async function failEnded(assistant) {
+        const why = assistant.stop === 'aborted' ? 'the turn was stopped' : 'the model ended its turn with an error';
+        const messages = [];
+        for (const call of assistant.tool_calls) {
+            await emit({ type: 'tool_start', toolCall: call });
+            const done = { toolCall: call, ...errorResult(`The tool call "${call.name}" was not run: ${why}.`) };
+            messages.push(await finish(done));
+        }
+        return messages;
     }
 
     // Cancellation pairing follows earendil-works/pi (MIT), commit
@@ -355,9 +372,17 @@ function left(budget, totals) {
 }
 
 /** One turn of the model, streamed into message_update events; a throw becomes stop: 'error' (or 'aborted'). */
-async function callModel(model, request, emit) {
+async function callModel(model, request, emit, interruption = () => null) {
     const message = { role: 'assistant', text: '', thinking: '', tool_calls: [], at: now() };
     await emit({ type: 'message_start', message: { ...message } });
+    // A listener of message_start can take long enough for the deadline to pass or the run to be stopped: the model is
+    // then never asked, and the started message ends as aborted.
+    const why = interruption();
+    if (why) {
+        const out = { role: 'assistant', at: message.at, text: '', stop: 'aborted', error: why === 'deadline' ? 'The run deadline was reached.' : 'Stopped.' };
+        await emit({ type: 'message_end', message: out });
+        return { ...out, interrupted: why };
+    }
     let turn;
     try {
         turn = await model.complete({

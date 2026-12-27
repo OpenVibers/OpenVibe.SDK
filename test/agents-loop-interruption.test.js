@@ -53,6 +53,24 @@ run([
         assert.equal(results(out)[0].result, 'first');
         assert.deepEqual(after, ['first']);
     }],
+    ...['aborted', 'error'].map((end) => [`terminal-turn-pairs: a turn that ends ${end} with two tool calls pairs each with an error result and runs none`, async () => {
+        const two = calls.slice(0, 2), executed = [], events = [];
+        const out = await runLoop({ model: { async complete() { return { stop: end, error: end === 'error' ? 'upstream failed' : undefined, tool_calls: two }; } },
+            tools: [{ name: 'work', run: ({ id }) => { executed.push(id); return id; } }], onEvent: (e) => events.push(e),
+        });
+        assert.deepEqual(executed, []);
+        assert.equal(out.stop, end);
+        const tool = results(out);
+        assert.deepEqual(tool.map((m) => m.tool_call_id), two.map((c) => c.id));
+        assert.ok(tool.every((m) => m.is_error));
+        for (const type of ['tool_start', 'tool_end']) assert.deepEqual(events.filter((e) => e.type === type).map((e) => e.toolCall.id), two.map((c) => c.id));
+        assert.deepEqual(events.find((e) => e.type === 'turn_end').toolResults.map((m) => m.tool_call_id), two.map((c) => c.id));
+        const resumed = await runLoop({ messages: JSON.parse(JSON.stringify(out.messages)), model: { async complete({ messages }) {
+            assert.deepEqual(messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id), two.map((c) => c.id));
+            return { text: 'Resumed.' };
+        } } });
+        assert.equal(resumed.stop, 'done');
+    }]),
     ['abort stops awaiting an uncooperative tool and ignores its late updates', async () => {
         const ctl = new AbortController(), events = [];
         let release, started, context;

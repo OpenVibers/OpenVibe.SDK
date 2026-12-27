@@ -67,6 +67,32 @@ run([
         assert.equal(out.stop, 'deadline');
         paired(out, events);
     }],
+    ...['deadline', 'aborted'].map((why) => [`stop-at-message-start: ${why} reached while message_start is handled starts no model request`, async () => {
+        const deadline = future(), ctl = new AbortController(), events = [];
+        let modelCalls = 0;
+        const out = await runLoop({ model: { async complete() { modelCalls++; return { text: 'Done.' }; } },
+            until: { deadline }, signal: ctl.signal, prompts: [{ role: 'user', text: 'Go' }],
+            onEvent: async (e) => {
+                events.push(e);
+                if (e.type === 'message_start' && e.message.role === 'assistant') { await null; if (why === 'deadline') deadline.setTime(0); else ctl.abort(); }
+            },
+        });
+        assert.equal(modelCalls, 0);
+        assert.equal(out.stop, why);
+        assert.equal(out.turns, 0);
+        const assistant = out.messages.find((m) => m.role === 'assistant');
+        assert.equal(assistant.stop, 'aborted');
+        assert.equal('interrupted' in assistant, false);
+        assert.deepEqual(events.filter((e) => e.type.startsWith('message_') && e.message.role === 'assistant').map((e) => e.type), ['message_start', 'message_end']);
+        assert.equal(events.at(-1).type, 'agent_end');
+    }]),
+    ['message_start controls: an untouched deadline and signal still call the model once', async () => {
+        let modelCalls = 0;
+        const out = await runLoop({ model: { async complete() { modelCalls++; return { text: 'Done.' }; } },
+            until: { deadline: future() }, signal: new AbortController().signal, onEvent: async () => { await null; } });
+        assert.equal(modelCalls, 1);
+        assert.equal(out.stop, 'done');
+    }],
     ['a finish hook cannot turn an elapsed deadline into a successful stop', async () => {
         const deadline = future();
         const out = await runLoop({ model: { async complete() { return { text: 'Done.' }; } }, until: { deadline },

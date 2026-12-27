@@ -34,4 +34,35 @@ run([
             assert.deepEqual(seen, ['step:4', `${type}:9`, `${type}:snapshot`, 'step:5', 'end:9']);
         } finally { await srv.close(); }
     }]),
+    ['undelivered-step-not-acked: a step frame without its step keeps the cursor at the last delivered step', async () => {
+        const headers = [];
+        const srv = await stubServer((req, res) => {
+            headers.push(req.headers['last-event-id']);
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            if (headers.length === 1) res.end(frame(4, 'step') + 'id: 5\nevent: step\ndata: {"type":"step"}\n\n' + frame(6, 'step'));
+            else res.end(frame(5, 'step') + frame(6, 'step') + frame(9, 'end'));
+        });
+        try {
+            const client = createAgentsClient(createClient({ baseUrls: { network: srv.url }, token: 'test' }));
+            const steps = [];
+            const done = await client.runs.follow('r1', { after: 3, reconnectDelayMs: 0, onStep: (s) => steps.push(s.seq) });
+            assert.deepEqual(headers, ['3', '4']);
+            assert.deepEqual(steps, [4, 5, 6]);
+            assert.deepEqual(done, { status: null });
+        } finally { await srv.close(); }
+    }],
+    ['a step frame that never carries its step ends in a network error instead of skipping it', async () => {
+        const headers = [];
+        const srv = await stubServer((req, res) => {
+            headers.push(req.headers['last-event-id']);
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end('id: 5\nevent: step\ndata: not json\n\n');
+        });
+        try {
+            const client = createAgentsClient(createClient({ baseUrls: { network: srv.url }, token: 'test' }));
+            await assert.rejects(async () => { for await (const _e of client.runs.events('r1', { after: 4, reconnectDelayMs: 0, maxReconnects: 2 })) { /* none */ } },
+                (err) => err.code === 'sdk.network_error');
+            assert.deepEqual(headers, ['4', '4', '4']);
+        } finally { await srv.close(); }
+    }],
 ]);
