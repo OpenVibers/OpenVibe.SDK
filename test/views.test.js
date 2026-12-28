@@ -55,6 +55,9 @@ const SVG = 'anon_9f2c1e7a4b';
         assert.strictEqual(calls[1].json.events[0].ref.site, 'network');
         await views.counts({ service: 'media', kind: 'vod', id: 42 });
         assert.deepStrictEqual(calls[2].query, { service: 'media', kind: 'vod', id: '42' });
+        await views.counts({ service: 'media', kind: 'vod', id: 42 }, { real: true });
+        assert.deepStrictEqual(calls[3].query, { service: 'media', kind: 'vod', id: '42', real: '1' });
+        calls.splice(3, 1);
         // The bound client reads the same aggregate + retention the standalone functions do (plan-views item 4).
         await views.aggregate({ scope: 'creator', id: 'user_aaa', days: 7, by_day: true, people: true, real: true });
         assert.strictEqual(calls[3].path, '/api/v1/views/aggregate');
@@ -84,6 +87,30 @@ const SVG = 'anon_9f2c1e7a4b';
         await client.views.counts({ service: 'media', kind: 'vod', id: 42 });
         await client.views.aggregate({ scope: 'item', id: '42', days: 7 });
         assert.deepStrictEqual(seen.map((c) => new URL(c.url).origin), Array(4).fill('https://media.test'), 'every client.views call stays on the configured Media');
+    }
+
+    // client.views.counts asks for the real numbers with { real: true }, like the standalone counts(); the client's own
+    // token (the creator's, an admin's or a service's) goes with it, and without real the read stays the public one.
+    {
+        const { createClient } = require('../src/core');
+        const seen = [];
+        const client = createClient({
+            baseUrls: { media: 'https://media.test' }, token: 'creatortoken', retries: 0,
+            fetch: async (url, init) => {
+                seen.push({ url: new URL(String(url)), auth: new Headers(init && init.headers).get('authorization') });
+                return new Response(JSON.stringify({ ref: { service: 'media', kind: 'vod', id: '42' }, counts: { views: 9, peak_concurrent: null, real: { people: 4 } } }), { headers: { 'content-type': 'application/json' } });
+            },
+        });
+        const out = await client.views.counts({ service: 'media', kind: 'vod', id: 42 }, { real: true });
+        assert.deepStrictEqual(out.counts.real, { people: 4 });
+        assert.strictEqual(seen[0].url.pathname, '/api/v1/views/counts');
+        assert.strictEqual(seen[0].url.searchParams.get('real'), '1', 'client.views.counts sends real=1 when asked');
+        assert.strictEqual(seen[0].url.searchParams.get('id'), '42');
+        assert.strictEqual(seen[0].auth, 'Bearer creatortoken');
+        await client.views.counts({ service: 'media', kind: 'vod', id: 42 });
+        assert.strictEqual(seen[1].url.searchParams.has('real'), false, 'no real=1 unless asked');
+        await client.views.counts({ service: 'media', kind: 'vod', id: 42 }, { real: false });
+        assert.strictEqual(seen[2].url.searchParams.has('real'), false);
     }
 
     // Core attach with no baseUrls.media: discovery gives the Media origin; a token never goes to openvibe.media.

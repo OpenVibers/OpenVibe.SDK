@@ -21,7 +21,7 @@
  * fetch. Browser-safe: no Node modules.
  *
  * createViewsClient(client) (an openvibe-sdk/core client, also attached as client.views) runs the same calls over the
- * core transport and the client's Media origin: record() posts up to 20 events, counts(ref) reads one item's counts,
+ * core transport and the client's Media origin: record() posts up to 20 events, counts(ref, { real }) reads one item's counts,
  * aggregate(options) and retention(ref) read the same routes as the standalone functions.
  */
 const { OpenVibeError } = require('./core/errors');
@@ -270,12 +270,18 @@ function createViewsClient(client, { baseUrl } = {}) {
                 json: { events: list.map(eventOf) }, signal, service: 'media',
             });
         },
-        /** One item's counts: the public views and live peak (and the real numbers with a real token, Media's rules). */
-        counts(ref, { signal } = {}) {
+        /**
+         * One item's counts: the public views and live peak. With `real: true` it asks for `counts.real` too (people,
+         * watched, engaged…), which Media answers for this client's token when it is the creator's, an admin's or a
+         * first-party service's (Media's rules); anyone else still gets the public numbers.
+         */
+        counts(ref, { real = false, signal } = {}) {
             const r = refOf(ref);
+            const query = { service: r.service, kind: r.kind, id: r.id };
+            if (real) query.real = '1';
             return client.json({
                 baseUrl: base, path: '/api/v1/views/counts',
-                query: { service: r.service, kind: r.kind, id: r.id }, signal, service: 'media',
+                query, signal, service: 'media',
             });
         },
         /** The same aggregate read as the standalone `aggregate()`, over this client's transport. */
