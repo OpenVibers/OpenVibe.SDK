@@ -1245,10 +1245,12 @@
     "SOURCES": {
       "object": [
         "arbeitnow",
+        "bls-economic-releases",
         "census",
         "coingecko",
         "congress-disclosures",
         "databento-equs-summary",
+        "dol-weekly-claims",
         "hypixel",
         "massive",
         "openfigi",
