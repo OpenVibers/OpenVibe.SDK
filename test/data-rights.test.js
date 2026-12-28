@@ -199,3 +199,17 @@ test('publicAggregate and hideSmallCounts: NaN and Infinity are refused, never p
     assert.deepEqual(r.hideSmallCounts([{ group: 'a', people: '7' }, { group: 'b', people: 5n }, { group: 'c', people: '4' }]).map((g) => g.group),
         ['a', 'b'], 'a COUNT as Postgres returns it (a string or a bigint) is still a count');
 });
+
+test('official US public release records require reviewed rights and attribution', () => {
+    for (const [id, hosts, credit] of [
+        ['bls-economic-releases', ['www.bls.gov'], 'Source: U.S. Bureau of Labor Statistics'],
+        ['dol-weekly-claims', ['www.dol.gov', 'oui.doleta.gov'], 'Source: U.S. Department of Labor'],
+    ]) {
+        assert.deepEqual(r.sourceOf(id).hosts, hosts);
+        for (const use of ['store', 'show', 'pass_on']) assert.equal(r.may(id, use), true, `${id}: ${use}`);
+        assert.equal(r.may(id, 'sell'), false);
+        assert.equal(r.credit(id).text, credit);
+    }
+    assert.equal(r.may('unreviewed-release-feed', 'store'), false);
+    assert.equal(r.may('unreviewed-release-feed', 'pass_on'), false);
+});
