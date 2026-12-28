@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.262.0 — 2026-12-28
+
+- Record public US economic-release data rights (#490)
+
 ## 0.261.0 — 2026-12-27
 
 - exchange.find waits 170 s for its answer, not the client's 60 s default (#486)
