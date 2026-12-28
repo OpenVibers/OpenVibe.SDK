@@ -129,7 +129,8 @@ and `detail`; a network failure is `sdk.network_error`; an aborted `signal` is `
 
 `createViewsClient(client)` (an `openvibe-sdk/core` client) runs the views calls over the core transport (its token,
 retries, deadlines and trace); every `createClient()` carries one as `client.views`.
-`record(events)` posts up to 20 events (more throws), `counts(ref)` reads one item's counts,
+`record(events)` posts up to 20 events (more throws), `counts(ref, { real })` reads one item's counts (`real: true`
+asks for `counts.real` with the client's token, like the standalone `counts()`),
 `aggregate(options)` reads the same aggregate as `aggregate()` (`signal`, `timeoutMs` and `deadlineMs` go to the
 call) and `retention(ref)` reads one item's 20-bucket curve.
 The calls go to the client's own Media origin (`baseUrls.media`, else discovery), so a staging, local or self-hosted

@@ -222,8 +222,8 @@ export const report: {
 export interface ViewsClient {
     /** Record one event or up to 20 at once (a signed-in viewer's token, or an anonymous session id). */
     record(events: ViewEvent | ViewEvent[], options?: { signal?: AbortSignal }): Promise<{ results: ViewResult[] }>;
-    /** One item's numbers. */
-    counts(ref: ViewRef, options?: { signal?: AbortSignal }): Promise<{ ref: ViewRef; counts: ViewCounts }>;
+    /** One item's numbers; `real: true` asks for `counts.real` (given to the creator, an admin or a service). */
+    counts(ref: ViewRef, options?: { real?: boolean; signal?: AbortSignal }): Promise<{ ref: ViewRef; counts: ViewCounts }>;
     /** The same aggregate read as the standalone `aggregate()`, over this client's transport. */
     aggregate(options?: Omit<AggregateOptions, 'token' | 'fetchImpl' | 'baseUrl'> & { timeoutMs?: number; deadlineMs?: number }): Promise<ViewAggregate>;
     /** One item's watch-through curve (20 buckets), over this client's transport. */
