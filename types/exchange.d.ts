@@ -47,7 +47,7 @@ export type ExchangeOptions = {
      */
     findUrl?: string;
     fetchImpl?: typeof fetch;
-    /** Per request, default 60000. */
+    /** Per request, default 60000. exchange.find waits at least 170000: OpenVibe Find answers within 150 s. */
     timeoutMs?: number;
     /** How many times a 429 or a 5xx is retried, default 3. */
     maxRetries?: number;
@@ -422,7 +422,7 @@ export type ExchangeClient = {
      * OpenVibe Find: what a link, a photo or words are about, each fact with its pages. Never retried; it is charged what ran.
      * Off (a TypeError, nothing sent) unless the client was given findUrl, a bare origin. A redirect is not followed, an
      * uncertain outcome is an ExchangeError with retryable: false, and a success that is not an answer is an ExchangeError
-     * (code malformed_response), never null.
+     * (code malformed_response), never null. It waits 170 s for the answer (or the client's longer timeoutMs).
      */
     find: ((input: import('./find').FindRequest, opts?: { signal?: AbortSignal }) => Promise<import('./find').FindAnswer>) & { profiles(opts?: { signal?: AbortSignal }): Promise<import('./find').FindProfiles> };
     images(q: string, opts?: ExchangeSearchOptions): Promise<ExchangeSearchResult>;
