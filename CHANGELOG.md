@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.263.0 — 2026-12-28
+
+- SDK: client.views.counts can ask for people only (#495)
+
 ## 0.262.0 — 2026-12-28
 
 - Record public US economic-release data rights (#490)
