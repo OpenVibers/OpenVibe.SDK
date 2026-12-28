@@ -70,6 +70,12 @@ const SIGNATURE_TOLERANCE_SEC = 300;
 /** The statuses a call is retried on: a refusal is not retried, a busy or broken server is. */
 const RETRY_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const SAFE_METHODS = new Set(['GET', 'HEAD']);
+/**
+ * How long exchange.find waits for its answer. OpenVibe.AI's /v1/find answers within 150 s with what it found by then
+ * (FIND_TIME_MS), its own MCP tool waits 20 s more, and the ingress in front waits 180 s. A find is charged what ran, so
+ * hanging up at the client's 60 s default would leave a charged find with no answer. A longer client timeoutMs is kept.
+ */
+const FIND_TIMEOUT_MS = 170000;
 
 /** Where each call goes. A deployment may point another one at these paths. */
 const DEFAULT_PATHS = {
@@ -406,7 +412,7 @@ function createExchangeClient({
      * again, elsewhere) and an error whose outcome is uncertain says retryable: false. `shape` checks a success's JSON;
      * an answer that fails it is an ExchangeError (malformed_response), never a null typed as the answer.
      */
-    async function call(method, path, { base = exchange, json, query, headers = {}, signal, accept = 'application/json', idempotent = false, bearer = key, paid = false, shape = null } = {}) {
+    async function call(method, path, { base = exchange, json, query, headers = {}, signal, accept = 'application/json', idempotent = false, bearer = key, paid = false, shape = null, deadlineMs = timeoutMs } = {}) {
         const url = `${base}${path}${queryOf(query)}`;
         const send = {
             method,
@@ -419,7 +425,7 @@ function createExchangeClient({
         const fail = (message, init = {}) => new ExchangeError(message, paid && init.status !== 429 && init.status !== 401 ? { ...init, retryable: false } : init);
         let attempt = 0;
         for (;;) {
-            const link = linkedSignal(signal, timeoutMs);
+            const link = linkedSignal(signal, deadlineMs);
             let res;
             try {
                 res = await fetchImpl(url, { ...send, signal: link.signal });
@@ -672,11 +678,12 @@ function createExchangeClient({
     // cost), each entry whole and the receipt Find's own with its profile, so a reader of things[0].name, answer.gaps,
     // answer.receipt.profile or answer.receipt.cost_usd never meets undefined. The body is checkFindInput's plain copy, never
     // the caller's object: the max_cost_usd that was checked is the one JSON writes, whatever getter or prototype gave it.
+    // It waits FIND_TIMEOUT_MS (or the client's longer timeoutMs) for the answer; the free profiles list keeps timeoutMs.
     const isRecord = (d) => d != null && typeof d === 'object' && !Array.isArray(d);
     const findProfiles = (d) => isRecord(d) && Array.isArray(d.data) && Array.isArray(d.types);
     const find = async (input, { signal } = {}) => {
         const base = findServed();
-        return jsonCall('POST', '/v1/find', { base, json: checkFindInput(input), signal, paid: true, shape: isFindAnswer });
+        return jsonCall('POST', '/v1/find', { base, json: checkFindInput(input), signal, paid: true, shape: isFindAnswer, deadlineMs: Math.max(timeoutMs, FIND_TIMEOUT_MS) });
     };
     find.profiles = async ({ signal } = {}) => jsonCall('GET', '/v1/find/profiles', { base: findServed(), signal, shape: findProfiles });
     return {

@@ -137,6 +137,66 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
         await assert.rejects(paid.find({ q: 'boot' }), (err) => err instanceof ExchangeError && err.status === code && err.retryable === true);
         assert.equal(paidCalls.length, 1);
     }
+    // A slow find is waited for: OpenVibe.AI answers a find within 150 s (FIND_TIME_MS) with what it found by then, and
+    // charges what ran. Hanging up at the client's 60 s default would leave a charged find with no answer. The clock is
+    // the client's own timers, fired by hand: no real waiting.
+    const timed = (callIt) => {
+        const timers = [];
+        const realSetTimeout = global.setTimeout;
+        global.setTimeout = (fn, ms) => { const t = { fn, ms, unref() { return t; } }; timers.push(t); return t; };
+        let promise;
+        try { promise = callIt(); } finally { global.setTimeout = realSetTimeout; }
+        return { promise, timers, run: (upTo) => timers.filter((t) => t.ms <= upTo).forEach((t) => t.fn()) };
+    };
+    let answerNow = null;
+    reply = (url, init) => new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+        answerNow = () => resolve(okAnswer());
+    });
+    for (const late of [60000, 150000, 169999]) {
+        paidCalls.length = 0;
+        const slow = timed(() => paid.find({ q: 'sonic timberland boot', depth: 'deep' }));
+        assert.equal(slow.timers.length, 1, 'one deadline for the paid call');
+        slow.run(late);
+        answerNow();
+        assert.deepEqual((await slow.promise).gaps, ['x'], `a find that answers after ${late} ms is waited for`);
+        assert.equal(paidCalls.length, 1);
+    }
+    // At 170 s the client hangs up, once, and says the outcome is uncertain.
+    paidCalls.length = 0;
+    const stuck = timed(() => paid.find({ q: 'boot' }));
+    stuck.run(170000);
+    await assert.rejects(stuck.promise, (err) => err instanceof ExchangeError && err.retryable === false, 'at 170 s the client hangs up');
+    assert.equal(paidCalls.length, 1, 'a find that timed out is not sent again');
+    // Two finds at once each keep their own wait.
+    paidCalls.length = 0;
+    const answers = [];
+    reply = (url, init) => new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+        answers.push(() => resolve(okAnswer()));
+    });
+    const both = timed(() => [paid.find({ q: 'boot' }), paid.find({ q: 'sonic' })]);
+    assert.deepEqual(both.timers.map((t) => t.ms), [170000, 170000]);
+    both.run(169999);
+    answers.forEach((go) => go());
+    assert.equal((await Promise.all(both.promise)).length, 2, 'two finds at once both answer');
+    assert.equal(paidCalls.length, 2);
+    // A client given a longer timeout keeps it for a find; the free profiles list keeps the client's own timeout.
+    reply = (url, init) => new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+        answerNow = () => resolve(okAnswer());
+    });
+    const patient = createExchangeClient({ developerKey: 'test-key', findUrl: 'https://find.example', timeoutMs: 300000, fetchImpl: paidFetch });
+    const longer = timed(() => patient.find({ q: 'boot' }));
+    assert.equal(longer.timers[0].ms, 300000, 'a longer client timeout is kept');
+    longer.run(299999);
+    answerNow();
+    assert.deepEqual((await longer.promise).gaps, ['x']);
+    const noRetry = createExchangeClient({ developerKey: 'test-key', findUrl: 'https://find.example', maxRetries: 0, fetchImpl: paidFetch });
+    const list = timed(() => noRetry.find.profiles());
+    assert.equal(list.timers[0].ms, 60000, 'the profiles list keeps the client timeout');
+    list.run(60000);
+    await assert.rejects(list.promise, (err) => err instanceof ExchangeError);
     // A limit that is no number is refused before anything is sent: JSON would write it as null, which is no limit.
     paidCalls.length = 0;
     reply = okAnswer;
