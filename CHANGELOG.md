@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.261.0 — 2026-12-27
+
+- exchange.find waits 170 s for its answer, not the client's 60 s default (#486)
+
 ## 0.260.0 — 2026-12-27
 
 - Fix agent cancellation, deadline boundaries and stream resume (#482)
