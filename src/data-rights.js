@@ -67,6 +67,22 @@ const SOURCES = Object.freeze({
         says: 'considered public information and may be copied or further distributed … without the SEC’s permission',
         credit: { text: 'Source: SEC EDGAR', href: 'https://www.sec.gov/edgar' },
     }),
+    'bls-economic-releases': entry({
+        name: 'U.S. Bureau of Labor Statistics, published economic schedules and releases', hosts: ['www.bls.gov'],
+        terms: 'https://www.bls.gov/bls/linksite.htm', checked: '2026-12-28',
+        uses: { store: yes, show: yes, pass_on: yes, sell: no },
+        says: 'You are free to use our public domain material without specific permission',
+        credit: { text: 'Source: U.S. Bureau of Labor Statistics', href: 'https://www.bls.gov' },
+        note: 'Only agency-created public aggregate figures and schedules after lawful publication, with attribution. No restricted data, third-party pictures or illustrations, or agency emblem. No paid redistribution in this slice.',
+    }),
+    'dol-weekly-claims': entry({
+        name: 'U.S. Department of Labor, ETA published unemployment insurance weekly claims', hosts: ['www.dol.gov', 'oui.doleta.gov'],
+        terms: 'https://www.dol.gov/general/aboutdol/copyright/', checked: '2026-12-28',
+        uses: { store: yes, show: yes, pass_on: yes, sell: no },
+        says: 'Materials created by the federal government are generally part of the public domain and may be used, reproduced and distributed without permission.',
+        credit: { text: 'Source: U.S. Department of Labor', href: 'https://www.dol.gov' },
+        note: 'Only agency-created public aggregate claims and public schedules, with attribution after lawful publication. No third-party material, seals, logos or implied affiliation/endorsement. No paid redistribution in this slice.',
+    }),
     'congress-disclosures': entry({
         name: 'House and Senate financial disclosures', hosts: ['disclosures-clerk.house.gov', 'efdsearch.senate.gov'], terms: 'https://www.law.cornell.edu/uscode/text/5/13107', checked: '2026-12-07',
         uses: { store: yes, show: yes, pass_on: yes, sell: no },
