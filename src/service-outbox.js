@@ -31,7 +31,7 @@ const { DEFAULT_RECEIPT_RETENTION_MS, createReceiptPruner, isDrill } = require('
 
 function createServiceOutbox({
     db, source, eventsUrl = null, networkInternalUrl = 'http://127.0.0.1:4000', clientId = null, clientSecret = null,
-    table = 'event_outbox', intervalMs, now, fetch: fetchImpl, log = console, eventTypes = null, validate = null,
+    table = 'event_outbox', intervalMs, idleMaxMs, now, fetch: fetchImpl, log = console, eventTypes = null, validate = null,
     autoDiscover, moderationOwnerSubject = true, pruneAfterMs = 7 * 24 * 60 * 60 * 1000,
     receiptPruneAfterMs = DEFAULT_RECEIPT_RETENTION_MS,
 } = {}) {
@@ -55,7 +55,7 @@ function createServiceOutbox({
     const tag = `[${source.charAt(0).toUpperCase()}${source.slice(1)}]`;
     let lastError = null;
     const outbox = createPgOutbox(db, {
-        events, table, ...(intervalMs ? { intervalMs } : {}), ...(now ? { now } : {}),
+        events, table, ...(intervalMs ? { intervalMs } : {}), ...(idleMaxMs ? { idleMaxMs } : {}), ...(now ? { now } : {}),
         onError: (err) => {
             const msg = err && err.message;
             if (msg !== lastError) (log.warn || log.log).call(log, `${tag} event publish failed (will retry): ${msg}`);

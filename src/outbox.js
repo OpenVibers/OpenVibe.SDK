@@ -27,6 +27,7 @@ const { receiptIndexSql, steadyNow } = require('./receipt-prune');
 const TRACEPARENT_RE = /^00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/;
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RETRYABLE_4XX = new Set([401, 408, 409, 425, 429]);
+const MAX_TIMER_MS = 2 ** 31 - 1;   // the longest delay setTimeout keeps
 
 // Only Events refusing the envelope is permanent. A failure to get a token (no grant yet, Network
 // restarting) says nothing about the event, so it is always retried.
@@ -122,6 +123,11 @@ function createPgOutbox(db, {
     backoffMs = [1000, 5000, 30000, 120000, 600000], now = () => Date.now(), onError = null,
     // How long pending() and rejected() keep their count: 30 s in production (NODE_ENV), every call counts elsewhere.
     countsCacheMs = process.env.NODE_ENV === 'production' ? 30000 : 0,
+    // The longest wait between looks that find nothing. Off (intervalMs) by default: every look comes intervalMs after
+    // the last, as before. Set higher, each empty look doubles the wait up to idleMaxMs, and anything found, kick(), a
+    // commit that enqueued a row through this outbox and a retry coming due bring it back to intervalMs. An empty
+    // look every 2 s was the most expensive statement on production's database (Run, 1.8 million runs 11-18 to 12-30).
+    idleMaxMs = intervalMs,
 } = {}) {
     if (!db || typeof db.query !== 'function' || typeof db.tx !== 'function') throw new TypeError('an openvibe-sdk/db handle is required');
     if (!events || typeof events.publish !== 'function' || typeof events.prepare !== 'function') {
@@ -129,6 +135,15 @@ function createPgOutbox(db, {
     }
     if (!TABLE_RE.test(table)) throw new TypeError('bad outbox table name');
     let timer = null; let running = false;
+    // Node runs a timer longer than 2^31-1 ms after 1 ms: an idleMaxMs past it (Infinity, "only when woken") would turn
+    // a long-idle relay into a look every millisecond, so the wait stops there.
+    const longest = Math.min(idleMaxMs, MAX_TIMER_MS);
+    const idles = longest > intervalMs;
+    let wait = intervalMs;          // the wait after the last look: intervalMs, or longer after empty looks
+    let retryAt = Infinity;         // the soonest a row this relay put back may be tried again
+    let wakes = 0;                  // commits that wrote a row: a look already under way may have missed them
+    // A commit that wrote a row: if the relay waits longer than intervalMs, look now (else the next look is close).
+    const wake = () => { wakes += 1; if (running && wait > intervalMs) { wait = intervalMs; schedule(0); } };
     const backoff = (attempts) => backoffMs[Math.min(attempts, backoffMs.length - 1)];
     // A 429 (Events' per-actor limit) pauses the whole relay until the limit's window reopens (its
     // retry_after_seconds, else a minute): every row it would claim next is under the same limit, so a burst (a
@@ -144,6 +159,7 @@ function createPgOutbox(db, {
         const m = traceparent && TRACEPARENT_RE.exec(traceparent);
         const env = events.prepare(envelope, { traceId: m ? m[1] : undefined, now: now() });
         await t.query(`INSERT INTO ${table} (event_id, envelope, traceparent, created_at) VALUES ($1, $2, $3, $4)`, [env.event_id, JSON.stringify(env), m ? traceparent : null, now()]);
+        if (idles && typeof t.afterCommit === 'function') t.afterCommit(wake);
         return env;
     }
 
@@ -160,7 +176,11 @@ function createPgOutbox(db, {
     async function markFailure(row, err) {
         const message = String((err && err.message) || err).slice(0, 500);
         if (isPermanent(err)) await db.query(`UPDATE ${table} SET rejected_at = $1, attempts = attempts + 1, last_error = $2 WHERE id = $3`, [now(), message, row.id]);
-        else await db.query(`UPDATE ${table} SET attempts = attempts + 1, next_attempt_at = $1, last_error = $2 WHERE id = $3`, [now() + backoff(row.attempts), message, row.id]);
+        else {
+            const at = now() + backoff(row.attempts);
+            await db.query(`UPDATE ${table} SET attempts = attempts + 1, next_attempt_at = $1, last_error = $2 WHERE id = $3`, [at, message, row.id]);
+            retryAt = Math.min(retryAt, at);
+        }
         if (onError) { try { onError(err, row); } catch { /* reporting must not break the relay */ } }
     }
 
@@ -188,16 +208,27 @@ function createPgOutbox(db, {
 
     async function doFlush() {
         const total = { sent: 0, failed: 0, rejected: 0 };
+        // A retry that is due is covered by this look once its claim answers: a claim that fails (a dropped connection)
+        // leaves it due, so the next look still comes after intervalMs.
+        let due = now() >= retryAt;
+        let looked = false; let found = false; const seen = wakes;
         for (;;) {
             if (now() < pausedUntil) break;
+            looked = true;
             const rows = await claim();
+            if (due) { retryAt = Infinity; due = false; }
             if (!rows.length) break;
+            found = true;
             const s = await publishRows(rows);
             total.sent += s.sent; total.failed += s.failed; total.rejected += s.rejected;
             if (s.failed || rows.length < batchSize) break;
         }
+        // A paused relay asked nothing, so its wait stays as it was.
+        if (looked) wait = found || !idles || wakes !== seen ? intervalMs : Math.min(longest, wait * 2);
         return total;
     }
+    /** The wait before the next look: the current wait, but never past a retry this relay set (nor under intervalMs). */
+    const nextWait = () => Math.max(intervalMs, Math.min(wait, retryAt - now()));
     const flush = serialFlush(doFlush);
     // The relay's timers run in the async context the outbox was made in (a service's boot), never the caller's.
     // kick() is often called inside a transaction that stays open (an inbox handler that goes on fanning out): a
@@ -212,7 +243,7 @@ function createPgOutbox(db, {
         timer = home.runInAsyncScope(() => setTimeout(async () => {
             timer = null;
             try { await flush(); } catch (err) { if (onError) { try { onError(err); } catch { /* ignore */ } } }
-            schedule(intervalMs);
+            schedule(nextWait());
         }, ms));
         if (timer.unref) timer.unref();
     }
@@ -223,7 +254,7 @@ function createPgOutbox(db, {
         enqueue, flush,
         start() { if (!running) { running = true; schedule(0); } },
         stop() { running = false; clearTimeout(timer); timer = null; return flush.idle(); },
-        kick() { schedule(0); },
+        kick() { wait = intervalMs; schedule(0); },
         pending: keptCount(() => db.value(`SELECT count(*) FROM ${table} WHERE sent_at IS NULL AND rejected_at IS NULL`), countsCacheMs, now),
         rejected: keptCount(() => db.value(`SELECT count(*) FROM ${table} WHERE rejected_at IS NOT NULL`), countsCacheMs, now),
         prune: (olderThanMs = 7 * 24 * 60 * 60 * 1000) => db.exec(`DELETE FROM ${table} WHERE sent_at IS NOT NULL AND sent_at < $1`, [now() - olderThanMs]),

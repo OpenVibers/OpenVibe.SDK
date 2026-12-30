@@ -22,6 +22,24 @@ const make = (db, p, over = {}) => createServiceOutbox({
 });
 
 run([
+    ['idleMaxMs reaches the relay: an idle outbox waits long, and emit in the change\'s transaction wakes it on commit', async () => {
+        const db = await open(); const p = platform();
+        try {
+            let looks = 0;
+            const watched = new Proxy(db, { get(target, key) { const v = target[key]; if (key === 'many') return (...a) => { looks += 1; return v.apply(target, a); }; return typeof v === 'function' ? v.bind(target) : v; } });
+            const out = make(watched, p, { intervalMs: 20, idleMaxMs: 5000 });
+            out.start();
+            await new Promise((r) => setTimeout(r, 1300));   // empty looks at 0, 20, 60, 140, 300, 620, 1260: the next is at 2540
+            assert.ok(looks <= 10, `an empty outbox was asked ${looks} times in 1.3 s`);
+            const committed = Date.now();
+            await db.tx(async () => { await db.exec(sql`INSERT INTO changes (id) VALUES (9)`); await out.emit({ event_type: 'trade.observation.created', actor, subject }); });
+            while (p.state.events.length < 1 && Date.now() - committed < 2000) await new Promise((r) => setTimeout(r, 10));
+            const took = Date.now() - committed;
+            await out.stop();
+            assert.equal(p.state.events.length, 1);
+            assert.ok(took < 500, `published ${took} ms after the commit`);
+        } finally { await db.close(); }
+    }],
     ['emit joins the change\'s transaction: a rollback leaves nothing, a commit publishes once', async () => {
         const db = await open(); const p = platform();
         try {

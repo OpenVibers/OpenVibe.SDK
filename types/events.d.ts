@@ -141,6 +141,8 @@ export declare function createPgOutbox(db: import('./db').Db, opts: {
     events: Pick<EventsClient, 'publish' | 'prepare'>;
     table?: string; batchSize?: number; intervalMs?: number; leaseMs?: number; backoffMs?: number[];
     now?: () => number; onError?: (err: unknown, row?: unknown) => void;
+    /** Longest wait between empty looks (default intervalMs: off). Each empty look doubles the wait up to this; a find, kick(), a commit through enqueue or a retry coming due resets it. */
+    idleMaxMs?: number;
 }): PgOutbox;
 export interface PgInbox {
     schema(): string;
@@ -162,6 +164,8 @@ export interface ServiceOutboxOptions {
     clientSecret?: string | null;
     table?: string;
     intervalMs?: number;
+    /** Longest wait between empty looks (default intervalMs: off); see createPgOutbox. */
+    idleMaxMs?: number;
     now?: () => number;
     fetch?: import('./core').FetchLike;
     log?: Pick<Console, 'warn' | 'log'>;
