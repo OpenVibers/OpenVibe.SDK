@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.265.0 — 2026-12-30
+
+- events: an empty outbox rests by default (idleMaxMs 5000; 0 is off) (#502)
+
 ## 0.264.0 — 2026-12-30
 
 - events: an empty outbox waits longer between looks (idleMaxMs, off by default) (#500)
