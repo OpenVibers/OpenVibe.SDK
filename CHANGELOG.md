@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.264.0 — 2026-12-30
+
+- events: an empty outbox waits longer between looks (idleMaxMs, off by default) (#500)
+
 ## 0.263.0 — 2026-12-28
 
 - SDK: client.views.counts can ask for people only (#495)
