@@ -55,7 +55,7 @@ function createServiceOutbox({
     const tag = `[${source.charAt(0).toUpperCase()}${source.slice(1)}]`;
     let lastError = null;
     const outbox = createPgOutbox(db, {
-        events, table, ...(intervalMs ? { intervalMs } : {}), ...(idleMaxMs ? { idleMaxMs } : {}), ...(now ? { now } : {}),
+        events, table, ...(intervalMs ? { intervalMs } : {}), ...(idleMaxMs != null && !Number.isNaN(idleMaxMs) ? { idleMaxMs } : {}), ...(now ? { now } : {}),
         onError: (err) => {
             const msg = err && err.message;
             if (msg !== lastError) (log.warn || log.log).call(log, `${tag} event publish failed (will retry): ${msg}`);

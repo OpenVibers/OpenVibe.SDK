@@ -133,6 +133,8 @@ export interface PgOutbox {
     start(): void;
     stop(): Promise<unknown>;
     kick(): void;
+    /** A row this process committed past enqueue: look now if the outbox rests (after empty looks), else keep the pace. */
+    wake(): void;
     pending(): Promise<number | null>;
     rejected(): Promise<number | null>;
     prune(olderThanMs?: number): Promise<number>;
@@ -141,7 +143,7 @@ export declare function createPgOutbox(db: import('./db').Db, opts: {
     events: Pick<EventsClient, 'publish' | 'prepare'>;
     table?: string; batchSize?: number; intervalMs?: number; leaseMs?: number; backoffMs?: number[];
     now?: () => number; onError?: (err: unknown, row?: unknown) => void;
-    /** Longest wait between empty looks (default intervalMs: off). Each empty look doubles the wait up to this; a find, kick(), a commit through enqueue or a retry coming due resets it. */
+    /** Longest wait between empty looks (default 5000 ms; 0 is off: every look intervalMs after the last). Each empty look doubles the wait up to this; a find, kick(), a commit through enqueue or a retry coming due resets it. A row another process writes is seen within it. */
     idleMaxMs?: number;
 }): PgOutbox;
 export interface PgInbox {
@@ -164,7 +166,7 @@ export interface ServiceOutboxOptions {
     clientSecret?: string | null;
     table?: string;
     intervalMs?: number;
-    /** Longest wait between empty looks (default intervalMs: off); see createPgOutbox. */
+    /** Longest wait between empty looks (default 5000 ms; 0 is off); see createPgOutbox. */
     idleMaxMs?: number;
     now?: () => number;
     fetch?: import('./core').FetchLike;

@@ -68,4 +68,25 @@ async function waitFor(fn, { timeoutMs = 3000, stepMs = 10 } = {}) {
     }
 }
 
-module.exports = { stubServer, send, problem, run, sleep, waitFor };
+/**
+ * The relay's own timers, held instead of run: delays lists every wait it asked for, fire() runs the one it holds and
+ * resolves when its look is done. Every other setTimeout (PGlite, the mock platform) is the real one.
+ */
+function relayTimers() {
+    const realSet = global.setTimeout; const realClear = global.clearTimeout;
+    const delays = []; let held = null;
+    global.setTimeout = function (fn, ms, ...args) {
+        if (!/[\\/]src[\\/]outbox\.js:/.test(String(new Error().stack).split('\n')[2] || '')) return realSet(fn, ms, ...args);
+        const h = { fn, ms, unref() { return h; }, relay: true };
+        delays.push(ms); held = h;
+        return h;
+    };
+    global.clearTimeout = function (h) { if (h && h.relay) { if (held === h) held = null; return; } return realClear(h); };
+    return {
+        delays,
+        async fire() { const h = held; held = null; if (!h) throw new Error('the relay holds no timer'); await h.fn(); return delays[delays.length - 1]; },
+        restore() { global.setTimeout = realSet; global.clearTimeout = realClear; },
+    };
+}
+
+module.exports = { stubServer, send, problem, run, sleep, waitFor, relayTimers };
