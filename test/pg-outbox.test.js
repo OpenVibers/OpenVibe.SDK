@@ -67,6 +67,77 @@ function cases(label, open) {
                 assert.match(plan, /event_outbox_rejected/, 'the rejected count is an index-only scan of the partial index');
             } finally { await done(); }
         }],
+        [`${label}: the claim reads the waiting rows from outboxSchema's _due index, not 300,000 sent ones`, async () => {
+            const { db, done } = await open();
+            try {
+                const { events } = eventsClient();
+                const asked = [];
+                const watched = new Proxy(db, {
+                    get(target, key) {
+                        if (key === 'many') return (text, values) => { asked.push([text, values]); return target.many(text, values); };
+                        const v = target[key];
+                        return typeof v === 'function' ? v.bind(target) : v;
+                    },
+                });
+                // Like production (12-30): many sent rows, a few waiting.
+                await db.query(`INSERT INTO event_outbox (event_id, envelope, created_at, sent_at)
+                    SELECT 'evt_s' || n, jsonb_build_object('n', n), n, n FROM generate_series(1, 300000) n`);
+                await db.query(`INSERT INTO event_outbox (event_id, envelope, created_at) SELECT 'evt_w' || n, '{}'::jsonb, n FROM generate_series(1, 3) n`);
+                await db.query('ANALYZE event_outbox');
+                const outbox = createPgOutbox(watched, { events, now: () => 1_000_000 });
+                await outbox.flush().catch(() => {});   // the rows are not envelopes: only the claim matters here
+                const [text, values] = asked.find(([q]) => /^UPDATE event_outbox SET next_attempt_at/.test(q));
+                await db.query('BEGIN');
+                const plan = (await db.many(`EXPLAIN ${text}`, values)).map((r) => Object.values(r)[0]).join('\n');
+                await db.query('ROLLBACK');
+                assert.match(plan, /event_outbox_due/, plan);
+                assert.doesNotMatch(plan, /Seq Scan/, plan);
+            } finally { await done(); }
+        }],
+        [`${label}: idleMaxMs: empty looks wait longer and longer; a commit through enqueue looks at once`, async () => {
+            const { db, done } = await open();
+            try {
+                const { platform, events } = eventsClient();
+                let looks = 0;
+                const watched = new Proxy(db, {
+                    get(target, key) {
+                        if (key === 'many') return (...args) => { looks += 1; return target.many(...args); };
+                        const v = target[key];
+                        return typeof v === 'function' ? v.bind(target) : v;
+                    },
+                });
+                const outbox = createPgOutbox(watched, { events, intervalMs: 20, idleMaxMs: 5000 });
+                outbox.start();
+                await new Promise((r) => setTimeout(r, 1500));
+                // Every 20 ms that is 50 or more looks; doubling from 20 ms it is 0, 20, 60, 140, 300, 620, 1260: seven.
+                assert.ok(looks <= 10, `an empty outbox was asked ${looks} times in 1.5 s`);
+                const committed = Date.now();
+                await db.tx((t) => outbox.enqueue(t, { event_type: 'live.stream.started', actor, subject }));
+                while (platform.state.events.length < 1 && Date.now() - committed < 2000) await new Promise((r) => setTimeout(r, 10));
+                const took = Date.now() - committed;
+                assert.equal(platform.state.events.length, 1, 'the event went out');
+                assert.ok(took < 500, `the commit woke the relay (${took} ms; the next empty look was over a second away)`);
+                await outbox.stop();
+            } finally { await done(); }
+        }],
+        [`${label}: idleMaxMs: a retry this relay set is tried when it comes due, not a long wait later`, async () => {
+            const { db, done } = await open();
+            try {
+                const { platform, events } = eventsClient();
+                let fail = true; let failedAt = 0;
+                const flaky = { prepare: events.prepare, publish: (...a) => { if (fail) { fail = false; failedAt = Date.now(); return Promise.reject(Object.assign(new Error('down'), { status: 503 })); } return events.publish(...a); } };
+                const outbox = createPgOutbox(db, { events: flaky, intervalMs: 20, idleMaxMs: 5000, backoffMs: [700] });
+                await db.tx((t) => outbox.enqueue(t, { event_type: 'live.stream.started', actor, subject }));
+                outbox.start();
+                const deadline = Date.now() + 3000;
+                while (platform.state.events.length < 1 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+                await outbox.stop();
+                assert.equal(platform.state.events.length, 1, 'the retry went out');
+                const took = Date.now() - failedAt;
+                // Doubling alone looks at 20, 60, 140, 300, 620 (not due yet), then 1260 ms after the failure.
+                assert.ok(took >= 650 && took < 1000, `retried ${took} ms after the failure (backoff 700 ms)`);
+            } finally { await done(); }
+        }],
         [`${label}: a kick() from inside a transaction never hands the relay that transaction`, async () => {
             const { db, done } = await open();
             try {
