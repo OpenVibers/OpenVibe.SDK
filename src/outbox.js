@@ -28,6 +28,13 @@ const TRACEPARENT_RE = /^00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/;
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RETRYABLE_4XX = new Set([401, 408, 409, 425, 429]);
 const MAX_TIMER_MS = 2 ** 31 - 1;   // the longest delay setTimeout keeps
+// An idle relay's longest wait by default. A row this process commits through enqueue wakes the relay at once; a row
+// written by another process (a second process on the table, an operator script) is seen within this long. No
+// LISTEN/NOTIFY: LISTEN needs a session of its own, and DATABASE_URL goes through PgBouncer in transaction mode,
+// which keeps none (openvibe-sdk/db: no LISTEN there); the cap is what holds for those writers. A writer elsewhere
+// whose events must not wait (OpenRestream's ingest workers write openre.session.started, relayed by its coordinator)
+// sets idleMaxMs: 0.
+const IDLE_MAX_MS = 5000;
 
 // Only Events refusing the envelope is permanent. A failure to get a token (no grant yet, Network
 // restarting) says nothing about the event, so it is always retried.
@@ -123,11 +130,12 @@ function createPgOutbox(db, {
     backoffMs = [1000, 5000, 30000, 120000, 600000], now = () => Date.now(), onError = null,
     // How long pending() and rejected() keep their count: 30 s in production (NODE_ENV), every call counts elsewhere.
     countsCacheMs = process.env.NODE_ENV === 'production' ? 30000 : 0,
-    // The longest wait between looks that find nothing. Off (intervalMs) by default: every look comes intervalMs after
-    // the last, as before. Set higher, each empty look doubles the wait up to idleMaxMs, and anything found, kick(), a
-    // commit that enqueued a row through this outbox and a retry coming due bring it back to intervalMs. An empty
-    // look every 2 s was the most expensive statement on production's database (Run, 1.8 million runs 11-18 to 12-30).
-    idleMaxMs = intervalMs,
+    // The longest wait between looks that find nothing: IDLE_MAX_MS (5 s) unless set. Each empty look doubles the wait
+    // up to it; a look that finds rows, kick(), a commit that enqueued a row through this outbox and a retry coming due
+    // bring it back to intervalMs. idleMaxMs: 0 (or anything not above intervalMs) is off: every look comes intervalMs
+    // after the last. An empty look every 1-2 s was the most expensive statement on production's database (Run, 1.8
+    // million runs 11-18 to 12-30, 38 ms each), and about sixty outboxes asked it all day.
+    idleMaxMs = Math.max(intervalMs, IDLE_MAX_MS),
 } = {}) {
     if (!db || typeof db.query !== 'function' || typeof db.tx !== 'function') throw new TypeError('an openvibe-sdk/db handle is required');
     if (!events || typeof events.publish !== 'function' || typeof events.prepare !== 'function') {
@@ -252,7 +260,7 @@ function createPgOutbox(db, {
         /** Create the table where the handle may (tests, PGlite); services put schema() in a migration. */
         ensureSchema: () => db.query(outboxSchema(table)),
         enqueue, flush,
-        start() { if (!running) { running = true; schedule(0); } },
+        start() { if (!running) { running = true; wait = intervalMs; schedule(0); } },   // the first look is at once
         stop() { running = false; clearTimeout(timer); timer = null; return flush.idle(); },
         kick() { wait = intervalMs; schedule(0); },
         pending: keptCount(() => db.value(`SELECT count(*) FROM ${table} WHERE sent_at IS NULL AND rejected_at IS NULL`), countsCacheMs, now),

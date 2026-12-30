@@ -7,7 +7,7 @@
  * PgBouncer when OV_TEST_PG_URL is set.
  */
 const assert = require('node:assert/strict');
-const { run } = require('./helpers');
+const { run, relayTimers } = require('./helpers');
 const { createClient } = require('../src/core');
 const { createServiceTokenClient } = require('../src/auth');
 const { createEventsClient, createPgOutbox, createPgInbox, outboxSchema, inboxSchema } = require('../src/events');
@@ -22,27 +22,6 @@ function eventsClient() {
     const tokens = createServiceTokenClient({ clientId: 'live', clientSecret: 'live-secret', fetch: platform.fetch });
     const client = createClient({ fetch: platform.fetch, tokenProvider: tokens, retries: 0 });
     return { platform, events: createEventsClient(client, { source: 'live' }) };
-}
-
-/**
- * The relay's own timers, held instead of run: delays lists every wait it asked for, fire() runs the one it holds and
- * resolves when its look is done. Every other setTimeout (PGlite, the mock platform) is the real one.
- */
-function relayTimers() {
-    const realSet = global.setTimeout; const realClear = global.clearTimeout;
-    const delays = []; let held = null;
-    global.setTimeout = function (fn, ms, ...args) {
-        if (!/[\\/]src[\\/]outbox\.js:/.test(String(new Error().stack).split('\n')[2] || '')) return realSet(fn, ms, ...args);
-        const h = { fn, ms, unref() { return h; }, relay: true };
-        delays.push(ms); held = h;
-        return h;
-    };
-    global.clearTimeout = function (h) { if (h && h.relay) { if (held === h) held = null; return; } return realClear(h); };
-    return {
-        delays,
-        async fire() { const h = held; held = null; assert.ok(h, 'the relay holds a timer'); await h.fn(); return delays[delays.length - 1]; },
-        restore() { global.setTimeout = realSet; global.clearTimeout = realClear; },
-    };
 }
 
 function cases(label, open) {
