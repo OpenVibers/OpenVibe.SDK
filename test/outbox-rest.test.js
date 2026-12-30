@@ -11,6 +11,7 @@ const { createServiceTokenClient } = require('../src/auth');
 const { createEventsClient, createPgOutbox, createServiceOutbox, outboxSchema } = require('../src/events');
 const { createMockPlatform } = require('../src/testing');
 const { createDb } = require('../src/db');
+const { createUsageReporter } = require('../src/usage');
 
 const actor = { type: 'service', id: 'live' };
 const subject = { type: 'stream', id: '12', revision: 1 };
@@ -135,6 +136,37 @@ run([
             assert.deepEqual(tried, [0, 1000, 6000, 36000, 156000]);
             assert.ok(clock.looks.length < 70, `${clock.looks.length} looks in 200 s (200 at the steady pace)`);
             assert.ok(timers.delays.every((ms) => ms <= 5000));
+        } finally { timers.restore(); await db.close(); }
+    }],
+    ['a rested usage reporter sends a reading recorded in this process at once, not up to 5 s later (its tick is 2 s)', async () => {
+        const db = createDb({ pglite: true });
+        await db.query(outboxSchema('usage_outbox'));
+        const timers = relayTimers();
+        try {
+            const clock = onClock(timers);
+            const posted = [];
+            const fetchImpl = async (url, init) => { posted.push(JSON.parse(init.body).idempotency_key); return { ok: true, status: 201 }; };
+            const reporter = createUsageReporter({
+                db, service: 'run', source: 'run.jobs', billingUrl: 'https://billing.openvibe.network',
+                tokenClient: { getToken: async () => 'token' }, fetchImpl, now: () => clock.now, log: { warn() {} },
+            });
+            reporter.start();
+            await clock.rest();
+            assert.equal(lastWait(timers), 5000, 'the reporter rests');
+            const reading = (n) => reporter.sample({ idempotency_key: reporter.key('job', 'j1', n), operation: 'function.invoke', quantity: 1, unit: 's' });
+
+            await db.tx(async (t) => { await reporter.record(t, reading(1)); throw new Error('rolled back'); }).catch(() => {});
+            assert.equal(lastWait(timers), 5000, 'a reading rolled back does not wake it');
+
+            await db.tx((t) => reporter.record(t, reading(1)));
+            assert.equal(lastWait(timers), 0, 'the commit looks at once');
+            await clock.look();
+            assert.deepEqual(posted, ['run:job:j1:1']);
+
+            await clock.rest();
+            await db.tx((t) => reporter.record(t, reading(1)));
+            assert.equal(lastWait(timers), 5000, 'a replayed reading (nothing written) does not wake it');
+            await reporter.stop();
         } finally { timers.restore(); await db.close(); }
     }],
     ['createServiceOutbox: rests by default, and idleMaxMs: 0 reaches the relay (it is off)', async () => {

@@ -133,6 +133,8 @@ export interface PgOutbox {
     start(): void;
     stop(): Promise<unknown>;
     kick(): void;
+    /** A row this process committed past enqueue: look now if the outbox rests (after empty looks), else keep the pace. */
+    wake(): void;
     pending(): Promise<number | null>;
     rejected(): Promise<number | null>;
     prune(olderThanMs?: number): Promise<number>;

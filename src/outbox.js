@@ -263,6 +263,8 @@ function createPgOutbox(db, {
         start() { if (!running) { running = true; wait = intervalMs; schedule(0); } },   // the first look is at once
         stop() { running = false; clearTimeout(timer); timer = null; return flush.idle(); },
         kick() { wait = intervalMs; schedule(0); },
+        /** A row this process committed past enqueue (its own INSERT, the usage reporter): look now if the outbox rests. */
+        wake,
         pending: keptCount(() => db.value(`SELECT count(*) FROM ${table} WHERE sent_at IS NULL AND rejected_at IS NULL`), countsCacheMs, now),
         rejected: keptCount(() => db.value(`SELECT count(*) FROM ${table} WHERE rejected_at IS NOT NULL`), countsCacheMs, now),
         prune: (olderThanMs = 7 * 24 * 60 * 60 * 1000) => db.exec(`DELETE FROM ${table} WHERE sent_at IS NOT NULL AND sent_at < $1`, [now() - olderThanMs]),

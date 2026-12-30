@@ -162,6 +162,8 @@ function createUsageReporter({
         }
         const n = await t.exec(`INSERT INTO ${table} (event_id, envelope, created_at) VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING`,
             [reading.idempotency_key, JSON.stringify(reading), now()]);
+        // A resting relay (createPgOutbox's idleMaxMs) looks again once this commits, as enqueue does for events.
+        if (n > 0 && relay && typeof t.afterCommit === 'function') t.afterCommit(relay.wake);
         return n > 0;
     }
 
