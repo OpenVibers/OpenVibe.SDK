@@ -27,6 +27,7 @@ const { receiptIndexSql, steadyNow } = require('./receipt-prune');
 const TRACEPARENT_RE = /^00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/;
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RETRYABLE_4XX = new Set([401, 408, 409, 425, 429]);
+const MAX_TIMER_MS = 2 ** 31 - 1;   // the longest delay setTimeout keeps
 
 // Only Events refusing the envelope is permanent. A failure to get a token (no grant yet, Network
 // restarting) says nothing about the event, so it is always retried.
@@ -134,7 +135,10 @@ function createPgOutbox(db, {
     }
     if (!TABLE_RE.test(table)) throw new TypeError('bad outbox table name');
     let timer = null; let running = false;
-    const idles = idleMaxMs > intervalMs;
+    // Node runs a timer longer than 2^31-1 ms after 1 ms: an idleMaxMs past it (Infinity, "only when woken") would turn
+    // a long-idle relay into a look every millisecond, so the wait stops there.
+    const longest = Math.min(idleMaxMs, MAX_TIMER_MS);
+    const idles = longest > intervalMs;
     let wait = intervalMs;          // the wait after the last look: intervalMs, or longer after empty looks
     let retryAt = Infinity;         // the soonest a row this relay put back may be tried again
     let wakes = 0;                  // commits that wrote a row: a look already under way may have missed them
@@ -204,12 +208,15 @@ function createPgOutbox(db, {
 
     async function doFlush() {
         const total = { sent: 0, failed: 0, rejected: 0 };
-        if (now() >= retryAt) retryAt = Infinity;   // this look covers it
+        // A retry that is due is covered by this look once its claim answers: a claim that fails (a dropped connection)
+        // leaves it due, so the next look still comes after intervalMs.
+        let due = now() >= retryAt;
         let looked = false; let found = false; const seen = wakes;
         for (;;) {
             if (now() < pausedUntil) break;
             looked = true;
             const rows = await claim();
+            if (due) { retryAt = Infinity; due = false; }
             if (!rows.length) break;
             found = true;
             const s = await publishRows(rows);
@@ -217,7 +224,7 @@ function createPgOutbox(db, {
             if (s.failed || rows.length < batchSize) break;
         }
         // A paused relay asked nothing, so its wait stays as it was.
-        if (looked) wait = found || !idles || wakes !== seen ? intervalMs : Math.min(idleMaxMs, wait * 2);
+        if (looked) wait = found || !idles || wakes !== seen ? intervalMs : Math.min(longest, wait * 2);
         return total;
     }
     /** The wait before the next look: the current wait, but never past a retry this relay set (nor under intervalMs). */

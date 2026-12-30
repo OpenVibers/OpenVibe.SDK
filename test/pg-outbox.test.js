@@ -24,6 +24,27 @@ function eventsClient() {
     return { platform, events: createEventsClient(client, { source: 'live' }) };
 }
 
+/**
+ * The relay's own timers, held instead of run: delays lists every wait it asked for, fire() runs the one it holds and
+ * resolves when its look is done. Every other setTimeout (PGlite, the mock platform) is the real one.
+ */
+function relayTimers() {
+    const realSet = global.setTimeout; const realClear = global.clearTimeout;
+    const delays = []; let held = null;
+    global.setTimeout = function (fn, ms, ...args) {
+        if (!/[\\/]src[\\/]outbox\.js:/.test(String(new Error().stack).split('\n')[2] || '')) return realSet(fn, ms, ...args);
+        const h = { fn, ms, unref() { return h; }, relay: true };
+        delays.push(ms); held = h;
+        return h;
+    };
+    global.clearTimeout = function (h) { if (h && h.relay) { if (held === h) held = null; return; } return realClear(h); };
+    return {
+        delays,
+        async fire() { const h = held; held = null; assert.ok(h, 'the relay holds a timer'); await h.fn(); return delays[delays.length - 1]; },
+        restore() { global.setTimeout = realSet; global.clearTimeout = realClear; },
+    };
+}
+
 function cases(label, open) {
     return [
         [`${label}: pending() and rejected() keep their count for countsCacheMs, shared by callers at the same moment`, async () => {
@@ -137,6 +158,49 @@ function cases(label, open) {
                 // Doubling alone looks at 20, 60, 140, 300, 620 (not due yet), then 1260 ms after the failure.
                 assert.ok(took >= 650 && took < 1000, `retried ${took} ms after the failure (backoff 700 ms)`);
             } finally { await done(); }
+        }],
+        [`${label}: idleMaxMs: Infinity: the wait stops at the longest timer Node keeps, never past it (which Node runs after 1 ms)`, async () => {
+            const { db, done } = await open();
+            const timers = relayTimers();
+            try {
+                const { events } = eventsClient();
+                const outbox = createPgOutbox(db, { events, intervalMs: 1000, idleMaxMs: Infinity });
+                outbox.start();
+                const waits = [];
+                for (let i = 0; i < 30; i++) waits.push(await timers.fire());
+                await outbox.stop();
+                assert.ok(waits.every((ms) => ms <= 2 ** 31 - 1), `a wait above 2^31-1 ms: ${waits.filter((ms) => ms > 2 ** 31 - 1)[0]}`);
+                assert.equal(waits[waits.length - 1], 2 ** 31 - 1, 'an idle relay goes on waiting as long as a timer can');
+            } finally { timers.restore(); await done(); }
+        }],
+        [`${label}: idleMaxMs: a retry coming due whose look fails is looked for again after intervalMs, not after the idle wait`, async () => {
+            const { db, done } = await open();
+            const timers = relayTimers();
+            try {
+                const { platform, events } = eventsClient();
+                let clock = 1_000_000; let failClaim = false; let fail = true;
+                const flaky = { prepare: events.prepare, publish: (...a) => { if (fail) { fail = false; return Promise.reject(Object.assign(new Error('down'), { status: 503 })); } return events.publish(...a); } };
+                const watched = new Proxy(db, {
+                    get(target, key) {
+                        if (key === 'many') return (...a) => { if (failClaim) { failClaim = false; return Promise.reject(new Error('connection terminated')); } return target.many(...a); };
+                        const v = target[key];
+                        return typeof v === 'function' ? v.bind(target) : v;
+                    },
+                });
+                const outbox = createPgOutbox(watched, { events: flaky, intervalMs: 20, idleMaxMs: 5000, backoffMs: [700], now: () => clock, onError: () => {} });
+                await db.tx((t) => outbox.enqueue(t, { event_type: 'live.stream.started', actor, subject }));
+                outbox.start();
+                assert.equal(await timers.fire(), 20, 'the publish failed: the row comes due in 700 ms');
+                let last = 0;
+                for (let i = 0; i < 9; i++) last = await timers.fire();   // empty looks before it is due: the idle wait grows to 5000
+                assert.equal(last, 700, 'each sleep stops at the retry');
+                clock += 700;
+                failClaim = true;                                       // the look at the retry fails (a dropped connection)
+                assert.equal(await timers.fire(), 20, 'the retry is still due: the next look comes after intervalMs');
+                await timers.fire();
+                await outbox.stop();
+                assert.equal(platform.state.events.length, 1, 'the retry went out');
+            } finally { timers.restore(); await done(); }
         }],
         [`${label}: a kick() from inside a transaction never hands the relay that transaction`, async () => {
             const { db, done } = await open();
