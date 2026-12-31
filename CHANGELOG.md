@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.268.0 — 2026-12-31
+
+- find: type the owner and earlier field marks and the receipt's dropped counts (#509)
+
 ## 0.267.0 — 2026-12-31
 
 - job-inputs: identity() keeps an argument named __proto__ (#507)
