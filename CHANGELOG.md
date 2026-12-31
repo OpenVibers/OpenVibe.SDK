@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.266.0 — 2026-12-30
+
+- sso: a sign-in that cannot finish looks like the site it belongs to (#504)
+
 ## 0.265.0 — 2026-12-30
 
 - events: an empty outbox rests by default (idleMaxMs 5000; 0 is off) (#502)
