@@ -141,7 +141,8 @@ run([
         const res = fakeRes();
         await signIn.handlers.callback({ query: { code: 'the-code', state }, url: '/auth/callback?code=the-code&state=' + state, headers: { cookie: `ov_app_sid=${start.cookies.ov_app_sid.v}` } }, res);
         assert.equal(res.statusCode, 400);
-        assert.match(res.body, /does not name a person for this app/);
+        assert.match(res.body, /<h1>Sign-in didn&#39;t finish<\/h1>/);
+        assert.ok(!/token|on_behalf_of/i.test(res.body.match(/<p>([^<]*)<\/p>/)[1]), 'nothing about the cause');
         net.mint = null;
     }],
 

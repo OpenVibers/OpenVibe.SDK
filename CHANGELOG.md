@@ -26,6 +26,7 @@
 
 ## Unreleased
 
+- sso, app-signin: the page a sign-in that cannot finish shows is drawn in the theme's tokens and, when the site has openvibe-shared, starts its head with `shell.firstPaint()`, so the season's or the person's own colours are there from the first frame (`firstPaint: false` leaves it out). Its text is one sentence with nothing about the cause; the Network's error code is logged, not shown.
 - data-rights: two reviewed sources, `SOURCES['bls-economic-releases']` (U.S. Bureau of Labor Statistics published schedules and releases, www.bls.gov) and `SOURCES['dol-weekly-claims']` (U.S. Department of Labor ETA weekly claims, www.dol.gov and oui.doleta.gov): public-domain agency aggregates may be stored, shown and passed on with the credit line, never sold.
 - Agent loop: cancellation settles every requested tool call, skips queued work, stops waiting for running tools and suppresses their late updates. Interrupted histories remain valid to resume; completed tool results are preserved. A model turn that ends `aborted` or `error` while naming tool calls pairs each call with an error result and runs none.
 - Agent loop: check `until.deadline` before model/tool dispatch and at turn boundaries, including tool-driven runs. The check is repeated after `message_start` is handled, so a slow listener cannot let a model request start after the deadline or Stop. In-flight model calls, tools and hooks retain their existing cancellation/timeout behavior.

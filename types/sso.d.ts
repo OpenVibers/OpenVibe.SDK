@@ -33,6 +33,8 @@ export interface SsoClientOptions {
     log?: Pick<Console, 'warn' | 'log'> & Partial<Pick<Console, 'error'>>;
     /** The name the sign-in pages show (default OpenVibe.<Site>). */
     siteName?: string;
+    /** The sign-in failure page's head: default openvibe-shared's shell.firstPaint() when the site has it; false leaves it out, a function gives the head. */
+    firstPaint?: false | (() => string);
     /** Keep the access token httpOnly (no script can read it; the navbar asks /auth/me). Default false: the shared navbar reads ov_token. */
     httpOnlyAccess?: boolean;
     /** A site's own cookie names before it moved to the SDK: read as the session until the SDK writes its own. */
@@ -73,7 +75,7 @@ export declare function withParam(target: string, key: string, value: string): s
 /** Remove the one-time handoff ticket from a path+query URL, preserving all other parameters and the fragment. */
 export declare function stripHandoffParam(target: string): string;
 /** The self-contained page a sign-in that cannot finish shows (text is escaped). */
-export declare function failurePage(o: { siteName: string; title: string; text: string; retryHref: string; backHref: string }): string;
+export declare function failurePage(o: { siteName: string; title: string; text: string; retryHref: string; backHref: string; firstPaint?: false | (() => string) }): string;
 /** The payload of a JWT, unverified; null when it does not parse. */
 export declare function decodeJwtPayload(token: string): Record<string, any> | null;
 export declare function fedcmNonceMatches(token: string, nonce: string): boolean;

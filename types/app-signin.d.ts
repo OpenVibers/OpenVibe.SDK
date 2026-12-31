@@ -44,6 +44,8 @@ export interface AppSignInOptions {
     baseUrl?: string;
     /** The name the sign-in pages show. */
     siteName?: string;
+    /** The sign-in failure page's head: default openvibe-shared's shell.firstPaint() when the site has it; false leaves it out, a function gives the head. */
+    firstPaint?: false | (() => string);
     appName?: string;
     /** Your own session store: get/set (and clear, for a sign-out). */
     session?: AppSession;

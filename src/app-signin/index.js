@@ -127,10 +127,11 @@ function createAppSignIn(opts = {}) {
     const explain = (res, status, title, text, retryHref) => {
         if (typeof res.type === 'function') res.type('html');
         if (typeof res.set === 'function') res.set('Cache-Control', 'no-store');
-        return res.status(status).send(failurePage({ siteName, title, text, retryHref, backHref: '/' }));
+        return res.status(status).send(failurePage({ siteName, title, text, retryHref, backHref: '/', firstPaint: opts.firstPaint }));
     };
     const loginHref = (target) => `/login${target && target !== '/' ? `?next=${encodeURIComponent(target)}` : ''}`;
-    const SIGN_IN_AGAIN = { title: 'Sign-in didn\'t finish', text: 'It took too long, or it started in another tab or app. Start it again and it will go through; your account is fine.' };
+    const SIGN_IN_AGAIN = { title: 'Sign-in didn\'t finish', text: 'Your account is fine; start it again and it will go through.' };
+    const NOT_SIGNED_IN = { title: 'Sign-in didn\'t finish', text: 'Nothing was signed in; you can start again.' };
     /** A sign-in that can recover starts once more by itself; the second time it shows the page. Never sets a session. */
     async function retryOrExplain(req, res, target, state) {
         const st = state || {};
@@ -187,7 +188,8 @@ function createAppSignIn(opts = {}) {
                 const st = current || {};
                 st.pending = null;
                 await save(req, res, st);
-                return explain(res, 400, 'Sign-in was not completed', `The Network answered ${String(q.error).slice(0, 64)}. Nothing was signed in; you can start again.`, loginHref(target));
+                log.warn(`[app-signin] the Network answered ${String(q.error).replace(/[^\w.-]/g, '').slice(0, 64)}`);
+                return explain(res, 400, NOT_SIGNED_IN.title, NOT_SIGNED_IN.text, loginHref(target));
             }
             if (!pending || Date.now() - pending.at > PENDING_TTL_MS) return retryOrExplain(req, res, target, current);
             let code;
@@ -196,7 +198,7 @@ function createAppSignIn(opts = {}) {
                 ({ code } = readCallback(`http://app.invalid${where}`, { expectedState: pending.state }));
             } catch (err) {
                 log.warn(`[app-signin] callback refused: ${err && err.code}`);
-                if (err && err.code === 'oauth.missing_code') return explain(res, 400, 'Sign-in was not completed', 'The Network sent no authorization code. Nothing was signed in; you can start again.', loginHref(target));
+                if (err && err.code === 'oauth.missing_code') return explain(res, 400, NOT_SIGNED_IN.title, NOT_SIGNED_IN.text, loginHref(target));
                 return retryOrExplain(req, res, target, current);
             }
             try {
@@ -209,7 +211,8 @@ function createAppSignIn(opts = {}) {
                     const st = current || {};
                     st.pending = null;
                     await save(req, res, st);
-                    return explain(res, 400, 'Sign-in failed', 'The token does not name a person for this app.', loginHref(target));
+                    log.warn('[app-signin] the token names no person for this app');
+                    return explain(res, 400, NOT_SIGNED_IN.title, NOT_SIGNED_IN.text, loginHref(target));
                 }
                 const auth = {
                     token: tokens.access_token,
@@ -229,7 +232,7 @@ function createAppSignIn(opts = {}) {
                 const retryable = err && (err.code === 'oauth.invalid_grant' || err.status === 400 || err.status === 401);
                 log.warn(`[app-signin] exchange failed: ${err && err.message}`);
                 if (retryable) return retryOrExplain(req, res, target, current);
-                return explain(res, 502, 'OpenVibe.Network didn\'t answer', 'Your account is fine: the sign-in service did not reply in time. Try again in a moment.', loginHref(target));
+                return explain(res, 502, SIGN_IN_AGAIN.title, 'Your account is fine; try again in a moment.', loginHref(target));
             }
         },
 
