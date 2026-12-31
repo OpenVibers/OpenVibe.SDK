@@ -266,7 +266,7 @@ run([
             const fixture = path.join(dir, 'fixture.ts');
             const imp = (name) => path.join(ROOT, 'types', name).split(path.sep).join('/');
             fs.writeFileSync(fixture, [
-                `import { FindAnswer, FindSeen, FindRequest, checkFindInput, createFindFake } from '${imp('find')}';`,
+                `import { FindAnswer, FindSeen, FindRequest, FindField, FindProfiles, FindReceipt, checkFindInput, createFindFake } from '${imp('find')}';`,
                 `import { createExchangeClient } from '${imp('exchange')}';`,
                 `import bundle, * as bundled from '${imp('bundle')}';`,
                 // What OpenVibe.AI's /v1/find sends for a photo of a plain wall (server/search/find.js, AI #989).
@@ -300,7 +300,17 @@ run([
                 `checkFindInput({ q: 'boot', schema: { properties: { brand: { type: 'object' } } } });`,
                 `// @ts-expect-error a schema has properties`,
                 `checkFindInput({ q: 'boot', schema: { type: 'object' } });`,
-                `void [wall, unreadable, name, noFlag, asked, fromBundle, named, sent, cap, withSchema, schemaAsked, fakeSchema];`,
+                // A field's marks (AI find-profiles.js MARKS: many, owner, earlier) and what the receipt says was left out.
+                `const marked: FindRequest = { q: 'deal', fields: ['price', { name: 'store', owner: true }, { name: 'was', type: 'money', earlier: true, many: false }] };`,
+                `const listed: FindProfiles = { data: [{ id: 'deal', fields: [{ name: 'store', type: 'text', about: 'the shop', owner: true }, { name: 'was', type: 'money', about: 'the price before', earlier: true }] }], types: ['text'] };`,
+                `// @ts-expect-error a mark is true or false`,
+                `const badMark: FindField = { name: 'store', owner: 'yes' };`,
+                `const counted: FindAnswer = { things: [], sources: [], gaps: [], receipt: { engine: 'find', profile: 'deal', cost_usd: 0.01, things_dropped: 2, facts_dropped: 3 } };`,
+                `const left: number = (counted.receipt.things_dropped ?? 0) + (counted.receipt.facts_dropped ?? 0);`,
+                `const receipt: FindReceipt = counted.receipt;`,
+                `// @ts-expect-error things_dropped is a count`,
+                `const badCount: FindReceipt = { engine: 'find', profile: 'any', cost_usd: 0, things_dropped: '2' };`,
+                `void [wall, unreadable, name, noFlag, asked, fromBundle, named, sent, cap, withSchema, schemaAsked, fakeSchema, marked, listed, badMark, counted, left, receipt, badCount];`,
             ].join('\n'));
             const program = ts.createProgram([fixture], { strict: true, noEmit: true, skipLibCheck: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.NodeJs, esModuleInterop: true });
             const diags = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));

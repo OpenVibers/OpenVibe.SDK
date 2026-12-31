@@ -9928,14 +9928,17 @@ function checkFindInput(input) {
     }
     if (body.max_cost_usd != null && !(typeof body.max_cost_usd === 'number' && body.max_cost_usd > 0)) throw new TypeError('find: max_cost_usd is a number of dollars above 0');
     if ('stream' in body) throw new TypeError('find: there is no stream; the whole answer comes at once');
+    // The server reads a schema instead of fields and answers 400 to both (server/search/find.js fieldsOf); the fake must too.
+    if (body.fields != null && body.schema != null) throw new TypeError('find: give fields or schema, not both');
     return body;
 }
 
 /**
  * Whether this is an answer a page can read without checking each part again: every thing has a name and its facts, every
  * fact its field, value, status and pages, every source its number and address, the gaps are sentences, and the receipt
- * is Find's (engine 'find'), names the profile it read with and says what it cost; a photo's seen says recognised or not,
- * its words are a list of words and its name, kind, maker and why are words or null. Parts this module does not know are
+ * is Find's (engine 'find'), names the profile it read with, says what it cost and counts what it left out (things_dropped
+ * and facts_dropped, each a whole number when given, so a page can say "2 more were left out"); a photo's seen says
+ * recognised or not, its words are a list of words and its name, kind, maker and why are words or null. Parts this module does not know are
  * left alone. exchange.find() refuses an answer that is not one.
  */
 function isFindAnswer(answer) {
@@ -9945,6 +9948,8 @@ function isFindAnswer(answer) {
         && (f.others == null || all(f.others, (o) => isObj(o) && o.value != null && pages(o)));
     // seen (only for a photo): a page shows seen.words.join(' · ') and seen.name, so each part is what FindSeen says.
     const text = (x) => x == null || typeof x === 'string';
+    // What the receipt says was left out (things_dropped, facts_dropped): missing is 0, as the server leaves a 0 out; given, a count.
+    const count = (x) => x === undefined || (Number.isInteger(x) && x >= 0);
     const seen = (v) => v === undefined || (isObj(v) && typeof v.recognised === 'boolean' && text(v.name) && text(v.kind) && text(v.maker) && text(v.why)
         && (v.words === undefined || all(v.words, (w) => typeof w === 'string')) && (v.confidence === undefined || typeof v.confidence === 'string'));
     return isObj(answer)
@@ -9953,7 +9958,8 @@ function isFindAnswer(answer) {
         && all(answer.sources, (s) => isObj(s) && Number.isInteger(s.n) && filled(s.url))
         && all(answer.gaps, (g) => typeof g === 'string')
         && isObj(answer.receipt) && answer.receipt.engine === 'find' && filled(answer.receipt.profile)
-        && typeof answer.receipt.cost_usd === 'number' && Number.isFinite(answer.receipt.cost_usd);
+        && typeof answer.receipt.cost_usd === 'number' && Number.isFinite(answer.receipt.cost_usd)
+        && count(answer.receipt.things_dropped) && count(answer.receipt.facts_dropped);
 }
 
 /** True when the answer names at least one thing. An answer that names nothing says why in `gaps`. */
