@@ -6,7 +6,13 @@ export type FindStatus = 'confirmed' | 'reported' | 'disputed';
 /** A price is { amount, currency }; a number is a number; everything else is text. */
 export type FindValue = string | number | { amount: number; currency: string | null };
 
-export interface FindField { name: string; type?: FindFieldType; about?: string; many?: boolean }
+/**
+ * A field of a profile, or one of your own (OpenVibe.AI server/search/find-profiles.js fieldOf: only these settings, each mark
+ * true or false). many: it has several at once (shops), each value a fact of its own, never a disagreement. owner: its value
+ * names a maker or a shop (brand, publisher, store), whose own site settles a fact. earlier: its value is one from before (a
+ * deal's was): "was $59" speaks for it, never for the price now.
+ */
+export interface FindField { name: string; type?: FindFieldType; about?: string; many?: boolean; owner?: boolean; earlier?: boolean }
 
 /** One value of a caller's own schema: a string (format date, date-time, uri, url, money or code gives it that type), a number, an integer or a boolean. */
 export interface FindSchemaValue { type: 'string' | 'number' | 'integer' | 'boolean'; format?: string; [k: string]: unknown }
@@ -26,7 +32,7 @@ export interface FindRequest {
     profile?: FindProfile | (string & {});
     /** The profile's fields by name, your own as objects, or both (up to 24). */
     fields?: Array<string | FindField>;
-    /** Instead of fields (never both: the server refuses that), your own JSON schema: only its properties are read. */
+    /** Instead of fields (never both: checkFindInput refuses that, as the server does), your own JSON schema: only its properties are read. */
     schema?: FindSchema;
     /** How many separate sites make a fact confirmed (1–5, default 2). The maker's own site is enough. */
     agree?: number;
@@ -91,7 +97,20 @@ export interface FindAnswer {
     seen?: FindSeen;
     sources: Array<{ n: number; url: string; title?: string; published?: string | null; given?: boolean }>;
     gaps: string[];
-    receipt: { engine: 'find'; profile: string; cost_usd: number; fake?: boolean; [k: string]: unknown };
+    receipt: FindReceipt;
+}
+
+/** What the find did and cost. A count that is missing is 0: the server leaves it out then (an answer from before it counted has none either). */
+export interface FindReceipt {
+    engine: 'find';
+    profile: string;
+    cost_usd: number;
+    fake?: boolean;
+    /** Things the model named that were left out: no page read is about them, or a link that was read names none of them. */
+    things_dropped?: number;
+    /** Facts left out: a value no cited page carries, or a value that is none (an object, two currencies, 24:00). */
+    facts_dropped?: number;
+    [k: string]: unknown;
 }
 
 export interface FindProfiles { data: Array<{ id: string; about?: string; fields?: FindField[] }>; types: FindFieldType[] }
@@ -105,7 +124,7 @@ export declare const FIND_FIXTURES: { readonly sonicTimberland: Omit<FindAnswer,
  * included); throws a TypeError. The copy is a plain FindRequest, never the object passed in: a class's methods are not on it.
  */
 export function checkFindInput(input: FindRequest): FindRequest;
-/** Whether every part a page reads is there (names, facts, pages, gaps, a receipt with engine 'find', its profile and its cost). */
+/** Whether every part a page reads is there (names, facts, pages, gaps, a receipt with engine 'find', its profile and its cost, and things_dropped and facts_dropped, when given, as counts). */
 export function isFindAnswer(answer: unknown): answer is FindAnswer;
 /** True when the answer names at least one thing. */
 export function recognised(answer: FindAnswer | null | undefined): boolean;

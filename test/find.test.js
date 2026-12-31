@@ -288,6 +288,28 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
         reply = () => json(200, withSeen(seen));
         assert.deepEqual((await paid.find({ image: { url: 'https://img.example/a.jpg' } })).seen, seen, what);
     }
+    // What the receipt says was left out (AI server/search/find.js: things_dropped, facts_dropped, left out when 0) is a
+    // count a page shows ("2 more were left out"): an answer from before the server counted has none and passes; one that
+    // is not a whole number is a malformed answer, in every entry, and exchange.find says so once, never as "none dropped".
+    const withReceipt = (extra) => ({ things: [], sources: [], gaps: ['x'], receipt: { engine: 'find', profile: 'any', cost_usd: 0.004, ...extra } });
+    for (const [what, extra] of [['things_dropped as words', { things_dropped: '2' }], ['things_dropped below 0', { things_dropped: -1 }],
+        ['things_dropped as a fraction', { things_dropped: 1.5 }], ['things_dropped as null', { things_dropped: null }], ['things_dropped as true', { things_dropped: true }],
+        ['facts_dropped as words', { facts_dropped: 'three' }], ['facts_dropped below 0', { facts_dropped: -2 }], ['facts_dropped as an object', { facts_dropped: {} }]]) {
+        assert.equal(find.isFindAnswer(withReceipt(extra)), false, what);
+        assert.equal(bundled.isFindAnswer(withReceipt(extra)), false, `the bundle: ${what}`);
+        assert.equal(esmFind.isFindAnswer(withReceipt(extra)), false, `the ESM entry: ${what}`);
+        paidCalls.length = 0;
+        reply = () => json(200, withReceipt(extra));
+        await assert.rejects(paid.find({ q: 'boot' }), (err) => err instanceof ExchangeError && err.code === 'malformed_response' && err.retryable === false, `exchange.find: ${what}`);
+        assert.equal(paidCalls.length, 1, `${what}: sent once`);
+    }
+    for (const [what, extra] of [['none counted (before the server counted, or 0 left out)', {}], ['two things and three facts left out', { things_dropped: 2, facts_dropped: 3 }],
+        ['a 0 sent anyway', { things_dropped: 0, facts_dropped: 0 }]]) {
+        assert.equal(find.isFindAnswer(withReceipt(extra)), true, what);
+        assert.equal(bundled.isFindAnswer(withReceipt(extra)), true, `the bundle: ${what}`);
+        reply = () => json(200, withReceipt(extra));
+        assert.equal((await paid.find({ q: 'boot' })).receipt.things_dropped, extra.things_dropped, what);
+    }
     reply = okAnswer;
     // The profiles list (a free GET) is checked the same way: a malformed success is an error, not null.
     reply = () => new Response('not json', { status: 200 });
@@ -323,6 +345,22 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
         await assert.rejects(exchange.find(bad), TypeError, JSON.stringify(bad));
     }
     assert.equal(calls.length, 0, 'nothing was sent for a bad request');
+    // fields or a schema, never both: the server answers 400 to both (find.js fieldsOf), so the client and the fake refuse
+    // before anything is sent. Either one alone, or a null beside the other (the server reads null as not given), is sent.
+    const schema = { type: 'object', properties: { brand: { type: 'string', 'x-owner': true }, was: { type: 'string', format: 'money', 'x-earlier': true } } };
+    const fieldsAndSchema = { q: 'boot', fields: ['brand', { name: 'was', type: 'money', earlier: true }], schema };
+    await assert.rejects(exchange.find(fieldsAndSchema), (err) => err instanceof TypeError && /fields or schema, not both/.test(err.message));
+    await assert.rejects(exchange.find({ ...fieldsAndSchema, fields: [] }), /fields or schema, not both/, 'an empty fields list is still fields');
+    await assert.rejects(find.createFindFake().find(fieldsAndSchema), /fields or schema, not both/, 'the fake refuses it as the server does');
+    assert.throws(() => bundled.checkFindInput(fieldsAndSchema), /fields or schema, not both/, 'the bundle too');
+    assert.equal(calls.length, 0, 'nothing was sent for fields and a schema');
+    for (const one of [{ q: 'boot', schema }, { q: 'boot', fields: fieldsAndSchema.fields }, { q: 'boot', fields: null, schema }, { q: 'boot', fields: fieldsAndSchema.fields, schema: null }]) {
+        calls.length = 0;
+        await exchange.find(one);
+        assert.equal(calls.length, 1, JSON.stringify(one));
+        assert.deepEqual(calls[0].body, JSON.parse(JSON.stringify(one)), 'the marks (owner, earlier, x-owner, x-earlier) are sent as given');
+    }
+    calls.length = 0;
     // An empty hint beside a link or a photo is a request the server takes (a form's empty hint box): it is sent as given.
     for (const good of [{ image: { url: 'https://img.example/boot.jpg' }, q: '' }, { url: 'https://shop.example/boot', q: '' }, { url: 'https://shop.example/boot', q: '  ' }]) {
         calls.length = 0;
