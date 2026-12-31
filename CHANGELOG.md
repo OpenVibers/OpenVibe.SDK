@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.267.0 — 2026-12-31
+
+- job-inputs: identity() keeps an argument named __proto__ (#507)
+
 ## 0.266.0 — 2026-12-30
 
 - sso: a sign-in that cannot finish looks like the site it belongs to (#504)
