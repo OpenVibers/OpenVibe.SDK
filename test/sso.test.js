@@ -335,6 +335,47 @@ run([
         }
         assert.ok(failurePages.length >= 3, 'the pages the handlers above drew were read');
     }],
+    ['a Network that answers 200 with no token: the page, never a session; a firstPaint that throws still draws the page', async () => {
+        // A proxy's HTML page or an empty JSON body where the token grant should be.
+        let answer = 'html';
+        const odd = http.createServer((req, res) => {
+            req.resume();
+            req.on('end', () => {
+                res.statusCode = 200;
+                if (answer === 'html') { res.setHeader('Content-Type', 'text/html'); return res.end('<html>a proxy</html>'); }
+                res.setHeader('Content-Type', 'application/json'); return res.end('{}');
+            });
+        });
+        await new Promise((r) => odd.listen(0, '127.0.0.1', r));
+        const oddBase = `http://127.0.0.1:${odd.address().port}`;
+        try {
+            const mk = (extra = {}) => createSsoClient({ site: 'cam', baseUrl: 'https://openvibe.cam', clientId: 'cam', clientSecret: 'secret', networkUrl: oddBase, networkInternalUrl: oddBase, issuer: ISS, log: { warn() {}, error() {} }, ...extra });
+            const flow = { query: { code: 'c', state: 's' }, headers: { cookie: cookieHeader({ ov_oauth_state: 's', ov_oauth_verifier: 'v' }) } };
+            for (const a of ['html', 'empty']) {
+                answer = a;
+                const c = mk();
+                const res = fakeRes();
+                await c.handlers.callback(flow, res);
+                assert.equal(res.statusCode, 502, `${a}: the page, not a redirect as if signed in`);
+                assert.match(res.body, /<h1>Sign-in didn&#39;t finish<\/h1>/);
+                assert.ok(!('ov_token' in res.cookies) && !('ov_refresh' in res.cookies) && !('ov_sso_hint' in res.cookies), `${a}: no session, no account hint`);
+                const r = fakeRes();
+                await c.handlers.refresh({ headers: { cookie: cookieHeader({ ov_refresh: 'rt_1' }) } }, r);
+                assert.equal(r.statusCode, 502, `${a}: a refresh with no token is the Network not answering`);
+                assert.ok(!('ov_token' in r.cookies) && !r.cleared.includes('ov_token'), `${a}: the session that is there is neither overwritten nor cleared`);
+            }
+            // The site's own head throws: the page is drawn without it, not a rejected callback.
+            answer = 'empty';
+            const res = fakeRes();
+            await mk({ firstPaint: () => { throw new Error('no head'); } }).handlers.callback(flow, res);
+            assert.equal(res.statusCode, 502);
+            assert.match(res.body, /<h1>Sign-in didn&#39;t finish<\/h1>/);
+            assert.ok(!/no head/.test(res.body));
+        } finally {
+            odd.close();
+        }
+    }],
+
     ['misuse: baseUrl and clientId are required; router() needs the express module', async () => {
         assert.throws(() => createSsoClient({ clientId: 'x' }), TypeError);
         assert.throws(() => sso.router(null), TypeError);

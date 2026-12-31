@@ -181,6 +181,12 @@ function sharedFirstPaint() {
     try { return String(sharedShell.firstPaint() || ''); } catch { return ''; }   // asked per page: the season can change at midnight
 }
 
+// The site's own head: one that throws leaves the head out, like a shared one that cannot load. The page is the last thing
+// a sign-in that cannot finish has; it must always be drawn.
+function ownFirstPaint(fn) {
+    try { return String(fn() || ''); } catch { return ''; }
+}
+
 /**
  * The page a sign-in that cannot finish shows: what happened in one plain sentence, "Try again" (a fresh sign-in back to
  * where the person was going) and the way home. In the theme's tokens (--bg-primary, --bg-card, --text-primary,
@@ -190,7 +196,7 @@ function sharedFirstPaint() {
  * firstPaint: false leaves the shared head out; a function gives the head to use instead.
  */
 function failurePage({ siteName, title, text, retryHref, backHref, firstPaint }) {
-    const head = firstPaint === false ? '' : typeof firstPaint === 'function' ? String(firstPaint() || '') : sharedFirstPaint();
+    const head = firstPaint === false ? '' : typeof firstPaint === 'function' ? ownFirstPaint(firstPaint) : sharedFirstPaint();
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · ${escapeHtml(siteName)}</title>`
         // The default theme (Vibe, Cloud in light) on :root: shared's html:root sheet and a person's inline theme both win over it.
         + '<style>:root{--bg-primary:#0a0f1c;--bg-card:#131c2e;--text-primary:#e6edf7;--text-secondary:#96a7c2;--border:#1f2d47;--accent:#3b82f6;--accent-strong:#3472d8;--on-accent-strong:#fff}'
@@ -427,6 +433,8 @@ function createSsoClient(opts = {}) {
             if (!sameString(q.state, expected) || !verifier) return retryOrExplain(req, res, target, SIGN_IN_AGAIN);
             try {
                 const data = await tokenGrant({ grant_type: 'authorization_code', redirect_uri: redirectUri, code: String(q.code), code_verifier: verifier });
+                // A 200 that carries no token (a proxy's page, an empty body) is a sign-in that did not finish, not a session.
+                if (!data || typeof data.access_token !== 'string' || !data.access_token) throw new Error('Network issued no session');
                 setSession(res, data.access_token, data.refresh_token);
                 res.clearCookie(RETRY_COOKIE, { path: '/auth' });
                 health = { client: 'ok', at: Date.now() };
@@ -534,6 +542,8 @@ function createSsoClient(opts = {}) {
             if (!refresh) return res.status(401).json({ error: 'No refresh token' });
             try {
                 const data = await tokenGrant({ grant_type: 'refresh_token', refresh_token: refresh });
+                // No token in a 200: the Network did not answer the refresh; the session that is there stays.
+                if (!data || typeof data.access_token !== 'string' || !data.access_token) throw new Error('Network issued no session');
                 setSession(res, data.access_token, data.refresh_token);
                 return res.json({ token: data.access_token, user: claimsToUser(await verify(data.access_token)) });
             } catch (err) {
