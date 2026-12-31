@@ -34,6 +34,7 @@ await inputs.remove(job.args.audio, { scope: job.caller });   // when the job en
 `server/jobs/args-end.js`): a long text by its SHA-256 and size, whether the row still holds it or only `args_ended`
 does; an input descriptor by its SHA-256, size and type, never its ref, so a retry that put the same sound again under
 a new ref is the same request. Each value is typed, so an argument shaped like a digest is never taken for the text.
+An argument named `__proto__` (JSON keeps it as a plain key) is compared like any other, in the row and in `args_ended`.
 The ended-arguments sweep stays in each service: it is SQL over that service's own table.
 
 ## `openvibe-sdk/timed-pieces`: cut on silence, join once, never the same sound twice

@@ -145,17 +145,21 @@ function createJobInputs({ valkey = null, store = null, ttlSec = TTL_SEC, maxByt
 /**
  * What two requests' args are compared on: a long text by its hash and size, whether the row still holds it or only
  * `ended` (the row's args_ended) does; an input descriptor by its hash, size and type; anything else as itself.
- * Each value is typed, so an argument shaped like a digest is never taken for the text it describes.
+ * Each value is typed, so an argument shaped like a digest is never taken for the text it describes. Every key is
+ * defined as an own property, so an argument (or an ended text) named __proto__, which JSON.parse keeps as a plain
+ * key, is compared like any other: assigned, it would set the prototype instead and vanish from the comparison, and
+ * two requests that differ only there would be the same request.
  */
 function identity(args, ended = null) {
     if (!isObject(args)) return args ?? {};
     const out = {};
+    const set = (k, value) => Object.defineProperty(out, k, { value, enumerable: true, writable: true, configurable: true });
     for (const [k, v] of Object.entries(args)) {
-        if (typeof v === 'string' && Buffer.byteLength(v, 'utf8') > LONG_BYTES) out[k] = { text: { sha256: sha256(Buffer.from(v, 'utf8')), bytes: Buffer.byteLength(v, 'utf8') } };
-        else if (isInput(v)) out[k] = { input: { sha256: v.sha256, bytes: v.bytes, type: v.type ?? null } };
-        else out[k] = { json: v };
+        if (typeof v === 'string' && Buffer.byteLength(v, 'utf8') > LONG_BYTES) set(k, { text: { sha256: sha256(Buffer.from(v, 'utf8')), bytes: Buffer.byteLength(v, 'utf8') } });
+        else if (isInput(v)) set(k, { input: { sha256: v.sha256, bytes: v.bytes, type: v.type ?? null } });
+        else set(k, { json: v });
     }
-    if (isObject(ended)) for (const [k, d] of Object.entries(ended)) out[k] = { text: { sha256: d.sha256, bytes: Number(d.bytes) } };
+    if (isObject(ended)) for (const [k, d] of Object.entries(ended)) set(k, { text: { sha256: d.sha256, bytes: Number(d.bytes) } });
     return out;
 }
 

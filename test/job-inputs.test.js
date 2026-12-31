@@ -7,6 +7,7 @@
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const util = require('node:util');
 const { run } = require('./helpers');
 const { createJobInputs, identity, isInput, TTL_SEC } = require('../src/job-inputs');
 const { createValkey } = require('../src/valkey');
@@ -141,6 +142,25 @@ const tests = [
         assert.deepEqual(identity({}, { audio_b64: { sha256: sha, bytes: '5000' } }), identity({ audio_b64: long }), 'an ended row is the same request');
         assert.deepEqual(identity({ audio_b64: { sha256: sha, bytes: 5000 } }), { audio_b64: { json: { sha256: sha, bytes: 5000 } } }, 'a digest-shaped value is not the text');
         assert.deepEqual(identity(null), {});
+    }],
+    ['identity: an argument named __proto__ is compared like any other, in the row and once it ended', async () => {
+        const { inputs } = memory();
+        const argsOf = (v) => JSON.parse(`{"__proto__":${JSON.stringify(v)},"w":1}`);   // JSON keeps it a plain key
+        const same = (a, b) => util.isDeepStrictEqual(identity(...a), identity(...b));
+        assert.ok(!same([argsOf('mine')], [argsOf('theirs')]), 'a short value');
+        const long = (c) => c.repeat(5000);
+        assert.ok(!same([argsOf(long('a'))], [argsOf(long('b'))]), 'a long text');
+        const one = await inputs.put(sound(), { scope: 'svc:live', type: 'audio/wav' });
+        const two = await inputs.put(sound(), { scope: 'svc:live', type: 'audio/wav' });
+        const again = await inputs.put(await inputs.open(one, { scope: 'svc:live' }), { scope: 'svc:live', type: 'audio/wav' });
+        assert.ok(!same([argsOf(one)], [argsOf(two)]), 'an input with other bytes');
+        assert.ok(same([argsOf(one)], [argsOf(again)]), 'the same bytes under a new ref');
+        const ended = (c) => JSON.parse(`{"__proto__":${JSON.stringify({ sha256: crypto.createHash('sha256').update(long(c)).digest('hex'), bytes: 5000 })}}`);
+        assert.ok(same([{ w: 1 }, ended('a')], [argsOf(long('a'))]), 'an ended row is still the same request');
+        assert.ok(!same([{ w: 1 }, ended('a')], [argsOf(long('b'))]), 'an ended row is not another text');
+        assert.ok(!same([{ w: 1 }, ended('a')], [{ w: 1 }]), 'an ended row is not a request without the text');
+        assert.deepEqual(Object.keys(identity(argsOf('mine'))), ['__proto__', 'w']);
+        assert.equal(Object.getPrototypeOf(identity(argsOf('mine'))), Object.prototype, 'still a plain object');
     }],
 ];
 
