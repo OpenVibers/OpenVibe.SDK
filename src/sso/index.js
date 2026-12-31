@@ -170,19 +170,43 @@ function sameString(a, b) {
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
+// openvibe-shared's look before the first paint (shell.firstPaint: the season sheet, the display styles, theme-first.js),
+// when the site has it installed; the SDK depends on nothing, so a site without it gets the page's own colours.
+let sharedShell;
+function sharedFirstPaint() {
+    if (sharedShell === undefined) {
+        try { sharedShell = require('openvibe-shared/shell'); } catch { sharedShell = null; }
+    }
+    if (!sharedShell || typeof sharedShell.firstPaint !== 'function') return '';
+    try { return String(sharedShell.firstPaint() || ''); } catch { return ''; }   // asked per page: the season can change at midnight
+}
+
+// The site's own head: one that throws leaves the head out, like a shared one that cannot load. The page is the last thing
+// a sign-in that cannot finish has; it must always be drawn.
+function ownFirstPaint(fn) {
+    try { return String(fn() || ''); } catch { return ''; }
+}
+
 /**
- * The page a sign-in that cannot finish shows: what happened in plain words, "Try again" (a fresh sign-in back to where
- * the person was going) and the way back. Self-contained (no script, no font, no request): the theme's colours when the
- * site's page variables are not there, light or dark as the device is.
+ * The page a sign-in that cannot finish shows: what happened in one plain sentence, "Try again" (a fresh sign-in back to
+ * where the person was going) and the way home. In the theme's tokens (--bg-primary, --bg-card, --text-primary,
+ * --text-secondary, --border, --accent-strong, --on-accent-strong), so it looks like the site it belongs to: with
+ * openvibe-shared installed its head starts with shell.firstPaint(), and the season's or the person's own theme is there
+ * from the first frame. Without it, the default theme's colours, light or dark as the device is; no script, no request.
+ * firstPaint: false leaves the shared head out; a function gives the head to use instead.
  */
-function failurePage({ siteName, title, text, retryHref, backHref }) {
+function failurePage({ siteName, title, text, retryHref, backHref, firstPaint }) {
+    const head = firstPaint === false ? '' : typeof firstPaint === 'function' ? ownFirstPaint(firstPaint) : sharedFirstPaint();
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · ${escapeHtml(siteName)}</title>`
-        + '<style>:root{--b:#0a0f1c;--c:#131c2e;--t:#e6edf7;--m:#96a7c2;--a:#3b82f6;--l:#1f2d47}@media (prefers-color-scheme:light){:root{--b:#f6f7fb;--c:#fff;--t:#0f172a;--m:#475569;--a:#1d4ed8;--l:#e3e7ef}}'
-        + 'body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--b);color:var(--t);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}'
-        + 'main{box-sizing:border-box;width:min(440px,calc(100vw - 32px));padding:28px 24px;border:1px solid var(--l);border-radius:18px;background:var(--c)}'
-        + 'h1{margin:0 0 8px;font-size:1.3rem}p{margin:0 0 20px;color:var(--m)}nav{display:flex;flex-wrap:wrap;gap:10px}'
+        // The default theme (Vibe, Cloud in light) on :root: shared's html:root sheet and a person's inline theme both win over it.
+        + '<style>:root{--bg-primary:#0a0f1c;--bg-card:#131c2e;--text-primary:#e6edf7;--text-secondary:#96a7c2;--border:#1f2d47;--accent:#3b82f6;--accent-strong:#3472d8;--on-accent-strong:#fff}'
+        + '@media (prefers-color-scheme:light){:root{--bg-primary:#f0f5ff;--bg-card:#f5f8ff;--text-primary:#1a2040;--text-secondary:#4a5070;--border:#d0d8ea;--accent:#2867ed;--accent-strong:#2867ed}}'
+        + 'body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg-primary);color:var(--text-primary);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}'
+        + 'main{box-sizing:border-box;width:min(440px,calc(100vw - 32px));padding:28px 24px;border:1px solid var(--border);border-radius:18px;background:var(--bg-card)}'
+        + 'h1{margin:0 0 8px;font-size:1.3rem;overflow-wrap:anywhere}p{margin:0 0 20px;color:var(--text-secondary)}nav{display:flex;flex-wrap:wrap;gap:10px}'
         + 'a{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:999px;font-weight:650;text-decoration:none}'
-        + 'a.go{background:var(--a);color:#fff}a.back{color:var(--t);border:1px solid var(--l)}a:focus-visible{outline:3px solid var(--a);outline-offset:2px}</style></head>'
+        + 'a.go{background:var(--accent-strong,var(--accent));color:var(--on-accent-strong)}a.back{color:var(--text-primary);border:1px solid var(--border)}a:focus-visible{outline:3px solid var(--accent);outline-offset:2px}</style>'
+        + `${head}</head>`
         + `<body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p><nav><a class="go" href="${escapeHtml(retryHref)}">Try again</a><a class="back" href="${escapeHtml(backHref)}">Back to ${escapeHtml(siteName)}</a></nav></main></body></html>`;
 }
 
@@ -268,9 +292,9 @@ function createSsoClient(opts = {}) {
     function explain(res, status, target, { title, text }) {
         if (typeof res.type === 'function') res.type('html');
         if (typeof res.set === 'function') res.set('Cache-Control', 'no-store');
-        return res.status(status).send(failurePage({ siteName, title, text, retryHref: loginHref(target), backHref: target || '/' }));
+        return res.status(status).send(failurePage({ siteName, title, text, retryHref: loginHref(target), backHref: target || '/', firstPaint: opts.firstPaint }));
     }
-    const SIGN_IN_AGAIN = { title: 'Sign-in didn\'t finish', text: 'It took too long, or it started in another tab or app. Start it again and it will go through; your account is fine.' };
+    const SIGN_IN_AGAIN = { title: 'Sign-in didn\'t finish', text: 'Your account is fine; start it again and it will go through.' };
 
     /** A JSON POST to the Network: the internal URL first, the public one if it cannot be reached. */
     async function networkPost(path, body, bearer) {
@@ -409,6 +433,8 @@ function createSsoClient(opts = {}) {
             if (!sameString(q.state, expected) || !verifier) return retryOrExplain(req, res, target, SIGN_IN_AGAIN);
             try {
                 const data = await tokenGrant({ grant_type: 'authorization_code', redirect_uri: redirectUri, code: String(q.code), code_verifier: verifier });
+                // A 200 that carries no token (a proxy's page, an empty body) is a sign-in that did not finish, not a session.
+                if (!data || typeof data.access_token !== 'string' || !data.access_token) throw new Error('Network issued no session');
                 setSession(res, data.access_token, data.refresh_token);
                 res.clearCookie(RETRY_COOKIE, { path: '/auth' });
                 health = { client: 'ok', at: Date.now() };
@@ -417,11 +443,11 @@ function createSsoClient(opts = {}) {
                 if (err.status === 401 || err.error === 'invalid_client' || err.error === 'unauthorized_client') {
                     health = { client: 'invalid', at: Date.now() };
                     log.error(`[${site} auth] the Network refuses this site's OAuth client (${err.error || err.status}): check its client id and secret (OV_OAUTH_CLIENT_ID / OV_OAUTH_CLIENT_SECRET) against the Network's registration`);
-                    return explain(res, 500, target, { title: `Sign-in isn't working on ${siteName} right now`, text: 'This is a problem on our side, not with your account, and it has been logged. Please try again a little later.' });
+                    return explain(res, 500, target, { title: `Sign-in isn't working on ${siteName} right now`, text: 'Your account is fine; please try again a little later.' });
                 }
                 log.warn(`[${site} auth] code exchange failed: ${err.message}`);
                 if (err.status && err.status < 500) return retryOrExplain(req, res, target, SIGN_IN_AGAIN);
-                return explain(res, 502, target, { title: 'OpenVibe.Network didn\'t answer', text: 'Your account is fine: the sign-in service did not reply in time. Try again in a moment.' });
+                return explain(res, 502, target, { title: 'Sign-in didn\'t finish', text: 'Your account is fine; try again in a moment.' });
             }
         },
 
@@ -516,6 +542,8 @@ function createSsoClient(opts = {}) {
             if (!refresh) return res.status(401).json({ error: 'No refresh token' });
             try {
                 const data = await tokenGrant({ grant_type: 'refresh_token', refresh_token: refresh });
+                // No token in a 200: the Network did not answer the refresh; the session that is there stays.
+                if (!data || typeof data.access_token !== 'string' || !data.access_token) throw new Error('Network issued no session');
                 setSession(res, data.access_token, data.refresh_token);
                 return res.json({ token: data.access_token, user: claimsToUser(await verify(data.access_token)) });
             } catch (err) {

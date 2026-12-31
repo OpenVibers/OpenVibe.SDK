@@ -11,6 +11,8 @@ const ISS = 'https://openvibe.network';
 const now = () => Math.floor(Date.now() / 1000);
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const sign = (claims) => { const input = `${b64({ alg: 'RS256', typ: 'JWT', kid: 'k1' })}.${b64(claims)}`; return `${input}.${crypto.sign('RSA-SHA256', Buffer.from(input), keys.privateKey).toString('base64url')}`; };
+// The failure pages the handlers draw, read once more by the page test.
+const failurePages = [];
 const session = (over = {}) => sign({ sub: 7, id: 7, username: 'ana', iss: ISS, aud: ['openvibe.network', 'openvibe.live'], iat: now(), exp: now() + 600, ...over });
 
 // A stub Network: /oauth/token (code, refresh, jwt-bearer), /oauth/revoke, the JWKS.
@@ -130,7 +132,7 @@ run([
         await sso.handlers.callback({ query: { code: 'c', state: 's' }, headers: { cookie: cookieHeader({ ov_oauth_state: 't', ov_oauth_verifier: 'v', ov_oauth_retry: '1' }) } }, mismatch);
         assert.equal(mismatch.statusCode, 400, 'the second time: the page, not another loop');
         assert.equal(mismatch.contentType, 'html');
-        assert.match(mismatch.body, /<h1>Sign-in didn&#39;t finish<\/h1>/);
+        assert.match(mismatch.body, /<h1>Sign-in didn&#39;t finish<\/h1>/); failurePages.push(mismatch.body);
         assert.match(mismatch.body, /<a class="go" href="\/auth\/login">Try again<\/a>/);
         assert.ok(!mismatch.cookies.ov_token && mismatch.cleared.includes('ov_oauth_retry'), 'no session; the retry mark is spent');
         // A code the Network no longer accepts (used twice, too old): the same, once.
@@ -160,14 +162,14 @@ run([
         assert.equal(refused.location, '/?auth_error=access_denied', 'any other error is reported as it is for a sign-in the person started');
     }],
 
-    ['a client the Network refuses: the page says it is our problem, logs what to check, and /auth/health reports it', async () => {
+    ['a client the Network refuses: the page says the account is fine, logs what to check, and /auth/health reports it', async () => {
         const errors = [];
         const bad = createSsoClient({ site: 'cam', baseUrl: 'https://openvibe.cam', clientId: 'cam', clientSecret: '...', networkUrl: ISS, networkInternalUrl: base, issuer: ISS, log: { warn() {}, error: (m) => errors.push(m) } });
         const res = fakeRes();
         await bad.handlers.callback({ query: { code: 'c', state: 's' }, headers: { cookie: cookieHeader({ ov_oauth_state: 's', ov_oauth_verifier: 'v' }) } }, res);
         assert.equal(res.statusCode, 500, 'no retry loop for a configuration error');
-        assert.match(res.body, /Sign-in isn&#39;t working on OpenVibe\.Cam right now/);
-        assert.match(res.body, /not with your account/);
+        assert.match(res.body, /Sign-in isn&#39;t working on OpenVibe\.Cam right now/); failurePages.push(res.body);
+        assert.match(res.body, /Your account is fine/);
         assert.ok(errors.some((m) => /refuses this site's OAuth client/.test(m) && /OV_OAUTH_CLIENT_SECRET/.test(m)), 'the log names what to check');
         const h = fakeRes();
         await bad.handlers.health({}, h);
@@ -182,7 +184,7 @@ run([
         const down = createSsoClient({ site: 'cam', baseUrl: 'https://openvibe.cam', clientId: 'cam', clientSecret: 'secret', networkUrl: 'http://127.0.0.1:9', networkInternalUrl: 'http://127.0.0.1:9', issuer: ISS, log: { warn() {}, error() {} } });
         const d = fakeRes();
         await down.handlers.callback({ query: { code: 'c', state: 's' }, headers: { cookie: cookieHeader({ ov_oauth_state: 's', ov_oauth_verifier: 'v' }) } }, d);
-        assert.equal(d.statusCode, 502); assert.match(d.body, /OpenVibe\.Network didn&#39;t answer/);
+        assert.equal(d.statusCode, 502); assert.match(d.body, /<h1>Sign-in didn&#39;t finish<\/h1>/); failurePages.push(d.body);
         assert.equal(await down.checkClient({ force: true }), 'unknown', 'unreachable is unknown, not invalid');
         // The page escapes what it is given and needs nothing from outside.
         const page = failurePage({ siteName: '<b>X</b>', title: 'T"', text: "a'b", retryHref: '/auth/login?next=%2F%22x', backHref: '/' });
@@ -284,6 +286,94 @@ run([
         await sso.handlers.logout({ query: { next: 'https://evil.example' }, headers: { cookie: cookieHeader({ ov_refresh: 'rt_c' }) } }, out);
         assert.deepEqual(net.revoked, ['rt_c']); assert.equal(out.cookies.ov_sso_hint.v, 'guest'); assert.equal(out.location, '/');
         server.close();
+    }],
+
+    ['the failure page looks like the site: theme tokens, openvibe-shared first paint when installed, one sentence', async () => {
+        // Without openvibe-shared (this package installs none): the default theme's colours on :root, no script, no request.
+        const page = failurePage({ siteName: 'OpenVibe.Cam', title: 'Sign-in didn\'t finish', text: 'Your account is fine; try again in a moment.', retryHref: '/auth/login', backHref: '/' });
+        const style = page.match(/<style>([\s\S]*?)<\/style>/)[1];
+        const rules = style.replace(/:root\{[^}]*\}/g, '');
+        assert.ok(!/#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i.test(rules), `only theme tokens outside the :root defaults: ${rules}`);
+        for (const token of ['--bg-primary', '--bg-card', '--text-primary', '--text-secondary', '--border', '--accent-strong', '--on-accent-strong']) {
+            assert.ok(rules.includes(`var(${token}`), `${token} is used`);
+            assert.ok(new RegExp(`:root\\{[^}]*${token}:`).test(style), `${token} has a default`);
+        }
+        assert.match(style, /@media \(prefers-color-scheme:light\)\{:root\{--bg-primary:/, 'a light default as the device asks');
+        assert.ok(!/<script|<link/.test(page), 'nothing to load without openvibe-shared');
+        assert.equal((page.match(/<a /g) || []).length, 2, 'one way to try again, one way home');
+        assert.match(page, /min-height:44px/);
+        // false leaves the head out; a function gives it.
+        assert.ok(!failurePage({ siteName: 'X', title: 'T', text: 't', retryHref: '/', backHref: '/', firstPaint: false }).includes('<link'));
+        const own = failurePage({ siteName: 'X', title: 'T', text: 't', retryHref: '/', backHref: '/', firstPaint: () => '<link rel="stylesheet" href="/own.css">' });
+        assert.ok(own.indexOf('<link rel="stylesheet" href="/own.css">') > own.indexOf('</style>') && own.indexOf('/own.css') < own.indexOf('</head>'), 'after the page\'s own style, inside the head');
+
+        // With openvibe-shared installed: shell.firstPaint() in the head, after the page's own style, asked again per page.
+        const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFileSync } = require('node:child_process');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-sso-shared-'));
+        try {
+            fs.mkdirSync(path.join(dir, 'openvibe-shared'));
+            fs.writeFileSync(path.join(dir, 'openvibe-shared', 'package.json'), '{"name":"openvibe-shared","version":"0.0.0"}');
+            fs.writeFileSync(path.join(dir, 'openvibe-shared', 'shell.js'), 'let n = 0; module.exports = { firstPaint: () => `<link rel="stylesheet" href="/shared/theme-season.css?v=${++n}">\\n<script src="/shared/theme-first.js"></script>` };');
+            const script = `const { failurePage } = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'sso'))});
+                const o = { siteName: 'OpenVibe.Cam', title: 'T', text: 't', retryHref: '/auth/login', backHref: '/' };
+                process.stdout.write(JSON.stringify([failurePage(o), failurePage(o), failurePage({ ...o, firstPaint: false })]));`;
+            const [first, second, off] = JSON.parse(execFileSync(process.execPath, ['-e', script], { env: { ...process.env, NODE_PATH: dir }, encoding: 'utf8' }));
+            const head = first.slice(0, first.indexOf('</head>'));
+            assert.ok(head.includes('<link rel="stylesheet" href="/shared/theme-season.css?v=1">') && head.includes('<script src="/shared/theme-first.js"></script>'), 'the season sheet and theme-first.js are in the head');
+            assert.ok(head.indexOf('theme-season.css') > head.indexOf('</style>'), 'after the defaults, so the theme wins');
+            assert.ok(second.includes('theme-season.css?v=2'), 'asked per page: the season can change at midnight');
+            assert.ok(!off.includes('theme-season.css'), 'firstPaint: false leaves it out');
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+
+        // What the person reads: one sentence, nothing about the cause.
+        for (const body of failurePages) {
+            const text = body.match(/<p>([^<]*)<\/p>/)[1];
+            assert.match(text, /^[^.!?]+[.!?]$/, `one sentence: ${text}`);
+            assert.ok(!/Network|token|code|logged|server|didn&#39;t answer/i.test(text), `nothing about the cause: ${text}`);
+        }
+        assert.ok(failurePages.length >= 3, 'the pages the handlers above drew were read');
+    }],
+    ['a Network that answers 200 with no token: the page, never a session; a firstPaint that throws still draws the page', async () => {
+        // A proxy's HTML page or an empty JSON body where the token grant should be.
+        let answer = 'html';
+        const odd = http.createServer((req, res) => {
+            req.resume();
+            req.on('end', () => {
+                res.statusCode = 200;
+                if (answer === 'html') { res.setHeader('Content-Type', 'text/html'); return res.end('<html>a proxy</html>'); }
+                res.setHeader('Content-Type', 'application/json'); return res.end('{}');
+            });
+        });
+        await new Promise((r) => odd.listen(0, '127.0.0.1', r));
+        const oddBase = `http://127.0.0.1:${odd.address().port}`;
+        try {
+            const mk = (extra = {}) => createSsoClient({ site: 'cam', baseUrl: 'https://openvibe.cam', clientId: 'cam', clientSecret: 'secret', networkUrl: oddBase, networkInternalUrl: oddBase, issuer: ISS, log: { warn() {}, error() {} }, ...extra });
+            const flow = { query: { code: 'c', state: 's' }, headers: { cookie: cookieHeader({ ov_oauth_state: 's', ov_oauth_verifier: 'v' }) } };
+            for (const a of ['html', 'empty']) {
+                answer = a;
+                const c = mk();
+                const res = fakeRes();
+                await c.handlers.callback(flow, res);
+                assert.equal(res.statusCode, 502, `${a}: the page, not a redirect as if signed in`);
+                assert.match(res.body, /<h1>Sign-in didn&#39;t finish<\/h1>/);
+                assert.ok(!('ov_token' in res.cookies) && !('ov_refresh' in res.cookies) && !('ov_sso_hint' in res.cookies), `${a}: no session, no account hint`);
+                const r = fakeRes();
+                await c.handlers.refresh({ headers: { cookie: cookieHeader({ ov_refresh: 'rt_1' }) } }, r);
+                assert.equal(r.statusCode, 502, `${a}: a refresh with no token is the Network not answering`);
+                assert.ok(!('ov_token' in r.cookies) && !r.cleared.includes('ov_token'), `${a}: the session that is there is neither overwritten nor cleared`);
+            }
+            // The site's own head throws: the page is drawn without it, not a rejected callback.
+            answer = 'empty';
+            const res = fakeRes();
+            await mk({ firstPaint: () => { throw new Error('no head'); } }).handlers.callback(flow, res);
+            assert.equal(res.statusCode, 502);
+            assert.match(res.body, /<h1>Sign-in didn&#39;t finish<\/h1>/);
+            assert.ok(!/no head/.test(res.body));
+        } finally {
+            odd.close();
+        }
     }],
 
     ['misuse: baseUrl and clientId are required; router() needs the express module', async () => {
