@@ -431,7 +431,8 @@ async function callModel(model, request, emit, interruption = () => null) {
  * one step per tool call, updated when it ends. `append(step)` stores a step and may return it; `update(seq, patch)`
  * changes one (a tool that ended, words that finished); `delta(seq, text)` is more text for a step being written.
  * Seqs count from `startSeq` (the run's last seq + 1); `turn` starts at `startTurn` and a person's message opens the
- * next one. Events persist in invocation order, including when a model does not await its streaming callbacks.
+ * next one. Events persist in invocation order, including when a model does not await its streaming callbacks, and as
+ * they were when sent: a delta object reused or changed after the call is not read again.
  */
 function createStepSink({ append, update, delta, runId = null, startSeq = 1, startTurn = 0, toolTitle } = {}) {
     if (typeof append !== 'function') throw new TypeError('agents/loop: createStepSink needs append(step)');
@@ -442,7 +443,12 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
     const patch = async (n, p) => { if (typeof update === 'function') await update(n, p); };
     const more = async (n, t) => { if (typeof delta === 'function') await delta(n, t); };
     let pending = Promise.resolve();
-    return function onEvent(e) {
+    // A caller may reuse or change an event's objects once the call returns (a model that reuses one delta object for
+    // every chunk), so each event is copied when it is queued, not when it is written.
+    const copy = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? { ...v } : v);
+    const snapshot = (e) => (e && typeof e === 'object' ? { ...e, delta: copy(e.delta), message: copy(e.message), toolCall: copy(e.toolCall) } : e);
+    return function onEvent(event) {
+        const e = snapshot(event);
         const next = pending.then(() => persist(e));
         // Report this write's failure to its caller without poisoning subsequent events.
         pending = next.catch(() => {});

@@ -41,6 +41,45 @@ run([
         assert.equal(rows.get(1).text, 'One answer');
         assert.equal(rows.get(1).status, 'done');
     }],
+    ['reused-delta: a delta object the model reuses before storage catches up streams each chunk once, in order', async () => {
+        const rows = new Map(), deltas = [];
+        let release;
+        const blocked = new Promise((resolve) => { release = resolve; });
+        const sink = createStepSink({
+            startSeq: 8,
+            append: async (s) => { rows.set(s.seq, { ...s }); },
+            delta: async (seq, text) => { deltas.push([seq, text]); if (text === 'two ') await blocked; },
+            update: (seq, patch) => Object.assign(rows.get(seq), patch),
+        });
+        const model = { complete: async ({ onDelta }) => {
+            await onDelta({ text: 'One ' });
+            const d = { text: 'two ' };
+            const second = onDelta(d);
+            d.text = 'three';
+            const third = onDelta(d);
+            release();
+            await Promise.all([second, third]);
+            return { stop: 'stop' };
+        } };
+        const out = await runLoop({ model, onEvent: sink });
+        assert.equal(out.stop, 'done');
+        assert.deepEqual(deltas, [[8, 'One '], [8, 'two '], [8, 'three']]);
+        assert.equal(rows.get(8).text, 'One two three');
+        assert.equal(rows.get(8).status, 'done');
+    }],
+    ['reused-delta: the sink copies a reused delta when called directly', async () => {
+        const deltas = [];
+        const sink = createStepSink({
+            append: async () => { await Promise.resolve(); },
+            delta: async (seq, text) => { deltas.push(text); },
+        });
+        const d = { thinking: 'a', text: 'x' };
+        const first = sink({ type: 'message_update', message: { role: 'assistant' }, delta: d });
+        d.thinking = 'b'; d.text = 'y';
+        const second = sink({ type: 'message_update', message: { role: 'assistant' }, delta: d });
+        await Promise.all([first, second]);
+        assert.deepEqual(deltas, ['a', 'x', 'b', 'y']);
+    }],
     ['tool completion follows its pending append and storage failures remain observable', async () => {
         const rows = new Map();
         const sink = createStepSink({
