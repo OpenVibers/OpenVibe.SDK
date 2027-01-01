@@ -1,15 +1,15 @@
 'use strict';
 /**
  * openvibe-sdk/routes: open a connection on a route, from the best healthy location (plan-routes-1222, piece R3).
- * Node only. A route (`relay.robotstreamer`) names the hosts and ports it may reach and an ordered pool of locations
+ * Node only. A route (`relay.twitch`) names the hosts and ports it may reach and an ordered pool of locations
  * (a node, a hosted location, or `direct`: the server this code runs on). Network holds the routes; an admin changes a
  * pool there and every site follows.
  *
  *   const routes = createRoutes({ client, dial });
- *   const { socket, location } = await routes.open('relay.robotstreamer', { host: 'chat.example.com', port: 443 });
+ *   const { socket, location } = await routes.open('relay.twitch', { host: 'chat.example.com', port: 443 });
  *   const res = await routes.fetch('relay.twitch', 'https://api.twitch.tv/helix/streams');
  *   https.get(url, { agent: routes.agent('relay.kick', { secure: true }) });
- *   const chat = routes.webSocket('relay.robotstreamer', 'wss://chat.example.com/ws', { WebSocket, key: (m) => JSON.parse(m).id });
+ *   const chat = routes.webSocket('relay.twitch', 'wss://chat.example.com/ws', { WebSocket, key: (m) => JSON.parse(m).id });
  *   chat.on('message', (data, location) => …); chat.send('…'); chat.roll(); chat.close();
  *
  * Strategies: failover (pool order), rolling (move on a schedule, the new connection up before the old one closes),

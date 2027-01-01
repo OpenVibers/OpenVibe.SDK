@@ -108,7 +108,7 @@ export interface PersonMemoryResult {
     }[];
 }
 
-/** relay: the relay logs, public chat on other platforms (Twitch, Kick, YouTube, RobotStreamer) logged where it was sent. */
+/** relay: the relay logs, public chat on other platforms (Twitch, Kick, YouTube) logged where it was sent. */
 export type ChatArchiveScope = 'global' | 'room' | 'channel' | 'relay';
 export interface ChatArchiveRequest {
     /** Live channel scope is reserved: reports chat.archive_channel_unsupported until Live archives are available. */
@@ -118,10 +118,10 @@ export interface ChatArchiveRequest {
     channelSlug?: string;
     /** Reserved Live username for scope=channel, never a server channel slug. */
     channel?: string;
-    /** With scope=relay and a platform: one channel on that platform (a RobotStreamer robot id, a Twitch channel), 1 to 120 characters. */
+    /** With scope=relay and a platform: one channel on that platform (a Twitch channel), 1 to 120 characters. */
     relayChannel?: string;
     person?: string;
-    /** Relay platform: twitch, kick, youtube (yt) or rs (robotstreamer). */
+    /** Relay platform: twitch, kick, youtube (yt). */
     platform?: string;
     after?: string;
     before?: string;

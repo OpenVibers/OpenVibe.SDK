@@ -60,7 +60,7 @@ run([
                 `  const unreadable: boolean | undefined = view.secret_unreadable;`,
                 `  return { state, unreadable };`,
                 `}`,
-                `connections.create({ platform: 'robotstreamer', account_id: 123, secret: 'fixture', state: null });`,
+                `connections.create({ platform: 'twitch', account_id: 123, secret: 'fixture', state: null });`,
                 `connections.update(7, { state: null });`,
                 `const site = connections.forPerson('usr_01JAB2C3D4E5F6G7H8J9K0MNPQ');`,
                 `site.list();`,
