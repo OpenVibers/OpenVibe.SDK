@@ -541,7 +541,9 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
  *   - a task child { table, key, parent } covers its `key` column (a task's key, not a person) only when the schema has
  *     a foreign key from table(key) to `parent` declared ON DELETE CASCADE, and `parent` is owned: a table map entry
  *     with its subject column, a handled table with every column it names, or a task child that is verified the same
- *     way. The cascade is what proves the child's rows go when the parent's are erased: with NO ACTION or RESTRICT the
+ *     way, and no table map entry of `parent` anonymizes or keeps its rows (a parent row that stays never cascades, so
+ *     a child of one, or of telemetry_samples the SDK anonymizes, is reported; pass accountData.tables, whose entries
+ *     carry their erase, or give `erase` on each entry). The cascade is what proves the child's rows go when the parent's are erased: with NO ACTION or RESTRICT the
  *     erase fails on them, with SET NULL or SET DEFAULT they stay behind, detached. A child whose rows the service's
  *     own erase removes is a handled table in `tables` instead, { table, handles: [<the columns its erase goes by>] }.
  *     A declared link that does not hold reports the table.
@@ -564,7 +566,11 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
     for (const entry of tables) {
         const isObject = !!entry && typeof entry === 'object';
         const table = ident(isObject ? entry.table : entry, 'tables entry');
-        if (isObject && entry.handles === undefined && entry.subject != null) { owners.push({ table, subject: ident(entry.subject, `${table}: subject column`) }); continue; }
+        if (isObject && entry.handles === undefined && entry.subject != null) {
+            // The erase policy as createAccountData reads it (left out is 'delete'): only a delete removes the row.
+            owners.push({ table, subject: ident(entry.subject, `${table}: subject column`), deletes: !entry.erase || entry.erase === 'delete' });
+            continue;
+        }
         if (!isObject || entry.handles === undefined) {
             throw new TypeError(`openvibe-sdk/account-data: uncovered: tables entry "${table}" is a bare name; say which owner columns the service's own code handles, { table: '${table}', handles: ['owner'] }, or exempt it with the reason`);
         }
@@ -581,7 +587,6 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
         const table = ident(entry.table, 'taskKeyed table');
         return { table, key: ident(entry.key, `taskKeyed ${table}: key column`), parent: ident(entry.parent, `taskKeyed ${table}: parent table`) };
     });
-    const exemptTables = new Set();
     const exemptColumns = new Map(); // table → Set of columns
     for (const [name, reason] of Object.entries(exempt)) {
         const [table, column, extra] = name.split('.');
@@ -589,7 +594,7 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
         if (column !== undefined) ident(column, `exempt ${table}: column`);
         if (extra !== undefined) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${name}" is 'table' or 'table.column'`);
         if (typeof reason !== 'string' || !reason.trim()) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${name}" needs a reason`);
-        if (column === undefined) { whole.add(table); exemptTables.add(table); } else exemptColumns.set(table, (exemptColumns.get(table) || new Set()).add(column));
+        if (column === undefined) whole.add(table); else exemptColumns.set(table, (exemptColumns.get(table) || new Set()).add(column));
     }
 
     const schema = new Map(); // table → Set of columns, base tables of the current schema
@@ -626,10 +631,11 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
         if (handledOk(table)) for (const c of says) cover(table, c);
         else reported.add(table); // the code handles a column the table no longer has (or never had)
     }
-    // A task child holds when its foreign key is real and cascades, and its parent is owned; a chain resolves the parent first. An
-    // exempt table owns nothing, so a child of one never holds.
-    const owned = (table) => owners.some((o) => o.table === table && has(table, o.subject)) || handledOk(table)
-        || (whole.has(table) && schema.has(table) && !exemptTables.has(table));
+    // A task child holds when its foreign key is real and cascades, and its parent's rows are deleted by the erase; a chain
+    // resolves the parent first. A parent that any entry anonymizes or keeps stays, so its cascade never fires: its children
+    // do not hold. An exempt table owns nothing, and the SDK's own telemetry is anonymized, so a child of either never holds.
+    const owned = (table) => !owners.some((o) => o.table === table && !o.deletes)
+        && (owners.some((o) => o.table === table && has(table, o.subject)) || handledOk(table));
     const held = new Set(); // the links that hold
     const childOf = new Set(); // the tables with a link that holds
     for (let changed = true; changed;) {

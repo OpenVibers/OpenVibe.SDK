@@ -1057,6 +1057,43 @@ run([
         await db.close();
     }],
 
+    ['uncovered(): a task child of a parent the erase anonymizes or keeps does not hold, since the parent row stays and the cascade never fires', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE scan_tasks (id TEXT PRIMARY KEY, owner TEXT, label TEXT);
+            CREATE TABLE scan_results (id TEXT PRIMARY KEY, subject TEXT REFERENCES scan_tasks(id) ON DELETE CASCADE, score INT);
+            CREATE TABLE scan_notes (id TEXT, subject TEXT REFERENCES scan_results(id) ON DELETE CASCADE);
+            CREATE TABLE telemetry_samples (id TEXT PRIMARY KEY, subject TEXT, at TIMESTAMPTZ DEFAULT now());
+            CREATE TABLE sample_tags (id TEXT, subject TEXT REFERENCES telemetry_samples(id) ON DELETE CASCADE)`);
+        const children = [
+            { table: 'scan_results', key: 'subject', parent: 'scan_tasks' },
+            { table: 'scan_notes', key: 'subject', parent: 'scan_results' },
+        ];
+        const tagged = { sample_tags: 'not claimed in this case' };
+        const erases = [['delete', undefined], ['delete', 'delete'], ['anonymize', { anonymize: { label: null } }], ['keep', { keep: 'a ledger the law makes us keep' }]];
+        for (const [mode, erase] of erases) {
+            // The map as a service passes it: accountData.tables, with the erase policy frozen in.
+            const accountData = createAccountData({ db, service: 'scan', log: quiet, tables: [{ table: 'scan_tasks', subject: 'owner', ...(erase ? { erase } : {}) }] });
+            assert.deepEqual(await uncovered(db, { tables: accountData.tables, taskKeyed: children, exempt: tagged }), mode === 'delete' ? [] : ['scan_notes', 'scan_results'],
+                `${mode}: ${mode === 'delete' ? 'the parent row goes, and its children with it' : 'the parent row stays, so nothing proves its children go'}`);
+            // What the report stands for, against the real erase.
+            await db.exec(`DELETE FROM scan_tasks; INSERT INTO scan_tasks (id, owner) VALUES ('t1', '${A}');
+                INSERT INTO scan_results (id, subject) VALUES ('r1', 't1'); INSERT INTO scan_notes (id, subject) VALUES ('n1', 'r1')`);
+            await accountData.erase([A]);
+            assert.equal(await db.value('SELECT COUNT(*)::int FROM scan_results'), mode === 'delete' ? 0 : 1, `${mode}: the child rows after the erase`);
+        }
+        // Telemetry the SDK covers by itself is anonymized, never deleted: a child of it does not hold either, unless the
+        // service lists telemetry_samples with erase 'delete' itself.
+        const scanOwned = [{ table: 'scan_tasks', subject: 'owner' }];
+        const tags = [...children, { table: 'sample_tags', key: 'subject', parent: 'telemetry_samples' }];
+        assert.deepEqual(await uncovered(db, { tables: scanOwned, taskKeyed: tags }), ['sample_tags'], 'a child of the SDK\'s anonymized telemetry');
+        assert.deepEqual(await uncovered(db, { tables: [...scanOwned, { table: 'telemetry_samples', subject: 'subject', erase: 'delete' }], taskKeyed: tags }), [],
+            'a service that deletes its own telemetry');
+        // A parent with a second role the erase keeps: that person's erase leaves the row, and the children with it.
+        assert.deepEqual(await uncovered(db, { tables: [...scanOwned, { table: 'scan_tasks', subject: 'label', erase: { keep: 'the audit' } }], taskKeyed: children, exempt: tagged }),
+            ['scan_notes', 'scan_results'], 'one entry of the parent keeps its rows');
+        await db.close();
+    }],
+
     ['the three rules hold together: per-role files keep the columns ceiling and their status, export and erase share the owner rule, strict mode never confirms an unscoped role', async () => {
         const db = createDb({ pglite: true });
         // A toy, wallet-free fixture: a two-role table (two guarded person columns) with approved fields (id, label) and an internal-only one, a
