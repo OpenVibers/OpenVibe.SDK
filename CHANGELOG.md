@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.272.0 — 2027-01-01
+
+- restream: one bot for every platform (createChatBot), five bots to copy (#520)
+- openvibe-sdk/platforms: the one list of outside platforms, with what OpenVibe may do on each (#523)
+
 ## 0.271.0 — 2027-01-01
 
 - openvibe-sdk/restream: every platform through one small client (#518)

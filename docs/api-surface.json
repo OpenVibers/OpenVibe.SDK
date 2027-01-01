@@ -465,6 +465,22 @@
         "createPicsClient"
       ]
     },
+    "platforms": {
+      "object": [
+        "ABILITIES",
+        "all",
+        "can",
+        "channelUrl",
+        "createPlatforms",
+        "fold",
+        "fromUrl",
+        "get",
+        "names",
+        "readDocument",
+        "refresh",
+        "state"
+      ]
+    },
     "play": {
       "object": [
         "createPlayClient"
@@ -529,6 +545,9 @@
     },
     "restream": {
       "object": [
+        "createChatBot",
+        "createFakeChat",
+        "createMemoryStore",
         "createRestreamClient",
         "plainError"
       ]
@@ -1780,6 +1799,20 @@
     "successOf": "function",
     "verifyPlan": "function"
   },
+  "openvibe-sdk/platforms": {
+    "ABILITIES": "array",
+    "all": "function",
+    "can": "function",
+    "channelUrl": "function",
+    "createPlatforms": "function",
+    "fold": "function",
+    "fromUrl": "function",
+    "get": "function",
+    "names": "function",
+    "readDocument": "function",
+    "refresh": "function",
+    "state": "function"
+  },
   "openvibe-sdk/play": {
     "createPlayClient": "function"
   },
@@ -1836,6 +1869,9 @@
     "resourceNameOf": "function"
   },
   "openvibe-sdk/restream": {
+    "createChatBot": "function",
+    "createFakeChat": "function",
+    "createMemoryStore": "function",
     "createRestreamClient": "function",
     "plainError": "function"
   },

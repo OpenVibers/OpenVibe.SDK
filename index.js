@@ -88,6 +88,7 @@ module.exports = {
     download: require('./src/download'),
     openre: require('./src/openre'),
     restream: require('./src/restream'),
+    platforms: require('./src/platforms'),
     geo: require('./src/geo'),
     history: require('./src/history'),
     usage: require('./src/usage'),

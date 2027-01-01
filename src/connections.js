@@ -1,7 +1,7 @@
 'use strict';
 /**
  * openvibe-sdk/connections — a person's linked outside accounts on OpenVibe.Network (plan-restream-accounts-1220
- * B1): Twitch/Kick/YouTube channels and custom RTMP/SRT/WHIP endpoints behind one account
+ * B1): channels on the places a person can connect (platforms.names('link')) and custom RTMP/SRT/WHIP endpoints behind one account
  * list, instead of every site keeping its own per-slot logins. Any number of accounts per platform (Network caps
  * at 50, adds rate-limited); the credential is write-only — a view answers has_secret, never the secret.
  *
@@ -19,11 +19,13 @@
  * A person's own token needs nothing else; a service names the person (X-OV-Subject) and Network answers 403
  * connections.grant_required unless that person granted the site connections.use:<platform>. Errors are
  * OpenVibeError: connections.exists (409), connections.limit (409), connections.not_found (404),
- * connections.grant_required (403), connections.rate_limited (429, Retry-After), …
+ * connections.grant_required (403), connections.rate_limited (429, Retry-After), … A known place that cannot be
+ * connected (its `link` is off, and it is not a server of your own) is refused here: connections.not_linkable.
  */
 const { unverifiedClaims } = require('./auth/browser');
 const { beforeSend, isCoreClient } = require('./core/client');
 const { OpenVibeError } = require('./core/errors');
+const platforms = require('./platforms');
 
 const enc = encodeURIComponent;
 const AUDIENCE = 'openvibe.network';
@@ -127,6 +129,15 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
         if (typeof v !== 'string' || !PLATFORM_RE.test(v)) throw new TypeError(`connections: platform "${v}" is not a platform id`);
         return v;
     };
+    // Linking is for a place a person can connect (its `link` in openvibe-sdk/platforms) or a server of their own;
+    // a place the list does not know yet is left to Network.
+    const linkable = (v) => {
+        const place = platforms.get(platform(v));
+        if (place && !place.can.link && place.kind !== 'own') {
+            throw new OpenVibeError({ code: 'connections.not_linkable', message: `connections: ${place.name} accounts cannot be connected to OpenVibe; ${platforms.names('link')} can` });
+        }
+        return v;
+    };
     const site = (v) => {
         if (typeof v !== 'string' || !SITE_RE.test(v)) throw new TypeError(`connections: site "${v}" is not a site id`);
         return v;
@@ -143,7 +154,7 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
         /** Link an account: { platform, account_id, secret, label?, avatar?, scopes?, state? } → { connection } (201). */
         create: (fields = {}, { signal } = {}) => {
             const body = pick(fields, ['platform', 'account_id', 'label', 'avatar', 'scopes', 'state', 'secret']);
-            platform(body.platform);
+            linkable(body.platform);
             const accountId = body.account_id;
             if (!(typeof accountId === 'string' && accountId.trim()) &&
                 !(Number.isSafeInteger(accountId) && !Object.is(accountId, -0))) {
@@ -174,7 +185,7 @@ function createConnectionsClient(client, { baseUrl, subject } = {}) {
             /** Let a site use the caller's accounts on one platform → { grant } (201). */
             create: ({ site: s, platform: p } = {}, { signal } = {}) => {
                 personOnly();
-                return call({ method: 'POST', path: '/api/v1/connections/grants', json: { site: site(s), platform: platform(p) }, idempotencyKey: false, signal });
+                return call({ method: 'POST', path: '/api/v1/connections/grants', json: { site: site(s), platform: linkable(p) }, idempotencyKey: false, signal });
             },
             /** Take a site's platform grant back → { revoked: true, site, platform, capability }. */
             revoke: (s, p, { signal } = {}) => {
