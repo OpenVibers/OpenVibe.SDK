@@ -80,8 +80,9 @@
  * uncovered(db, { tables, taskKeyed, exempt }) lists the tables in the current schema with a person column (subject,
  * subject_id, owner, owner_id, created_by, updated_by, user_id, person, person_id, author, author_id, account_id) that
  * is not covered by how the table is owned: a table map entry for that column, the owner columns the service's own
- * code handles ({ table, handles: [...] } in `tables`), a task child whose foreign key leads to an owned table and
- * deletes with it (ON DELETE CASCADE), the telemetry handling above, or an exemption ('table' or 'table.column' → why).
+ * code handles ({ table, handles: [...] } in `tables`), a task child whose foreign key leads to an owned table whose
+ * erase deletes its rows and deletes with it (ON DELETE CASCADE), the telemetry handling above, or an exemption
+ * ('table' or 'table.column' → why).
  * A service's test asserts the list is empty, so a new table with a person column, a second person role or a task link
  * the schema does not prove fails CI until it is covered or exempted with a reason.
  * A bare name in taskKeyed is refused (up to 0.236.0 it covered any table by its name alone): a caller taking a newer
@@ -534,9 +535,10 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
  *   - a task child { table, key, parent } covers its `key` column (a task's key, not a person) only when the schema has
  *     a foreign key from table(key) to `parent` declared ON DELETE CASCADE, and `parent` is owned: a table map entry
  *     with its subject column, a handled table with every column it names, or a task child that is verified the same
- *     way. The cascade is what proves the child's rows go when the parent's are erased: with NO ACTION or RESTRICT the
- *     erase fails on them, with SET NULL or SET DEFAULT they stay behind, detached. A child whose rows the service's
- *     own erase removes is a handled table in `tables` instead, { table, handles: [<the columns its erase goes by>] }.
+ *     way, and no table map entry of `parent` anonymizes or keeps its rows (a person in that role keeps the parent
+ *     row, so nothing cascades; telemetry_samples anonymizes, so it is never a parent). The cascade is what proves
+ *     the child's rows go when the parent's are erased: with NO ACTION or RESTRICT the erase fails on them, with SET
+ *     NULL or SET DEFAULT they stay behind, detached. A child whose rows the service's own erase removes is a handled table in `tables` instead, { table, handles: [<the columns its erase goes by>] }.
  *     A declared link that does not hold reports the table.
  *     A bare name in `taskKeyed` is refused: it proved nothing (before this version it covered any table by name);
  *   - `exempt` maps 'table' (the whole table) or 'table.column' (one column, e.g. an opaque service role) to the
@@ -557,7 +559,11 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
     for (const entry of tables) {
         const isObject = !!entry && typeof entry === 'object';
         const table = ident(isObject ? entry.table : entry, 'tables entry');
-        if (isObject && entry.handles === undefined && entry.subject != null) { owners.push({ table, subject: ident(entry.subject, `${table}: subject column`) }); continue; }
+        if (isObject && entry.handles === undefined && entry.subject != null) {
+            // Only a role whose erase deletes the row lets a cascade carry the children with it (erase left out is 'delete').
+            owners.push({ table, subject: ident(entry.subject, `${table}: subject column`), deletes: !entry.erase || entry.erase === 'delete' });
+            continue;
+        }
         if (!isObject || entry.handles === undefined) {
             throw new TypeError(`openvibe-sdk/account-data: uncovered: tables entry "${table}" is a bare name; say which owner columns the service's own code handles, { table: '${table}', handles: ['owner'] }, or exempt it with the reason`);
         }
@@ -574,7 +580,6 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
         const table = ident(entry.table, 'taskKeyed table');
         return { table, key: ident(entry.key, `taskKeyed ${table}: key column`), parent: ident(entry.parent, `taskKeyed ${table}: parent table`) };
     });
-    const exemptTables = new Set();
     const exemptColumns = new Map(); // table → Set of columns
     for (const [name, reason] of Object.entries(exempt)) {
         const [table, column, extra] = name.split('.');
@@ -582,7 +587,7 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
         if (column !== undefined) ident(column, `exempt ${table}: column`);
         if (extra !== undefined) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${name}" is 'table' or 'table.column'`);
         if (typeof reason !== 'string' || !reason.trim()) throw new TypeError(`openvibe-sdk/account-data: uncovered: exempt "${name}" needs a reason`);
-        if (column === undefined) { whole.add(table); exemptTables.add(table); } else exemptColumns.set(table, (exemptColumns.get(table) || new Set()).add(column));
+        if (column === undefined) whole.add(table); else exemptColumns.set(table, (exemptColumns.get(table) || new Set()).add(column));
     }
 
     const schema = new Map(); // table → Set of columns, base tables of the current schema
@@ -619,10 +624,12 @@ async function uncovered(db, { tables = [], taskKeyed = [], exempt = {} } = {}) 
         if (handledOk(table)) for (const c of says) cover(table, c);
         else reported.add(table); // the code handles a column the table no longer has (or never had)
     }
-    // A task child holds when its foreign key is real and cascades, and its parent is owned; a chain resolves the parent first. An
+    // A task child holds when its foreign key is real and cascades, and its parent is owned and its rows deleted; a chain
+    // resolves the parent first. A parent with any role that anonymizes or keeps the row (telemetry_samples anonymizes)
+    // never holds: a person in that role keeps the parent row, so the cascade never fires and the children stay. An
     // exempt table owns nothing, so a child of one never holds.
-    const owned = (table) => owners.some((o) => o.table === table && has(table, o.subject)) || handledOk(table)
-        || (whole.has(table) && schema.has(table) && !exemptTables.has(table));
+    const roles = (table) => owners.filter((o) => o.table === table && has(table, o.subject));
+    const owned = (table) => (roles(table).length > 0 || handledOk(table)) && roles(table).every((o) => o.deletes);
     const held = new Set(); // the links that hold
     const childOf = new Set(); // the tables with a link that holds
     for (let changed = true; changed;) {

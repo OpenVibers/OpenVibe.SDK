@@ -60,7 +60,8 @@ export function createAccountData(opts: {
 export function createNetworkSender(opts: { networkInternalUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch; timeoutMs?: number }): NetworkSend;
 /** A task child: its rows go with a task, and `key` holds the task's key. It counts only when the schema has a foreign
  * key from table(key) to `parent` declared ON DELETE CASCADE and `parent` is owned (a table map entry, a handled table
- * with every column it names, or a task child that holds). */
+ * with every column it names, or a task child that holds) and no table map entry of `parent` anonymizes or keeps its
+ * rows (that person keeps the parent row, so nothing cascades; telemetry_samples anonymizes). */
 export interface TaskKeyedTable { table: string; key: string; parent: string }
 export interface UncoveredOptions {
     /**
