@@ -1,19 +1,19 @@
 'use strict';
 /**
  * openvibe-sdk/connections — a person's linked outside accounts on OpenVibe.Network (plan-restream-accounts-1220
- * B1): RobotStreamer robots, Twitch/Kick/YouTube channels and custom RTMP/SRT/WHIP endpoints behind one account
+ * B1): Twitch/Kick/YouTube channels and custom RTMP/SRT/WHIP endpoints behind one account
  * list, instead of every site keeping its own per-slot logins. Any number of accounts per platform (Network caps
  * at 50, adds rate-limited); the credential is write-only — a view answers has_secret, never the secret.
  *
  *   const connections = createConnectionsClient(createClient({ tokenProvider }));
  *   const { connections: mine } = await connections.list();                       // the caller's own
- *   const { connections: robots } = await connections.list({ platform: 'robotstreamer' });
- *   const { connection } = await connections.create({ platform: 'robotstreamer', account_id: 'rs-1', secret: '…' });
- *   await connections.update(connection.id, { label: 'Studio robot', state: 'linked' });
+ *   const { connections: channels } = await connections.list({ platform: 'twitch' });
+ *   const { connection } = await connections.create({ platform: 'twitch', account_id: 'my-channel', secret: '…' });
+ *   await connections.update(connection.id, { label: 'Studio channel', state: 'linked' });
  *   await connections.remove(connection.id);
  *   const { grants } = await connections.grants.list();                            // who may use them, per platform
- *   await connections.grants.create({ site: 'live', platform: 'robotstreamer' });  // connections.use:robotstreamer
- *   await connections.grants.revoke('live', 'robotstreamer');
+ *   await connections.grants.create({ site: 'live', platform: 'twitch' });  // connections.use:twitch
+ *   await connections.grants.revoke('live', 'twitch');
  *   const { connections: theirs } = await connections.forPerson('usr_…').list();   // a granted site acting for them
  *
  * A person's own token needs nothing else; a service names the person (X-OV-Subject) and Network answers 403

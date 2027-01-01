@@ -25,7 +25,7 @@ const { createConnectionsClient, STATUSES, NEXT_STEPS } = require('../src/connec
     let presentGrant = true;
     let dropWriteReply = false;
     let omitWriteBody = false;
-    const VIEW = { id: 7, platform: 'robotstreamer', account_id: 'rs-1', label: 'Main robot', avatar: null, scopes: ['chat'], state: 'linked', has_secret: true, created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z', used_at: null };
+    const VIEW = { id: 7, platform: 'twitch', account_id: 'twitch-1', label: 'Main channel', avatar: null, scopes: ['chat'], state: 'linked', has_secret: true, created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z', used_at: null };
     const server = http.createServer((req, res) => {
         let body = '';
         req.on('data', (c) => { body += c; });
@@ -54,14 +54,14 @@ const { createConnectionsClient, STATUSES, NEXT_STEPS } = require('../src/connec
                 if (omitWriteBody) { res.writeHead(204); return res.end(); }
                 return json(200, { deleted: true, id: 7 });
             }
-            if (path === '/api/v1/connections/grants' && req.method === 'GET') return json(200, { grants: [{ site: 'live', platform: 'robotstreamer', capability: 'connections.use:robotstreamer', created_at: '2026-12-20T00:00:00Z', revoked_at: null }] });
-            if (path === '/api/v1/connections/grants' && req.method === 'POST') return json(201, { grant: { site: 'live', platform: 'robotstreamer', capability: 'connections.use:robotstreamer', created_at: '2026-12-20T00:00:00Z', revoked_at: null } });
-            if (path === '/api/v1/connections/grants/live/robotstreamer' && req.method === 'DELETE') {
+            if (path === '/api/v1/connections/grants' && req.method === 'GET') return json(200, { grants: [{ site: 'live', platform: 'twitch', capability: 'connections.use:twitch', created_at: '2026-12-20T00:00:00Z', revoked_at: null }] });
+            if (path === '/api/v1/connections/grants' && req.method === 'POST') return json(201, { grant: { site: 'live', platform: 'twitch', capability: 'connections.use:twitch', created_at: '2026-12-20T00:00:00Z', revoked_at: null } });
+            if (path === '/api/v1/connections/grants/live/twitch' && req.method === 'DELETE') {
                 if (!presentGrant) return json(404, { code: 'connections.grant_not_found' });
                 presentGrant = false;
                 if (dropWriteReply) return res.destroy();
                 if (omitWriteBody) { res.writeHead(204); return res.end(); }
-                return json(200, { revoked: true, site: 'live', platform: 'robotstreamer', capability: 'connections.use:robotstreamer' });
+                return json(200, { revoked: true, site: 'live', platform: 'twitch', capability: 'connections.use:twitch' });
             }
             return json(404, { type: 'about:blank', title: 'nope', status: 404 });
         });
@@ -78,33 +78,33 @@ const { createConnectionsClient, STATUSES, NEXT_STEPS } = require('../src/connec
 
     try {
         const listed = await conn.list();
-        assert.deepStrictEqual(listed.connections.map((c) => [c.id, c.platform, c.account_id, c.has_secret]), [[7, 'robotstreamer', 'rs-1', true]]);
+        assert.deepStrictEqual(listed.connections.map((c) => [c.id, c.platform, c.account_id, c.has_secret]), [[7, 'twitch', 'twitch-1', true]]);
         assert.ok(!('secret' in listed.connections[0]), 'the view never carries the secret');
-        await conn.list({ platform: 'robotstreamer' });
-        const created = await conn.create({ platform: 'robotstreamer', account_id: 'rs-1', label: 'Main robot', scopes: ['chat'], secret: 'rs-token-1' });
+        await conn.list({ platform: 'twitch' });
+        const created = await conn.create({ platform: 'twitch', account_id: 'twitch-1', label: 'Main channel', scopes: ['chat'], secret: 'twitch-token-1' });
         assert.strictEqual(created.connection.id, 7);
         await conn.update(7, { label: 'Renamed' });
         assert.deepStrictEqual(await conn.remove(7), { deleted: true, id: 7 });
         await conn.grants.list();
-        await conn.grants.create({ site: 'live', platform: 'robotstreamer' });
-        await conn.grants.revoke('live', 'robotstreamer');
+        await conn.grants.create({ site: 'live', platform: 'twitch' });
+        await conn.grants.revoke('live', 'twitch');
         const site = createConnectionsClient(coreWithToken(serviceToken(['network.connections.use']))).forPerson(U1);
-        await site.list({ platform: 'robotstreamer' });
+        await site.list({ platform: 'twitch' });
 
         assert.deepStrictEqual(seen.map((s) => `${s.method} ${s.url}`), [
             'GET /api/v1/connections',
-            'GET /api/v1/connections?platform=robotstreamer',
+            'GET /api/v1/connections?platform=twitch',
             'POST /api/v1/connections',
             'PATCH /api/v1/connections/7',
             'DELETE /api/v1/connections/7',
             'GET /api/v1/connections/grants',
             'POST /api/v1/connections/grants',
-            'DELETE /api/v1/connections/grants/live/robotstreamer',
-            'GET /api/v1/connections?platform=robotstreamer',
+            'DELETE /api/v1/connections/grants/live/twitch',
+            'GET /api/v1/connections?platform=twitch',
         ]);
-        assert.deepStrictEqual(seen[2].body, { platform: 'robotstreamer', account_id: 'rs-1', label: 'Main robot', scopes: ['chat'], secret: 'rs-token-1' }, 'create sends the secret once, write-only');
+        assert.deepStrictEqual(seen[2].body, { platform: 'twitch', account_id: 'twitch-1', label: 'Main channel', scopes: ['chat'], secret: 'twitch-token-1' }, 'create sends the secret once, write-only');
         assert.deepStrictEqual(seen[3].body, { label: 'Renamed' });
-        assert.deepStrictEqual(seen[6].body, { site: 'live', platform: 'robotstreamer' });
+        assert.deepStrictEqual(seen[6].body, { site: 'live', platform: 'twitch' });
         assert.ok(seen.slice(0, 8).every((s) => s.subject === null), 'a person\'s own client names nobody');
         assert.strictEqual(seen[8].subject, U1, 'forPerson names the person (the service acts under its grant)');
         assert.strictEqual(seen[8].cookie, undefined, 'delegated requests omit browser credentials');
@@ -121,8 +121,8 @@ const { createConnectionsClient, STATUSES, NEXT_STEPS } = require('../src/connec
         };
         for (const [remove, restore, confirmation, absent] of [
             [(c) => c.remove(7), () => { presentConnection = true; }, { deleted: true, id: 7 }, 'connections.not_found'],
-            [(c) => c.grants.revoke('live', 'robotstreamer'), () => { presentGrant = true; },
-                { revoked: true, site: 'live', platform: 'robotstreamer', capability: 'connections.use:robotstreamer' },
+            [(c) => c.grants.revoke('live', 'twitch'), () => { presentGrant = true; },
+                { revoked: true, site: 'live', platform: 'twitch', capability: 'connections.use:twitch' },
                 'connections.grant_not_found'],
         ]) {
             restore();
@@ -150,24 +150,24 @@ const { createConnectionsClient, STATUSES, NEXT_STEPS } = require('../src/connec
 
         // Argument checks happen before any call.
         const before = seen.length;
-        assert.throws(() => conn.create({ platform: 'robotstreamer', account_id: 'rs-1' }), TypeError, 'create without a secret is refused client-side');
-        assert.throws(() => conn.create({ platform: 'RobotStreamer', account_id: 'rs-1', secret: 'x' }), TypeError, 'platform ids are lowercase');
+        assert.throws(() => conn.create({ platform: 'twitch', account_id: 'twitch-1' }), TypeError, 'create without a secret is refused client-side');
+        assert.throws(() => conn.create({ platform: 'Twitch', account_id: 'twitch-1', secret: 'x' }), TypeError, 'platform ids are lowercase');
         assert.throws(() => conn.update(0, { label: 'x' }), TypeError, 'a connection id is a positive integer');
         assert.throws(() => conn.remove('7'), TypeError, 'string ids are refused');
-        assert.throws(() => conn.grants.create({ platform: 'robotstreamer' }), TypeError, 'a grant names its site');
+        assert.throws(() => conn.grants.create({ platform: 'twitch' }), TypeError, 'a grant names its site');
         assert.throws(() => conn.forPerson('not-a-subject'), TypeError, 'forPerson takes a usr_ subject id');
         assert.throws(() => conn.forPerson(), TypeError);
         assert.throws(() => conn.forPerson(null), TypeError);
         await assert.rejects(conn.forPerson(U1).list(), { code: 'connections.service_capability' });
         const narrow = createConnectionsClient(coreWithToken(serviceToken([]))).forPerson(U1);
         await assert.rejects(narrow.list(), { code: 'connections.service_capability' });
-        for (const cap of ['connections.use', 'connections.*', 'connections.use:robotstreamer', 'network.connections.robotstreamer.use']) {
+        for (const cap of ['connections.use', 'connections.*', 'connections.use:twitch', 'network.connections.twitch.use']) {
             const unsupported = createConnectionsClient(coreWithToken(serviceToken([cap]))).forPerson(U1);
             await assert.rejects(unsupported.list(), { code: 'connections.service_capability' });
         }
         assert.throws(() => site.grants.list(), { code: 'connections.grants_person_only' });
-        assert.throws(() => site.grants.create({ site: 'live', platform: 'robotstreamer' }), { code: 'connections.grants_person_only' });
-        assert.throws(() => site.grants.revoke('live', 'robotstreamer'), { code: 'connections.grants_person_only' });
+        assert.throws(() => site.grants.create({ site: 'live', platform: 'twitch' }), { code: 'connections.grants_person_only' });
+        assert.throws(() => site.grants.revoke('live', 'twitch'), { code: 'connections.grants_person_only' });
         assert.strictEqual(seen.length, before, 'no refused call reached the server');
 
         for (const cap of ['network.connections.*', 'network.*']) {
@@ -177,15 +177,15 @@ const { createConnectionsClient, STATUSES, NEXT_STEPS } = require('../src/connec
 
         activeGrant = false;
         await assert.rejects(site.list(), { status: 403, code: 'connections.grant_required' });
-        const numeric = await conn.create({ platform: 'robotstreamer', account_id: 123, secret: 'local-fixture', state: null });
+        const numeric = await conn.create({ platform: 'twitch', account_id: 123, secret: 'local-fixture', state: null });
         assert.strictEqual(numeric.connection.id, 7);
         assert.strictEqual(seen.at(-1).body.account_id, 123);
-        assert.throws(() => conn.create({ platform: 'robotstreamer', account_id: Number.MAX_SAFE_INTEGER + 1, secret: 'local-fixture' }), TypeError);
+        assert.throws(() => conn.create({ platform: 'twitch', account_id: Number.MAX_SAFE_INTEGER + 1, secret: 'local-fixture' }), TypeError);
 
         const reloaded = createConnectionsClient(createClient({ baseUrls: { network: base }, retries: 2, retryDelayMs: 1 }));
         for (const [method, absent, path] of [
             [() => reloaded.remove(7), 'connections.not_found', '/api/v1/connections/7'],
-            [() => reloaded.grants.revoke('live', 'robotstreamer'), 'connections.grant_not_found', '/api/v1/connections/grants/live/robotstreamer'],
+            [() => reloaded.grants.revoke('live', 'twitch'), 'connections.grant_not_found', '/api/v1/connections/grants/live/twitch'],
         ]) {
             presentConnection = true;
             presentGrant = true;

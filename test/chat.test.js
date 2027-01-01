@@ -154,7 +154,7 @@ run([
         await chat.archive.person('alice', { platform: 'twitch', limit: 20 });
         await chat.archive.person('Alice Smith');
         await chat.archive.messages({ scope: 'room', serverSlug: 'open-lab', channelSlug: 'general' });
-        await chat.archive.messages({ scope: 'relay', platform: 'rs', relayChannel: '1234', limit: 50 });
+        await chat.archive.messages({ scope: 'relay', platform: 'twitch', relayChannel: '1234', limit: 50 });
         await chat.archive.message('l99', 3);
         assert.deepEqual(srv.requests.map((r) => [r.method, r.url]), [
             ['GET', '/api/v1/archive/messages?scope=global&order=desc&limit=5'],
@@ -167,7 +167,7 @@ run([
             ['GET', '/api/v1/archive/people/alice?platform=twitch&limit=20'],
             ['GET', '/api/v1/archive/people/Alice%20Smith'],
             ['GET', '/api/v1/archive/messages?scope=room&serverSlug=open-lab&channelSlug=general'],
-            ['GET', '/api/v1/archive/messages?scope=relay&platform=rs&relayChannel=1234&limit=50'],
+            ['GET', '/api/v1/archive/messages?scope=relay&platform=twitch&relayChannel=1234&limit=50'],
             ['GET', '/api/v1/archive/messages/l99?context=3'],
         ]);
         assert.ok(srv.requests.every((r) => r.headers.authorization === undefined && r.headers.cookie === undefined), 'public archive reads strip inherited Authorization and Cookie headers');
@@ -190,8 +190,8 @@ run([
         await chat.mcpCall('chat_archive_search', { q: 'hi', scope: 'relay', roomSlug: null });
         assert.deepEqual(srv.requests.slice(before).map((r) => r.url), ['/api/v1/archive/messages?scope=relay', '/api/v1/archive/search?q=hi&scope=global', '/api/v1/archive/search?q=hi&scope=relay']);
         await assert.rejects(() => chat.archive.messages({ scope: 'relay', relayChannel: '1234' }), (err) => err.code === 'chat.archive_query_invalid' && /platform/.test(err.message), 'relayChannel needs a platform');
-        await assert.rejects(() => chat.archive.messages({ platform: 'rs', relayChannel: '1234' }), (err) => err.code === 'chat.archive_query_invalid', 'relayChannel needs scope=relay');
-        await assert.rejects(() => chat.archive.messages({ scope: 'relay', platform: 'rs', relayChannel: 'x'.repeat(121) }), (err) => err.code === 'chat.archive_query_invalid');
+        await assert.rejects(() => chat.archive.messages({ platform: 'twitch', relayChannel: '1234' }), (err) => err.code === 'chat.archive_query_invalid', 'relayChannel needs scope=relay');
+        await assert.rejects(() => chat.archive.messages({ scope: 'relay', platform: 'twitch', relayChannel: 'x'.repeat(121) }), (err) => err.code === 'chat.archive_query_invalid');
         await assert.rejects(() => chat.archive.messages({ scope: 'channel', relayChannel: '1234' }), (err) => err.code === 'chat.archive_query_invalid');
         await assert.rejects(() => chat.archive.message('x99'), (err) => err.code === 'chat.archive_ref_invalid');
         assert.deepEqual(MCP_TOOLS.map((t) => t.name), ['chat_archive_search']);
@@ -202,8 +202,8 @@ run([
         assert.deepEqual(MCP_TOOLS[0].inputSchema.dependentSchemas, { relayChannel: { required: ['scope', 'platform'], properties: { scope: { const: 'relay' } } } }, 'a relay channel needs scope relay in the MCP schema');
         await chat.mcpCall('chat_archive_search', { q: 'hello', scope: 'global', ignored: 'x' });
         assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=hello&scope=global');
-        await chat.mcpCall('chat_archive_search', { q: 'refund', scope: 'relay', platform: 'rs', relayChannel: '1234' });
-        assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=refund&scope=relay&relayChannel=1234&platform=rs', 'the MCP tool forwards relay filters');
+        await chat.mcpCall('chat_archive_search', { q: 'refund', scope: 'relay', platform: 'twitch', relayChannel: '1234' });
+        assert.equal(srv.requests[srv.requests.length - 1].url, '/api/v1/archive/search?q=refund&scope=relay&relayChannel=1234&platform=twitch', 'the MCP tool forwards relay filters');
         assert.deepEqual(MCP_TOOLS[0].inputSchema.properties.scope.enum, ['global', 'room', 'relay']);
         assert.equal(srv.requests[srv.requests.length - 1].headers.authorization, undefined, 'the MCP search is anonymous by default');
         assert.equal(srv.requests[srv.requests.length - 1].headers.cookie, undefined, 'the MCP search strips inherited cookies');
