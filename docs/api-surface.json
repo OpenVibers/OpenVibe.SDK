@@ -529,6 +529,9 @@
     },
     "restream": {
       "object": [
+        "createChatBot",
+        "createFakeChat",
+        "createMemoryStore",
         "createRestreamClient",
         "plainError"
       ]
@@ -1836,6 +1839,9 @@
     "resourceNameOf": "function"
   },
   "openvibe-sdk/restream": {
+    "createChatBot": "function",
+    "createFakeChat": "function",
+    "createMemoryStore": "function",
     "createRestreamClient": "function",
     "plainError": "function"
   },
