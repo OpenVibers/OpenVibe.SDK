@@ -1057,6 +1057,45 @@ run([
         await db.close();
     }],
 
+    ['uncovered(): a cascade proves nothing under a parent whose erase anonymizes or keeps its rows', async () => {
+        const db = createDb({ pglite: true });
+        await db.exec(`CREATE TABLE tickets (id TEXT PRIMARY KEY, owner TEXT, author_id TEXT);
+            CREATE TABLE ticket_logs (id TEXT, subject TEXT REFERENCES tickets(id) ON DELETE CASCADE, body TEXT);
+            CREATE TABLE ledger (id TEXT PRIMARY KEY, owner TEXT);
+            CREATE TABLE ledger_lines (id TEXT, subject TEXT REFERENCES ledger(id) ON DELETE CASCADE);
+            CREATE TABLE telemetry_samples (id TEXT PRIMARY KEY, subject TEXT);
+            CREATE TABLE sample_notes (id TEXT, subject TEXT REFERENCES telemetry_samples(id) ON DELETE CASCADE)`);
+        const tables = [
+            { table: 'tickets', subject: 'owner' },
+            { table: 'tickets', subject: 'author_id', erase: { anonymize: {} } },
+            { table: 'ledger', subject: 'owner', erase: { keep: 'a bookkeeping record' } },
+        ];
+        const taskKeyed = [
+            { table: 'ticket_logs', key: 'subject', parent: 'tickets' },
+            { table: 'ledger_lines', key: 'subject', parent: 'ledger' },
+            { table: 'sample_notes', key: 'subject', parent: 'telemetry_samples' },
+        ];
+        // The map as createAccountData froze it reads the same as the raw entries.
+        const accountData = createAccountData({ db, service: 'desk', log: quiet, tables });
+        for (const map of [tables, accountData.tables]) {
+            assert.deepEqual(await uncovered(db, { tables: map, taskKeyed }), ['ledger_lines', 'sample_notes', 'ticket_logs'],
+                'an anonymized role, a kept table and telemetry (anonymized) keep the parent row, so the children stay');
+        }
+        // The control: the same links hold once every role of the parent deletes.
+        assert.deepEqual(await uncovered(db, {
+            tables: [{ table: 'tickets', subject: 'owner' }, { table: 'tickets', subject: 'author_id', erase: 'delete' },
+                { table: 'ledger', subject: 'owner' }, { table: 'telemetry_samples', subject: 'subject' }],
+            taskKeyed,
+        }), []);
+        // What the report is about, against the real erase: a person only in the anonymized role keeps the ticket and its logs.
+        await db.exec(`INSERT INTO tickets (id, owner, author_id) VALUES ('t1', '${B}', '${A}');
+            INSERT INTO ticket_logs (id, subject, body) VALUES ('l1', 't1', 'written by A')`);
+        await accountData.erase([A]);
+        assert.deepEqual((await db.many('SELECT id, author_id FROM tickets')), [{ id: 't1', author_id: null }]);
+        assert.deepEqual((await db.many('SELECT id FROM ticket_logs')).map((r) => r.id), ['l1']);
+        await db.close();
+    }],
+
     ['the three rules hold together: per-role files keep the columns ceiling and their status, export and erase share the owner rule, strict mode never confirms an unscoped role', async () => {
         const db = createDb({ pglite: true });
         // A toy, wallet-free fixture: a two-role table (two guarded person columns) with approved fields (id, label) and an internal-only one, a
