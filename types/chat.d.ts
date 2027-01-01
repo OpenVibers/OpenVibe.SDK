@@ -108,7 +108,7 @@ export interface PersonMemoryResult {
     }[];
 }
 
-/** relay: the relay logs, public chat on other platforms (Twitch, Kick, YouTube) logged where it was sent. */
+/** relay: the relay logs, public chat on the places whose `log` is on in openvibe-sdk/platforms (Twitch, YouTube, Kick), logged where it was sent. */
 export type ChatArchiveScope = 'global' | 'room' | 'channel' | 'relay';
 export interface ChatArchiveRequest {
     /** Live channel scope is reserved: reports chat.archive_channel_unsupported until Live archives are available. */
@@ -121,7 +121,7 @@ export interface ChatArchiveRequest {
     /** With scope=relay and a platform: one channel on that platform (a Twitch channel), 1 to 120 characters. */
     relayChannel?: string;
     person?: string;
-    /** Relay platform: twitch, kick, youtube (yt). */
+    /** Relay platform: twitch, youtube (yt), kick: a place with `log` in openvibe-sdk/platforms; another known place is refused. */
     platform?: string;
     after?: string;
     before?: string;

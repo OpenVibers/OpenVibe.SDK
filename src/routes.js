@@ -48,6 +48,7 @@ const { EventEmitter } = require('node:events');
 const { OpenVibeError } = require('./core/errors');
 const { isPublicLiteral } = require('./testing/apps');
 const { redact } = require('./redact');
+const platforms = require('./platforms');
 
 const REFUSAL = new Set([401, 403, 429]);
 const GONE = new Set([401, 403, 404, 410]);     // Network's answer to reading a route that is gone, switched off or not this caller's
@@ -237,6 +238,9 @@ function createRoutes({ client, dial = null, direct = null, lookup = dns.promise
 
     /** A TCP stream to host:port on the route: { socket, location }. */
     async function open(name, { host: rawHost, port: rawPort, signedIn = false, key = null, exclude = [] } = {}) {
+        // A chat relay route (relay.<platform>) is only for a place whose chat OpenVibe may read (openvibe-sdk/platforms).
+        const place = /^relay\./.test(String(name)) ? platforms.get(String(name).slice(6)) : null;
+        if (place && !place.can.chat_read) throw fail('routes.not_allowed', `${name}: OpenVibe does not read ${place.name} chat`, { final: true });
         const route = { ...(await config(name)), name };
         if (route.enabled === false) throw fail('routes.disabled', `${name} is switched off`);
         if (paused.has(name) || route.paused) throw fail('routes.paused', `${name} is paused: ${(paused.get(name) || route.paused || {}).reason || 'the other side said stop'}`);

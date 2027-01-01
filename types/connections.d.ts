@@ -1,5 +1,5 @@
 /** openvibe-sdk/connections: a person's linked outside accounts on OpenVibe.Network (plan-restream-accounts-1220 B1) —
- *  Twitch/Kick/YouTube and custom ingest endpoints behind one list, with per-site grants. The
+ *  the places whose `link` is on in openvibe-sdk/platforms and custom ingest endpoints behind one list, with per-site grants. The
  *  credential is write-only: views answer has_secret, never the secret. */
 import type { OpenVibeClient } from './core';
 
