@@ -38,6 +38,7 @@ const { parseSSE } = require('./realtime');
 
 const enc = encodeURIComponent;
 const history = require('./chat-history');
+const platforms = require('./platforms');
 
 /** The kinds chat.embed@1 names; anything else is not a preview this SDK returns. */
 const EMBED_KINDS = new Set(['link', 'video', 'image', 'live', 'picture', 'design', 'post', 'profile', 'game']);
@@ -75,11 +76,20 @@ function isArchiveMessage(value) {
     return typeof value.text === 'string' && typeof value.timestamp === 'string';
 }
 
+// The places whose chat may be kept and shown (their `log` ability in openvibe-sdk/platforms), with short spellings: twitch, youtube (yt), kick.
+const LOGGED = platforms.all().filter((p) => p.can.log);
+const LOGGED_IDS = LOGGED.map((p) => [p.id, ...p.aka.map(platforms.fold).filter((a) => a.length <= 3)]).map(([id, ...short]) => (short.length ? `${id} (${short.join(', ')})` : id)).join(', ');
+/** The relay logs hold only places whose chat may be kept: a known place without `log` is refused, whatever it is called. */
+function refuseUnlogged(platform, verb) {
+    const place = typeof platform === 'string' && platform.trim() ? platforms.get(platform) : null;
+    if (place && !place.can.log) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: ${place.name} chat is not kept on OpenVibe; the relay logs hold ${platforms.names('log')}` });
+}
+
 /** MCP tool descriptors for the public chat archive (mounted by an MCP server fronting this client). */
 const MCP_TOOLS = [
     {
         name: 'chat_archive_search',
-        description: 'Search the public OpenVibe.Chat archive (global chat, public rooms and the relay logs: what people said in public on Twitch, Kick and YouTube; removed, private and opted-out messages are never returned). Returns messages with their permalink refs (/logs/m/<ref>) and a cursor for older results.',
+        description: `Search the public OpenVibe.Chat archive (global chat, public rooms and the relay logs: what people said in public on ${platforms.names('log')}; removed, private and opted-out messages are never returned). Returns messages with their permalink refs (/logs/m/<ref>) and a cursor for older results.`,
         inputSchema: {
             type: 'object',
             properties: {
@@ -90,7 +100,7 @@ const MCP_TOOLS = [
                 channelSlug: { type: 'string', description: 'A public server channel slug (needs serverSlug; a server room, never a Live username).' },
                 relayChannel: { type: 'string', minLength: 1, maxLength: 120, description: 'With scope=relay and a platform: one channel on that platform (a Twitch channel).' },
                 person: { type: 'string' },
-                platform: { type: 'string', description: 'Relay platform: twitch, kick, youtube (yt).' },
+                platform: { type: 'string', description: `Relay platform: ${LOGGED_IDS}.` },
                 after: { type: 'string' },
                 before: { type: 'string' },
                 cursor: { type: 'string' },
@@ -128,6 +138,7 @@ function createChatClient(client, defaults = {}) {
         if (q.scope !== undefined && !['global', 'room', 'channel', 'relay'].includes(q.scope)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: scope must be global, room, channel or relay` });
         if (q.order !== undefined && !['asc', 'desc'].includes(q.order)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: order must be asc or desc` });
         if (q.limit !== undefined && (!Number.isInteger(q.limit) || q.limit < 1)) throw new OpenVibeError({ code: 'chat.archive_query_invalid', message: `${verb}: limit must be a positive integer` });
+        refuseUnlogged(q.platform, verb);
         const roomFilter = q.roomSlug || q.serverSlug || q.channelSlug;
         // Chat tests presence, not truthiness (an empty roomSlug is still a room filter): a filter is given when the request
         // builder sends it, so undefined, null and false (which it leaves out, src/core/client.js) are not filters.
@@ -196,7 +207,9 @@ function createChatClient(client, defaults = {}) {
         person: async (name, query = {}, o = {}) => {
             const ref = String(name == null ? '' : name).trim();
             if (!ref) throw new OpenVibeError({ code: 'chat.archive_name_required', message: 'archive.person: a name, username, relay name or subject id is required' });
-            return archiveCall({ path: `/api/v1/archive/people/${enc(ref)}`, query: archiveQuery(query) }, o);
+            const q = archiveQuery(query);
+            refuseUnlogged(q.platform, 'archive.person');
+            return archiveCall({ path: `/api/v1/archive/people/${enc(ref)}`, query: q }, o);
         },
     };
 

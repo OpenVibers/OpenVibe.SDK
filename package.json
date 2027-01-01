@@ -532,6 +532,11 @@
       "import": "./esm/openre.mjs",
       "default": "./src/openre.js"
     },
+    "./platforms": {
+      "types": "./types/platforms.d.ts",
+      "import": "./esm/platforms.mjs",
+      "default": "./src/platforms.js"
+    },
     "./restream": {
       "types": "./types/restream.d.ts",
       "import": "./esm/restream.mjs",
