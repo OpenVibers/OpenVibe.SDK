@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.269.0 — 2026-12-31
+
+- account-data: a task child of a parent the erase keeps does not hold (#513)
+
 ## 0.268.0 — 2026-12-31
 
 - find: type the owner and earlier field marks and the receipt's dropped counts (#509)
