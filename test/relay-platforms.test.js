@@ -103,7 +103,7 @@ run([
         const kept = platforms.all().filter((p) => p.can.log);
         assert.ok(tool.description.includes(`what people said in public on ${platforms.names('log')};`));
         const says = tool.inputSchema.properties.platform.description;
-        assert.equal(says, 'Relay platform: twitch, youtube (yt), kick.');
+        assert.ok(says.startsWith('Relay platform: twitch, youtube (yt), kick') && says.endsWith('.'), says);   // the list grows at its end
         for (const p of kept) assert.ok(says.includes(p.id), p.id);
         for (const p of without('log')) assert.ok(!new RegExp(`\\b${p.id}\\b`).test(says) && !tool.description.includes(p.name), `${p.id} is not offered`);
     }],

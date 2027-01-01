@@ -56,13 +56,16 @@ run([
     }],
 
     ['names makes a sentence, with a limit and "and N more"', async () => {
-        assert.equal(platforms.names('chat_read'), 'Twitch, YouTube and Kick');
+        assert.equal(platforms.names(['twitch', 'youtube', 'kick']), 'Twitch, YouTube and Kick');
+        // the list grows (a place gains its chat): the sentence names exactly the places that can, whoever they are
+        const chats = platforms.all().filter((p) => p.can.chat_read).map((p) => p.name);
+        assert.ok(chats.length >= 3 && platforms.names('chat_read') === `${chats.slice(0, -1).join(', ')} and ${chats[chats.length - 1]}`, platforms.names('chat_read'));
         assert.equal(platforms.names('controls'), '', 'no outside place has robots to drive');
         assert.equal(platforms.names(['kick', 'yt']), 'Kick and YouTube');
         assert.equal(platforms.names(['nowhere']), '');
         const more = platforms.all().filter((p) => p.can.video).length - 3;
         assert.equal(platforms.names('video', { limit: 3 }), `Twitch, YouTube, Facebook and ${more} more`);
-        assert.equal(platforms.names('chat_read', { limit: 3 }), 'Twitch, YouTube and Kick', 'no "and 0 more"');
+        assert.equal(platforms.names('chat_read', { limit: chats.length }), platforms.names('chat_read'), 'no "and 0 more"');
         assert.ok(platforms.names(null, { limit: 2 }).endsWith(`and ${platforms.all().length - 2} more`));
         assert.throws(() => platforms.names('chats'), TypeError);
     }],

@@ -3,7 +3,7 @@
  * openvibe-sdk/platforms — the one list of outside platforms for every OpenVibe site: OpenRestream's catalogue
  * (openre.stream, GET /api/v1/platforms), with what OpenVibe may do on each place. No site keeps its own list.
  *
- *   import * as platforms from 'openvibe-sdk/platforms';   // or the platforms export of openvibe-sdk
+ *   // platforms: everything openvibe-sdk/platforms exports, or the platforms export of openvibe-sdk
  *   platforms.get('YT');                              // { id: 'youtube', name: 'YouTube', aka, kind, group, colour, can, channel }
  *   platforms.can('twitch', 'chat_read');             // true; abilities: video, chat_read, chat_write, log, controls, link
  *   platforms.names('chat_read');                     // 'Twitch, YouTube and Kick'
