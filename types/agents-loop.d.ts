@@ -27,7 +27,9 @@ export interface LoopMessage {
 export interface LoopModelTurn {
     text?: string;
     thinking?: string;
+    /** Omitted input defaults to {}; supplied input must be an object, otherwise the call receives an error result. */
     tool_calls?: Array<{ id?: string; name: string; input?: Record<string, unknown> }>;
+    /** 'length' without tool calls ends the run with 'error', retaining partial output and usage. */
     stop?: 'stop' | 'tool_use' | 'length' | 'error' | 'aborted';
     usage?: { tokens?: number };
     cost?: { usd?: number };
@@ -116,6 +118,7 @@ export interface StepSinkOptions {
     startTurn?: number;
     toolTitle?(call: LoopToolCall): string | undefined;
 }
+/** Events persist in invocation order, including asynchronous append/update/delta callbacks, with the values they had when sent (a reused delta object, and a tool's input and result, are copied at the call; an ArrayBuffer, typed array, Buffer or DataView in them gets storage of its own). Each call reports its own storage failure. */
 export function createStepSink(options: StepSinkOptions): (event: LoopEvent) => Promise<void>;
 export function checkInput(schema: Record<string, unknown> | undefined, value: unknown, at?: string): string | null;
 export const STOPS: LoopStop[];
