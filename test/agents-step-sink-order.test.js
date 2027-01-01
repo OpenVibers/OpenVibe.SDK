@@ -131,6 +131,53 @@ run([
         assert.deepEqual(rows.get(1).tool_call, { name: 'lookup', input: { query: 'two', at } });
         assert.deepEqual(rows.get(1).result, { hits: [{ title: 'first' }], note: null });
     }],
+    ['reused-result-bytes: typed views, a DataView and an ArrayBuffer changed after the call are stored as they were sent', async () => {
+        const rows = new Map();
+        const sink = createStepSink({
+            append: async (s) => { await Promise.resolve(); if (s.text === 'bad') throw new Error('storage unavailable'); rows.set(s.seq, structuredClone(s)); },
+            update: (seq, patch) => Object.assign(rows.get(seq), structuredClone(patch)),
+        });
+        const failed = sink({ type: 'message_end', message: { role: 'user', text: 'bad' } });
+        const checked = assert.rejects(failed, /storage unavailable/);
+        const key = Uint8Array.of(1, 2);
+        const call = { id: 'tool1', name: 'lookup', input: { key } };
+        const started = sink({ type: 'tool_start', toolCall: call });
+        key[0] = 5;
+        const raw = new ArrayBuffer(2);
+        const view = new DataView(new ArrayBuffer(4), 1, 2);
+        view.setUint8(0, 3);
+        const buf = Buffer.from([4]);
+        const result = { bytes: Uint8Array.of(7), raw, view, buf };
+        const ended = sink({ type: 'tool_end', toolCall: call, result, isError: false });
+        result.bytes[0] = 9;
+        new Uint8Array(raw)[0] = 9;
+        view.setUint8(0, 9);
+        buf[0] = 9;
+        await Promise.all([checked, started, ended]);
+        assert.equal(rows.get(2).status, 'done');
+        assert.deepEqual([...rows.get(2).tool_call.input.key], [1, 2]);
+        const got = rows.get(2).result;
+        assert.equal(got.bytes[0], 7);
+        assert.equal(new Uint8Array(got.raw)[0], 0);
+        assert.equal(got.view.byteLength, 2);
+        assert.equal(got.view.getUint8(0), 3);
+        assert.deepEqual([...got.buf], [4]);
+    }],
+    ['reused-result-bytes: unchanged bytes are stored as sent, and a Buffer stays a Buffer', async () => {
+        const rows = new Map(), seen = [];
+        const sink = createStepSink({
+            append: async (s) => { await Promise.resolve(); rows.set(s.seq, structuredClone(s)); },
+            update: (seq, patch) => { seen.push(patch.result); Object.assign(rows.get(seq), structuredClone(patch)); },
+        });
+        const call = { id: 'tool1', name: 'lookup', input: {} };
+        const result = { bytes: Uint8Array.of(7), buf: Buffer.from('hi') };
+        await Promise.all([sink({ type: 'tool_start', toolCall: call }), sink({ type: 'tool_end', toolCall: call, result, isError: false })]);
+        assert.equal(rows.get(1).result.bytes[0], 7);
+        assert.ok(seen[0].bytes instanceof Uint8Array);
+        assert.notEqual(seen[0].bytes.buffer, result.bytes.buffer);
+        assert.ok(Buffer.isBuffer(seen[0].buf));
+        assert.equal(seen[0].buf.toString(), 'hi');
+    }],
     ['reused-tool-payload: a message end whose tool calls are cleared after the call keeps its outcome', async () => {
         const rows = new Map();
         let release;

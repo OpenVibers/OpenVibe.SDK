@@ -445,7 +445,8 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
     let pending = Promise.resolve();
     // A caller may reuse or change an event's objects once the call returns (a model that reuses one delta object for
     // every chunk, a tool input or result changed after tool_start or tool_end), so each event is copied when it is
-    // queued, not when it is written. Tool input and result are stored whole, so they are copied all the way down.
+    // queued, not when it is written. Tool input and result are stored whole, so they are copied all the way down,
+    // bytes included (a typed view gets a backing store of its own, so a buffer reused by the tool is not read again).
     const copy = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? { ...v } : v);
     const snapshot = (e) => {
         if (!e || typeof e !== 'object') return e;
@@ -510,12 +511,15 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
 
 /**
  * A copy of a value as it is now: arrays and plain objects are copied all the way down (a cycle stays a cycle), a Date
- * is copied, and anything else (a class instance, a Map, a function) is kept as it is.
+ * is copied, bytes (an ArrayBuffer, a typed array, a Node Buffer, a DataView) are copied into storage of their own, and
+ * anything else (a class instance, a Map, a function) is kept as it is.
  */
 function deepCopy(value, seen = new Map()) {
     if (!value || typeof value !== 'object') return value;
     if (seen.has(value)) return seen.get(value);
     if (value instanceof Date) return new Date(value.getTime());
+    const bytes = copyBytes(value);
+    if (bytes) { seen.set(value, bytes); return bytes; }
     if (Array.isArray(value)) {
         const out = [];
         seen.set(value, out);
@@ -527,6 +531,26 @@ function deepCopy(value, seen = new Map()) {
     const out = proto === null ? Object.create(null) : {};
     seen.set(value, out);
     for (const k of Object.keys(value)) out[k] = deepCopy(value[k], seen);
+    return out;
+}
+
+const TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const typedArrayName = Object.getOwnPropertyDescriptor(TypedArrayProto, Symbol.toStringTag).get;
+
+/**
+ * Bytes copied into a new backing store, keeping the value's kind and prototype (so a Buffer stays a Buffer without
+ * its deprecated constructor, and works across realms); null when the value holds no bytes.
+ */
+function copyBytes(value) {
+    const tag = Object.prototype.toString.call(value);
+    if (tag === '[object ArrayBuffer]' || tag === '[object SharedArrayBuffer]') return value.slice(0);
+    if (!ArrayBuffer.isView(value)) return null;
+    const store = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
+    const name = tag === '[object DataView]' ? 'DataView' : typedArrayName.call(value);
+    const Kind = name && globalThis[name];
+    if (typeof Kind !== 'function') return null;
+    const out = new Kind(store);
+    Object.setPrototypeOf(out, Object.getPrototypeOf(value));
     return out;
 }
 
