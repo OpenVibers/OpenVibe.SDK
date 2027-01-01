@@ -142,17 +142,18 @@ async function runLoop(o = {}) {
             totals.tokens += (assistant.usage && assistant.usage.tokens) || 0;
             totals.usd += (assistant.cost && assistant.cost.usd) || 0;
 
-            if (assistant.stop === 'error' || assistant.stop === 'aborted') {
+            const calls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
+            const truncated = assistant.stop === 'length' && !calls.length;
+            if (assistant.stop === 'error' || assistant.stop === 'aborted' || truncated) {
                 // A turn that ended badly may still name tool calls: each gets an error result (none of them runs), so
                 // the saved history stays valid to resume.
                 const ended = Array.isArray(assistant.tool_calls) && assistant.tool_calls.length ? await failEnded(assistant) : [];
                 for (const r of ended) { thread.push(r); added.push(r); }
                 await emit({ type: 'turn_end', message: assistant, toolResults: ended });
-                stop = skipped || assistant.stop; error = assistant.error || null;
+                stop = skipped || (truncated ? 'error' : assistant.stop); error = assistant.error || null;
                 break outer;
             }
 
-            const calls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
             const results = [];
             more = false;
             if (calls.length) {
@@ -275,10 +276,16 @@ async function runLoop(o = {}) {
         if (interruption()) return { immediate: interruptedResult() };
         const tool = tools.find((t) => t.name === call.name);
         if (!tool) return { immediate: errorResult(`There is no tool named ${call.name}.`) };
-        let input = call.input && typeof call.input === 'object' ? call.input : {};
+        let input = call.input === undefined ? {} : call.input;
         try {
-            if (typeof tool.prepareInput === 'function') input = tool.prepareInput(input) || input;
-            const bad = checkInput(tool.inputSchema, input);
+            // A malformed call must not silently become an empty-object execution, even without a schema.
+            const shape = checkInput({ type: 'object' }, input);
+            if (shape) return { immediate: errorResult(`The input does not fit ${tool.name}: ${shape}.`) };
+            if (typeof tool.prepareInput === 'function') {
+                const prepared = tool.prepareInput(input);
+                if (prepared !== undefined) input = prepared;
+            }
+            const bad = checkInput({ type: 'object' }, input) || checkInput(tool.inputSchema, input);
             if (bad) return { immediate: errorResult(`The input does not fit ${tool.name}: ${bad}.`) };
             const key = `${tool.name} ${stableJson(input)}`;
             const n = (repeats.get(key) || 0) + 1;
@@ -402,7 +409,7 @@ async function callModel(model, request, emit, interruption = () => null) {
     }
     const t = turn || {};
     const calls = (Array.isArray(t.tool_calls) ? t.tool_calls : []).filter((c) => c && typeof c.name === 'string')
-        .map((c, i) => ({ id: String(c.id || `call_${now().toString(36)}_${i}`), name: c.name, input: c.input && typeof c.input === 'object' ? c.input : {} }));
+        .map((c, i) => ({ id: String(c.id || `call_${now().toString(36)}_${i}`), name: c.name, input: c.input === undefined ? {} : c.input }));
     const out = {
         role: 'assistant', at: message.at,
         text: typeof t.text === 'string' ? t.text : message.text,
@@ -412,6 +419,7 @@ async function callModel(model, request, emit, interruption = () => null) {
         usage: t.usage || null, cost: t.cost || null,
     };
     if (t.error) out.error = String(t.error);
+    if (out.stop === 'length' && !calls.length && !out.error) out.error = 'The model reached its output limit before finishing the answer.';
     if (!out.thinking) delete out.thinking;
     if (!out.tool_calls.length) delete out.tool_calls;
     await emit({ type: 'message_end', message: out });
@@ -423,7 +431,7 @@ async function callModel(model, request, emit, interruption = () => null) {
  * one step per tool call, updated when it ends. `append(step)` stores a step and may return it; `update(seq, patch)`
  * changes one (a tool that ended, words that finished); `delta(seq, text)` is more text for a step being written.
  * Seqs count from `startSeq` (the run's last seq + 1); `turn` starts at `startTurn` and a person's message opens the
- * next one.
+ * next one. Events persist in invocation order, including when a model does not await its streaming callbacks.
  */
 function createStepSink({ append, update, delta, runId = null, startSeq = 1, startTurn = 0, toolTitle } = {}) {
     if (typeof append !== 'function') throw new TypeError('agents/loop: createStepSink needs append(step)');
@@ -433,7 +441,14 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
     const add = async (step) => { const st = { run_id: runId, seq: seq++, turn, started_at: iso(), ...step }; await append(st); return st; };
     const patch = async (n, p) => { if (typeof update === 'function') await update(n, p); };
     const more = async (n, t) => { if (typeof delta === 'function') await delta(n, t); };
-    return async function onEvent(e) {
+    let pending = Promise.resolve();
+    return function onEvent(e) {
+        const next = pending.then(() => persist(e));
+        // Report this write's failure to its caller without poisoning subsequent events.
+        pending = next.catch(() => {});
+        return next;
+    };
+    async function persist(e) {
         if (!e || !e.type) return;
         const m = e.message;
         if (e.type === 'message_update' && m && m.role === 'assistant' && e.delta) {
@@ -449,7 +464,7 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
         }
         if (e.type === 'tool_start' && e.toolCall) {
             const c = e.toolCall;
-            const st = await add({ kind: 'tool', from: 'tool', status: 'running', title: (typeof toolTitle === 'function' && toolTitle(c)) || c.name, tool_call: { name: c.name, input: c.input || {} } });
+            const st = await add({ kind: 'tool', from: 'tool', status: 'running', title: (typeof toolTitle === 'function' && toolTitle(c)) || c.name, tool_call: { name: c.name, input: c.input === undefined ? {} : c.input } });
             tools.set(c.id, st.seq);
             return;
         }
@@ -469,14 +484,14 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
             return;
         }
         if (m.role !== 'assistant' || !m.stop) return;
-        const failed = m.stop === 'error';
-        if (thinking) await patch(thinking.seq, { status: 'done', text: m.thinking || '', ended_at: iso() });
-        else if (m.thinking) await add({ kind: 'think', from: 'agent', status: 'done', title: 'Thinking', text: m.thinking, ended_at: iso() });
+        const failed = m.stop === 'error' || (m.stop === 'length' && (!m.tool_calls || !m.tool_calls.length));
+        if (thinking) await patch(thinking.seq, { status: failed ? 'failed' : 'done', text: m.thinking || '', ended_at: iso() });
+        else if (m.thinking) await add({ kind: 'think', from: 'agent', status: failed ? 'failed' : 'done', title: 'Thinking', text: m.thinking, ended_at: iso() });
         if (writing) await patch(writing.seq, { status: failed ? 'failed' : 'done', text: m.text || '', ended_at: iso() });
         else if (m.text) await add({ kind: 'message', from: 'agent', status: failed ? 'failed' : 'done', text: m.text, ended_at: iso() });
         else if (failed) await add({ kind: 'message', from: 'system', status: 'failed', text: m.error || 'The model did not answer.', ended_at: iso() });
         writing = null; thinking = null;
-    };
+    }
 }
 
 module.exports = { runLoop, createStepSink, checkInput, STOPS, DEFAULTS };
