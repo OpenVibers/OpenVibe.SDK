@@ -4,14 +4,22 @@ import type { Cache } from './cache';
 
 /** A word on the source clock, in ms; p is the model's confidence 0..1. */
 export interface TimedWord { t0: number; t1: number; text: string; p?: number }
-export interface Piece { t0: number; t1: number; silent: boolean }
+export interface Piece {
+    t0: number; t1: number; silent: boolean;
+    /** Supplied when segment() is used: frame duration and piece-relative source/wall clock mapping in ms. */
+    durationMs?: number; wallT0?: number | null; wallT1?: number | null;
+    at?(ms: number): number; wallAt?(ms: number): number | null;
+    atPause?: boolean; overlapMs?: number;
+}
 
 export function levels(pcm16: Buffer, opts?: { sampleRate?: number; frameMs?: number }): number[];
 export interface Cutter {
+    /** Declare a segment before its frames; returns the earlier open piece if a gap closes it. pendingMs is the previous sub-frame tail carried by the caller. */
+    segment(segment: { index?: number | null; t0: number; wallT0?: number | null; pendingMs?: number }): Piece | null;
     /** One frame's level; a piece when one closes. */
     push(level: number): Piece | null;
     /** The open piece, if any (it may be shorter than minMs). */
-    flush(): Piece | null;
+    flush(pendingMs?: number): Piece | null;
 }
 export function createCutter(opts?: { t0?: number; frameMs?: number; minMs?: number; maxMs?: number; overlapMs?: number; pauseMs?: number; quiet?: number }): Cutter;
 export function joinWords(pieces: Array<{ t0: number; t1: number; words?: TimedWord[] }>, opts?: { toleranceMs?: number }): TimedWord[];

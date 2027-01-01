@@ -58,6 +58,13 @@ const transcript = joinWords(pieces.map((p, i) => ({ ...p, words: wordsOf[i] }))
 - **Cut.** A piece is 6 to 14 s and ends inside a pause (`pauseMs`, 300 ms of frames under `quiet`). A pause before
   6 s is no cut. With no pause by 14 s the piece ends there and the next starts 0.5 s earlier. A long silence becomes
   silent pieces of 6 s or more. `flush()` closes the last piece, which may be shorter.
+- **Segment clocks.** Before each segment's levels, call `cutter.segment({ index, t0, wallT0, pendingMs })`.
+  Process its return value just like a piece from `push`: a missing index or a source jump over one second closes
+  the previous piece without carrying overlap. Times are milliseconds; `wallT0` is optional. Keep a partial frame
+  across adjacent segments: `pendingMs` is the duration carried from the last one (default 0, less than a frame).
+  On a gap that tail belongs to the piece returned. At the end use `flush(pendingMs)`. A segment piece has
+  `durationMs` of audio, `overlapMs` at its start and `atPause` (false on a hard cut). Its `at(ms)` maps a relative
+  time to the source and `wallAt(ms)` to wall time, or null when that segment has no wall clock.
 - **Join.** In each overlap the same word heard by both pieces is matched by its text and time (nearest first, within
   `toleranceMs`), so "no no" stays two words and each is kept once. Of the possible matchings, the one with the most pairs and then the
   smallest total distance wins, so an earlier word never takes the match a later word is closer to. Each text is matched on its own,
