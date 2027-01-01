@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.271.0 — 2027-01-01
+
+- openvibe-sdk/restream: every platform through one small client (#518)
+
 ## 0.270.0 — 2027-01-01
 
 - RobotStreamer support is removed (#517)
