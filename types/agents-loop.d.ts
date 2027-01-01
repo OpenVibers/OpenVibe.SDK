@@ -118,7 +118,7 @@ export interface StepSinkOptions {
     startTurn?: number;
     toolTitle?(call: LoopToolCall): string | undefined;
 }
-/** Events persist in invocation order, including asynchronous append/update/delta callbacks, with the values they had when sent (a reused delta object is copied at the call). Each call reports its own storage failure. */
+/** Events persist in invocation order, including asynchronous append/update/delta callbacks, with the values they had when sent (a reused delta object, and a tool's input and result, are copied at the call). Each call reports its own storage failure. */
 export function createStepSink(options: StepSinkOptions): (event: LoopEvent) => Promise<void>;
 export function checkInput(schema: Record<string, unknown> | undefined, value: unknown, at?: string): string | null;
 export const STOPS: LoopStop[];

@@ -96,4 +96,56 @@ run([
         assert.equal(rows.get(2).status, 'done');
         assert.equal(rows.get(2).result, 'found');
     }],
+    ['reused-tool-payload: tool input and result changed after the call are stored as they were sent', async () => {
+        const rows = new Map();
+        const sink = createStepSink({
+            append: async (s) => { await Promise.resolve(); if (s.text === 'bad') throw new Error('storage unavailable'); rows.set(s.seq, structuredClone(s)); },
+            update: (seq, patch) => Object.assign(rows.get(seq), structuredClone(patch)),
+        });
+        const failed = sink({ type: 'message_end', message: { role: 'user', text: 'bad' } });
+        const checked = assert.rejects(failed, /storage unavailable/);
+        const call = { id: 'tool1', name: 'lookup', input: { query: 'two', filters: { tags: ['a'] } } };
+        const started = sink({ type: 'tool_start', toolCall: call });
+        call.input.query = 'three';
+        call.input.filters.tags.push('b');
+        const result = { hits: [{ title: 'first' }], total: 1 };
+        const ended = sink({ type: 'tool_end', toolCall: call, result, isError: false });
+        result.hits[0].title = 'changed';
+        result.total = 9;
+        await Promise.all([checked, started, ended]);
+        assert.equal(rows.size, 1);
+        assert.deepEqual(rows.get(2).tool_call, { name: 'lookup', input: { query: 'two', filters: { tags: ['a'] } } });
+        assert.equal(rows.get(2).status, 'done');
+        assert.deepEqual(rows.get(2).result, { hits: [{ title: 'first' }], total: 1 });
+    }],
+    ['reused-tool-payload: unchanged tool input and result are stored as sent', async () => {
+        const rows = new Map();
+        const sink = createStepSink({
+            append: async (s) => { await Promise.resolve(); rows.set(s.seq, structuredClone(s)); },
+            update: (seq, patch) => Object.assign(rows.get(seq), structuredClone(patch)),
+        });
+        const at = new Date('2027-01-01T00:00:00Z');
+        const call = { id: 'tool1', name: 'lookup', input: { query: 'two', at } };
+        const result = { hits: [{ title: 'first' }], note: null };
+        await Promise.all([sink({ type: 'tool_start', toolCall: call }), sink({ type: 'tool_end', toolCall: call, result, isError: false })]);
+        assert.deepEqual(rows.get(1).tool_call, { name: 'lookup', input: { query: 'two', at } });
+        assert.deepEqual(rows.get(1).result, { hits: [{ title: 'first' }], note: null });
+    }],
+    ['reused-tool-payload: a message end whose tool calls are cleared after the call keeps its outcome', async () => {
+        const rows = new Map();
+        let release;
+        const blocked = new Promise((resolve) => { release = resolve; });
+        const sink = createStepSink({
+            append: async (s) => { await blocked; rows.set(s.seq, { ...s }); },
+            update: (seq, patch) => Object.assign(rows.get(seq), patch),
+        });
+        const first = sink({ type: 'message_end', message: { role: 'user', text: 'Go' } });
+        const message = { role: 'assistant', text: 'Calling', stop: 'length', tool_calls: [{ id: 't1', name: 'lookup', input: {} }] };
+        const ended = sink({ type: 'message_end', message });
+        message.tool_calls.length = 0;
+        release();
+        await Promise.all([first, ended]);
+        assert.equal(rows.get(2).text, 'Calling');
+        assert.equal(rows.get(2).status, 'done');
+    }],
 ]);

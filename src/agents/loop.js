@@ -432,7 +432,7 @@ async function callModel(model, request, emit, interruption = () => null) {
  * changes one (a tool that ended, words that finished); `delta(seq, text)` is more text for a step being written.
  * Seqs count from `startSeq` (the run's last seq + 1); `turn` starts at `startTurn` and a person's message opens the
  * next one. Events persist in invocation order, including when a model does not await its streaming callbacks, and as
- * they were when sent: a delta object reused or changed after the call is not read again.
+ * they were when sent: a delta object, tool input or tool result reused or changed after the call is not read again.
  */
 function createStepSink({ append, update, delta, runId = null, startSeq = 1, startTurn = 0, toolTitle } = {}) {
     if (typeof append !== 'function') throw new TypeError('agents/loop: createStepSink needs append(step)');
@@ -444,9 +444,17 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
     const more = async (n, t) => { if (typeof delta === 'function') await delta(n, t); };
     let pending = Promise.resolve();
     // A caller may reuse or change an event's objects once the call returns (a model that reuses one delta object for
-    // every chunk), so each event is copied when it is queued, not when it is written.
+    // every chunk, a tool input or result changed after tool_start or tool_end), so each event is copied when it is
+    // queued, not when it is written. Tool input and result are stored whole, so they are copied all the way down.
     const copy = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? { ...v } : v);
-    const snapshot = (e) => (e && typeof e === 'object' ? { ...e, delta: copy(e.delta), message: copy(e.message), toolCall: copy(e.toolCall) } : e);
+    const snapshot = (e) => {
+        if (!e || typeof e !== 'object') return e;
+        const out = { ...e, delta: copy(e.delta), message: copy(e.message), toolCall: copy(e.toolCall) };
+        if (out.toolCall && 'input' in out.toolCall) out.toolCall.input = deepCopy(out.toolCall.input);
+        if ('result' in e) out.result = deepCopy(e.result);
+        if (out.message && Array.isArray(out.message.tool_calls)) out.message.tool_calls = out.message.tool_calls.slice();
+        return out;
+    };
     return function onEvent(event) {
         const e = snapshot(event);
         const next = pending.then(() => persist(e));
@@ -498,6 +506,28 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
         else if (failed) await add({ kind: 'message', from: 'system', status: 'failed', text: m.error || 'The model did not answer.', ended_at: iso() });
         writing = null; thinking = null;
     }
+}
+
+/**
+ * A copy of a value as it is now: arrays and plain objects are copied all the way down (a cycle stays a cycle), a Date
+ * is copied, and anything else (a class instance, a Map, a function) is kept as it is.
+ */
+function deepCopy(value, seen = new Map()) {
+    if (!value || typeof value !== 'object') return value;
+    if (seen.has(value)) return seen.get(value);
+    if (value instanceof Date) return new Date(value.getTime());
+    if (Array.isArray(value)) {
+        const out = [];
+        seen.set(value, out);
+        for (const v of value) out.push(deepCopy(v, seen));
+        return out;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    const out = proto === null ? Object.create(null) : {};
+    seen.set(value, out);
+    for (const k of Object.keys(value)) out[k] = deepCopy(value[k], seen);
+    return out;
 }
 
 module.exports = { runLoop, createStepSink, checkInput, STOPS, DEFAULTS };
