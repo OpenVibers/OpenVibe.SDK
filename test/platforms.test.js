@@ -41,7 +41,6 @@ run([
     ['get finds a place by its id or any spelling, and nothing else', async () => {
         assert.equal(platforms.get('youtube').name, 'YouTube');
         for (const s of ['YT', 'yt', 'YouTube Live', 'you tube']) assert.equal(platforms.get(s).id, 'youtube', s);
-        for (const s of ['Robot Streamer', 'RS', 'robotstreamer']) assert.equal(platforms.get(s).id, 'robotstreamer', s);
         assert.equal(platforms.get('Twitter').id, 'x');
         assert.equal(platforms.get('Meta').id, 'facebook', 'a spelling two places share belongs to the first');
         for (const s of ['nowhere', '', null, undefined, 42, { id: 'twitch', can: { log: true } }]) assert.equal(platforms.get(s), null, String(s));
@@ -49,9 +48,8 @@ run([
 
     ['can answers from the one entry; a misspelt ability throws, an unknown place is no', async () => {
         assert.equal(platforms.can('twitch', 'chat_read'), true);
-        assert.equal(platforms.can('rs', 'controls'), true);
-        assert.equal(platforms.can('Robot Streamer', 'video'), true);
-        for (const a of ['chat_read', 'chat_write', 'log']) assert.equal(platforms.can('robotstreamer', a), false, a);
+        for (const a of ['chat_read', 'chat_write', 'log']) assert.equal(platforms.can('rumble', a), false, a);
+        assert.equal(platforms.can('rumble', 'video'), true);
         assert.equal(platforms.can('facebook', 'chat_read'), false);
         assert.equal(platforms.can('nowhere', 'video'), false);
         assert.throws(() => platforms.can('twitch', 'chat'), TypeError);
@@ -59,7 +57,7 @@ run([
 
     ['names makes a sentence, with a limit and "and N more"', async () => {
         assert.equal(platforms.names('chat_read'), 'Twitch, YouTube and Kick');
-        assert.equal(platforms.names('controls'), 'RobotStreamer');
+        assert.equal(platforms.names('controls'), '', 'no outside place has robots to drive');
         assert.equal(platforms.names(['kick', 'yt']), 'Kick and YouTube');
         assert.equal(platforms.names(['nowhere']), '');
         const more = platforms.all().filter((p) => p.can.video).length - 3;
@@ -81,7 +79,6 @@ run([
         assert.equal(platforms.fromUrl('https://m.twitch.tv/someone').id, 'twitch');
         assert.equal(platforms.fromUrl('https://kick.com/some-one').channel, 'some-one');
         assert.equal(platforms.fromUrl('https://www.youtube.com/channel/UCabcdefghij').id, 'youtube');
-        assert.equal(platforms.fromUrl('https://robotstreamer.com/robot/123').id, 'robotstreamer');
         for (const u of ['https://example.com/someone', 'https://evil-twitch.tv/someone', 'https://www.twitch.tv/a/b', 'ftp://twitch.tv/someone', 'https://www.twitch.tv/%E0', 'not a url at all', '']) {
             assert.equal(platforms.fromUrl(u), null, u);
         }

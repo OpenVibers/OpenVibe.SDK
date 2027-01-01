@@ -20,7 +20,7 @@ const COPY = require('./platforms-list');
 
 const DAY = 24 * 60 * 60 * 1000;
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-/** Lowercase, without accents, marks or spaces, as OpenRestream searches: "Robot Streamer" and "robotstreamer" meet. */
+/** Lowercase, without accents, marks or spaces, as OpenRestream searches: "You Tube" and "youtube" meet. */
 const fold = (s) => String(s == null ? '' : s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 const bare = (host) => String(host).toLowerCase().replace(/^(www|m)\./, '');
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -66,7 +66,7 @@ function createPlatforms({ copy = COPY, now = Date.now } = {}) {
 
     /** Every place, in OpenRestream's order. */
     const all = () => list;
-    /** The place for an id or any of its spellings ('yt', 'YouTube Live', 'Robot Streamer'), or null. */
+    /** The place for an id or any of its spellings ('yt', 'YouTube Live'), or null. */
     const get = (idOrSpelling) => (idOrSpelling && typeof idOrSpelling === 'object' ? (list.includes(idOrSpelling) ? idOrSpelling : null)
         : byKey.get(idOrSpelling) || byKey.get(fold(idOrSpelling))) || null;
     /** Whether OpenVibe may do `ability` with the place; false for a place this list does not know. */

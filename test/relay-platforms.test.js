@@ -46,7 +46,7 @@ run([
             assert.ok(without(a).length > 0, `a place without ${a}`);
             assert.ok(platforms.all().some((p) => p.can[a]), `a place with ${a}`);
         }
-        assert.ok(without('log').some((p) => p.can.video && p.can.link), 'a place with video and link but no chat log');
+        assert.ok(without('log').some((p) => p.can.video), 'a place with video but no chat log');
     }],
 
     ['places that can be connected list, create and grant; a place without link is refused before any request', async () => {

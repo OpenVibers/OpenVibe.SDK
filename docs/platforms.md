@@ -12,7 +12,7 @@ const { platforms } = require('openvibe-sdk');        // or: require('openvibe-s
 
 platforms.get('YT');                        // { id: 'youtube', name: 'YouTube', aka, kind, group, colour, can, channel }
 platforms.can('twitch', 'chat_read');       // true
-platforms.can('Robot Streamer', 'log');     // false: any spelling finds the place
+platforms.can('YouTube Live', 'video');    // true: any spelling finds the place
 platforms.names('chat_read');               // 'Twitch, YouTube and Kick'
 platforms.names('video', { limit: 3 });     // 'Twitch, YouTube, Facebook and 104 more'
 platforms.names(['kick', 'yt']);            // 'Kick and YouTube'

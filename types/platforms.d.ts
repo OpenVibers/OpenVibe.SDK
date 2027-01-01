@@ -43,7 +43,7 @@ export interface PlatformsState {
 export interface Platforms {
     readonly abilities: readonly string[];
     all(): readonly Platform[];
-    /** An id or any spelling ('yt', 'Robot Streamer'); null when the list does not know it. */
+    /** An id or any spelling ('yt', 'YouTube Live'); null when the list does not know it. */
     get(idOrSpelling: string): Platform | null;
     /** Throws TypeError for an ability that does not exist; false for an unknown place. */
     can(idOrSpelling: string, ability: PlatformAbility): boolean;

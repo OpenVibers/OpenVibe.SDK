@@ -4536,7 +4536,7 @@ const COPY = __load(33);
 
 const DAY = 24 * 60 * 60 * 1000;
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-/** Lowercase, without accents, marks or spaces, as OpenRestream searches: "Robot Streamer" and "robotstreamer" meet. */
+/** Lowercase, without accents, marks or spaces, as OpenRestream searches: "You Tube" and "youtube" meet. */
 const fold = (s) => String(s == null ? '' : s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 const bare = (host) => String(host).toLowerCase().replace(/^(www|m)\./, '');
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -4582,7 +4582,7 @@ function createPlatforms({ copy = COPY, now = Date.now } = {}) {
 
     /** Every place, in OpenRestream's order. */
     const all = () => list;
-    /** The place for an id or any of its spellings ('yt', 'YouTube Live', 'Robot Streamer'), or null. */
+    /** The place for an id or any of its spellings ('yt', 'YouTube Live'), or null. */
     const get = (idOrSpelling) => (idOrSpelling && typeof idOrSpelling === 'object' ? (list.includes(idOrSpelling) ? idOrSpelling : null)
         : byKey.get(idOrSpelling) || byKey.get(fold(idOrSpelling))) || null;
     /** Whether OpenVibe may do `ability` with the place; false for a place this list does not know. */
@@ -4721,7 +4721,6 @@ module.exports = {
         {"id":"piczel-tv","name":"Piczel.tv","aka":["Piczel"],"kind":"key","group":"global","colour":null,"can":{"video":true,"chat_read":false,"chat_write":false,"log":false,"controls":false,"link":false},"channel":null},
         {"id":"locals","name":"Locals","aka":["locals.com"],"kind":"key","group":"global","colour":null,"can":{"video":true,"chat_read":false,"chat_write":false,"log":false,"controls":false,"link":false},"channel":null},
         {"id":"zap-stream","name":"zap.stream","aka":["Nostr","zapstream"],"kind":"key","group":"global","colour":null,"can":{"video":true,"chat_read":false,"chat_write":false,"log":false,"controls":false,"link":false},"channel":null},
-        {"id":"robotstreamer","name":"RobotStreamer","aka":["robot streamer","rs"],"kind":"connect","group":"global","colour":null,"can":{"video":true,"chat_read":false,"chat_write":false,"log":false,"controls":true,"link":true},"channel":{"label":"robot id","pattern":"^[1-9][0-9]{0,11}$","url":"https://robotstreamer.com/robot/{channel}"}},
         {"id":"breakers-tv","name":"Breakers.TV","aka":["Breakers","box breaks","card breaks"],"kind":"key","group":"americas","colour":null,"can":{"video":true,"chat_read":false,"chat_write":false,"log":false,"controls":false,"link":false},"channel":null},
         {"id":"sermonaudio","name":"SermonAudio","aka":["SermonAudio Cloud","sermon audio"],"kind":"key","group":"americas","colour":null,"can":{"video":true,"chat_read":false,"chat_write":false,"log":false,"controls":false,"link":false},"channel":null},
         {"id":"sympla","name":"Sympla","aka":["Sympla Streaming"],"kind":"key","group":"americas","colour":null,"can":{"video":true,"chat_read":false,"chat_write":false,"log":false,"controls":false,"link":false},"channel":null},
