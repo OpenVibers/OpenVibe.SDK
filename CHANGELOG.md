@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.274.0 — 2027-01-01
+
+- Add segment gaps (a missing index, a capture restart) and wall time (#531)
+
 ## 0.273.0 — 2027-01-01
 
 - Fix agent loop validation, cutoff results and step ordering (#521)
