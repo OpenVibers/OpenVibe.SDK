@@ -12,6 +12,7 @@
  * Errors are OpenVibeError with the server's code and status, and a message in plain words ("The stream is not
  * live yet. …"). Writes are never retried (OpenRestream does not take Idempotency-Key); reads are.
  * Built on openvibe-sdk/openre (the same routes); accounts and chat come once OpenRestream serves them.
+ * One bot for every platform: createChatBot (src/restream-bot.js, docs/restream-bots.md).
  */
 const { createOpenReClient } = require('./openre');
 const { OpenVibeError, isOpenVibeError } = require('./core/errors');
@@ -157,4 +158,6 @@ function createRestreamClient(client, { baseUrl, publicUrl } = {}) {
     };
 }
 
-module.exports = { createRestreamClient, plainError };
+const { createChatBot, createFakeChat, createMemoryStore } = require('./restream-bot');
+
+module.exports = { createRestreamClient, plainError, createChatBot, createFakeChat, createMemoryStore };

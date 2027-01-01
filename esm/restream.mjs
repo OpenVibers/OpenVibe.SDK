@@ -2,6 +2,6 @@
 import cjs from '../src/restream.js';
 
 export const {
-    createRestreamClient, plainError,
+    createRestreamClient, plainError, createChatBot, createFakeChat, createMemoryStore,
 } = cjs;
 export default cjs;
