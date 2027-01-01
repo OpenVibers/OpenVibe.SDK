@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.273.0 — 2027-01-01
+
+- Fix agent loop validation, cutoff results and step ordering (#521)
+
 ## 0.272.0 — 2027-01-01
 
 - restream: one bot for every platform (createChatBot), five bots to copy (#520)
