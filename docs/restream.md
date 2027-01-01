@@ -40,3 +40,6 @@ on the stream is `restream.unknown_place`, refused before anything is sent.
 
 Example: `examples/restream-three-places.js` streams to three places and prints how each one is doing.
 Still to come, once OpenRestream serves them: outside accounts (`accounts`) and the chat of every platform (`chat`).
+
+**One bot for every platform:** `createChatBot` writes a bot once for Twitch, Kick, YouTube and OpenVibe together, with
+five bots to copy. See [restream-bots.md](restream-bots.md).
