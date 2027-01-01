@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.270.0 — 2027-01-01
+
+- RobotStreamer support is removed (#517)
+
 ## 0.269.0 — 2026-12-31
 
 - account-data: a task child of a parent the erase keeps does not hold (#513)
