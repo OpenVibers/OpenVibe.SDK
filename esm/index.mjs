@@ -18,7 +18,8 @@ export const {
     shoes, find, trade, space, host, news,
     food, actor, codes, run, video, pics,
     work, zone, git, play, download, openre,
-    geo, history, usage, commerce, moneyReasons, analytics,
-    telemetry, usernames, userCard, player, agentSheet, streaming,
+    restream, geo, history, usage, commerce, moneyReasons,
+    analytics, telemetry, usernames, userCard, player, agentSheet,
+    streaming,
 } = cjs;
 export default cjs;

@@ -87,6 +87,7 @@ module.exports = {
     play: require('./src/play'),
     download: require('./src/download'),
     openre: require('./src/openre'),
+    restream: require('./src/restream'),
     geo: require('./src/geo'),
     history: require('./src/history'),
     usage: require('./src/usage'),

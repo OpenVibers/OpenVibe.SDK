@@ -56,4 +56,5 @@ module.exports = {
     player: require('./src/player'),
     agentSheet: require('./src/agent-sheet'),
     streaming: require('./src/streaming'),
+    restream: require('./src/restream'),
 };
