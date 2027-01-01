@@ -45,14 +45,55 @@ function levels(pcm, { sampleRate = 16000, frameMs = 20 } = {}) {
 /** push(level) per frame → a closed piece { t0, t1, silent } or null; flush() → the open piece or null. */
 function createCutter({ t0 = 0, frameMs = 20, minMs = 6000, maxMs = 14000, overlapMs = 500, pauseMs = 300, quiet = 0.01 } = {}) {
     if (!(minMs > 0 && maxMs >= minMs && overlapMs >= 0 && overlapMs < minMs && pauseMs >= frameMs)) throw new RangeError('timed-pieces: need 0 < minMs <= maxMs, 0 <= overlapMs < minMs, pauseMs >= frameMs');
+    // Internal positions advance only with frames. Optional segment anchors map those positions back to the source and
+    // wall clocks, without counting missing time as frames or moving later positions into an earlier segment.
     let start = t0, t = t0, quietSince = null, frames = [];   // frames of the open piece: { t, loud }
-    const close = (end, next) => {
-        const piece = { t0: start, t1: end, silent: !frames.some((f) => f.t < end && f.loud) };
+    let anchors = null, lastIndex = null, lead = 0;
+    // A segment can end between frames. The caller carries those samples into the next
+    // level, or includes them in the piece it drains on a gap or at the end.
+    const position = (pendingMs) => {
+        if (!Number.isFinite(pendingMs) || pendingMs < 0 || pendingMs >= frameMs) throw new RangeError('timed-pieces: pendingMs must be less than one frame');
+        return t + pendingMs;
+    };
+    const clockAt = (list, pos, wall = false) => {
+        let a = list[0];
+        for (const x of list) { if (x.pos > pos) break; a = x; }
+        const base = wall ? a.wallT0 : a.t0;
+        return base == null ? null : base + pos - a.pos;
+    };
+    const close = (end, next, atPause = true) => {
+        const silent = !frames.some((f) => f.t < end && f.loud);
+        let piece = { t0: start, t1: end, silent };
+        if (anchors) {
+            const list = anchors.slice(), from = start, durationMs = end - from;
+            const at = (ms) => clockAt(list, from + Math.max(0, Math.min(durationMs, ms)));
+            const wallAt = (ms) => clockAt(list, from + Math.max(0, Math.min(durationMs, ms)), true);
+            piece = { t0: at(0), t1: at(durationMs), silent, durationMs, wallT0: wallAt(0), wallT1: wallAt(durationMs), at, wallAt, atPause, overlapMs: lead };
+            // Keep the anchor covering the next piece's first frame, and every later anchor.
+            anchors = anchors.filter((a, i) => i === anchors.length - 1 || anchors[i + 1].pos > next);
+        }
         frames = frames.filter((f) => f.t >= next);
         start = next;
+        lead = end - next;
         return piece;
     };
     return {
+        // Declare the start of a segment before feeding its numeric frame levels. A missing index or a source-clock
+        // jump over one second closes the previous piece; adjacent segments can have a small clock discontinuity.
+        segment({ index = null, t0: sourceT0, wallT0 = null, pendingMs = 0 } = {}) {
+            if (!Number.isFinite(sourceT0) || (wallT0 != null && !Number.isFinite(wallT0)) || (index != null && !Number.isInteger(index))) throw new TypeError('timed-pieces: a segment needs a finite t0 and optional finite wallT0 and integer index');
+            const pos = position(pendingMs);
+            const gap = (lastIndex != null && index != null && index !== lastIndex + 1)
+                || (anchors && Math.abs(sourceT0 - clockAt(anchors, pos)) > 1000);
+            const previous = gap && pos > start ? close(pos, pos) : null;
+            if (gap) { t = pos; anchors = null; quietSince = null; lead = 0; }
+            if (!anchors) anchors = start < t ? [{ pos: start, t0: start, wallT0: null }] : [];
+            // A segment with no frames must not leave an older anchor at the same internal position.
+            if (anchors.length && anchors[anchors.length - 1].pos === pos) anchors.pop();
+            anchors.push({ pos, t0: sourceT0, wallT0 });
+            lastIndex = index;
+            return previous;
+        },
         push(level) {
             const loud = !(level < quiet);
             frames.push({ t, loud });
@@ -63,10 +104,15 @@ function createCutter({ t0 = 0, frameMs = 20, minMs = 6000, maxMs = 14000, overl
                 const cut = Math.max(start + minMs, t - half);
                 return close(cut, cut);
             }
-            if (t - start >= maxMs) return close(t, t - overlapMs);
+            if (t - start >= maxMs) return close(t, t - overlapMs, false);
             return null;
         },
-        flush() { return t > start ? close(t, t) : null; },
+        flush(pendingMs = 0) {
+            if (anchors) t = position(pendingMs);
+            const piece = t > start ? close(t, t) : null;
+            if (anchors) { anchors = null; lastIndex = null; quietSince = null; lead = 0; }
+            return piece;
+        },
     };
 }
 
