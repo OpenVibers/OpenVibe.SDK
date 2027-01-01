@@ -111,6 +111,7 @@ const ENTRIES = {
     'geo.mjs': '../src/geo.js',
     'history.mjs': '../src/history.js',
     'openre.mjs': '../src/openre.js',
+    'restream.mjs': '../src/restream.js',
     'play.mjs': '../src/play.js',
     'download.mjs': '../src/download.js',
     'quest.mjs': '../src/quest.js',

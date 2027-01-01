@@ -527,6 +527,12 @@
         "resourceNameOf"
       ]
     },
+    "restream": {
+      "object": [
+        "createRestreamClient",
+        "plainError"
+      ]
+    },
     "reviews": {
       "object": [
         "createReviewsClient"
@@ -1828,6 +1834,10 @@
     "parseResourceName": "function",
     "resourceName": "function",
     "resourceNameOf": "function"
+  },
+  "openvibe-sdk/restream": {
+    "createRestreamClient": "function",
+    "plainError": "function"
   },
   "openvibe-sdk/reviews": {
     "createReviewsClient": "function"

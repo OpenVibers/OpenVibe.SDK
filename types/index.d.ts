@@ -73,6 +73,7 @@ export * as git from './git';
 export * as play from './play';
 export * as download from './download';
 export * as openre from './openre';
+export * as restream from './restream';
 export * as geo from './geo';
 export * as history from './history';
 export * as usage from './usage';

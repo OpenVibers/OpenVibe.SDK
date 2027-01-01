@@ -56,6 +56,7 @@ export const createWalletClient: typeof import('./wallet').createWalletClient;
 export * from './core';
 export * as agentSheet from './agent-sheet';
 export * as streaming from './streaming';
+export * as restream from './restream';
 export * as auth from './auth-browser';
 export * as registry from './registry';
 export * as modules from './modules';
