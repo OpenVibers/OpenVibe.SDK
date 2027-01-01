@@ -1,10 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.271.0 — 2027-01-01
 
-- agents/loop: reject malformed tool arguments before dispatch, preserving the supplied input and paired error for correction or resume. Omitted arguments still default to an empty object.
-- agents/loop: a no-tool answer cut off by the model's output limit ends with `stop: 'error'`, preserving partial output and usage; its steps show failure. Truncated tool calls retain their existing correction turn.
-- agents/loop: serialize step-sink events so concurrent streaming callbacks cannot duplicate rows or leave pending writes behind the final status.
+- openvibe-sdk/restream: every platform through one small client (#518)
 
 ## 0.270.0 — 2027-01-01
 
