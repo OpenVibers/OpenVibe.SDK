@@ -16,6 +16,11 @@
  *   missed     the cell was not actually asked (commonly a route parameter has no fixture value);
  *              report.ok is false and failures names every such cell. `report.assert()` throws.
  *
+ * RegExp routes and mounts take their paths from `fixtures.routes` (each path must match its RegExp); one
+ * without a fixture is asked at a path the walker makes up and is named in `report.unfixtured` (path null,
+ * and a missed cell, when no path can be made). A route's `contentType` is sent on its writes. `app.all`
+ * routes leave out CONNECT: a Node server hands CONNECT to its 'connect' event, never to the app.
+ *
  * Secret values are only ever scanned in memory; a cell reports leaked secret names and where they
  * were seen, never the values. This module uses only Node builtins and does not import Express.
  */
@@ -215,15 +220,27 @@ function sampleFromRegexp(input) {
     return sample;
 }
 
-/** Templates a router/middleware layer is mounted at (Express 4 stores strings in regexp + keys). */
-function mountPrefixes(layer) {
+/**
+ * Templates a router/middleware layer is mounted at (Express 4 stores strings in regexp + keys). A RegExp
+ * mount takes its fixture paths, else a made-up sample; with neither, `missing` says why it was not walked.
+ */
+function mountPrefixes(layer, fixtures = {}) {
     const re = layer.regexp;
-    if (!re || re.fast_slash) return [''];
+    if (!re || re.fast_slash) return { prefixes: [''], regexp: null };
+    const found = mountTemplates(layer);
+    if (!found.regexp) return { prefixes: found.prefixes, regexp: null };
+    const made = regexpPaths(re, routeFixture(fixtures, { method: null, path: String(re), source: re }));
+    return { prefixes: [...new Set([...found.prefixes, ...made.paths])], regexp: { source: String(re), ...made } };
+}
+
+function mountTemplates(layer) {
+    const re = layer.regexp;
     const source = String(re.source || '');
     const keys = Array.isArray(layer.keys) ? layer.keys : [];
     let keyIndex = 0;
     const alts = splitTopLevelAlternatives(source);
     const prefixes = [];
+    let regexp = false;
     for (const rawAlt of alts) {
         let s = rawAlt.replace(/^\^/, '');
         s = s.replace(/\\\/\?\(\?=\\\/\|\$\)$/, '');
@@ -232,22 +249,14 @@ function mountPrefixes(layer) {
             return `/:${key.name != null ? key.name : 'param'}${optional ? '?' : ''}`;
         });
         s = s.replace(/\\(.)/g, '$1');
-        // Anything left with regexp syntax (or a non-slash start) is a RegExp mount: synthesize one.
-        if (/[\\^$()\[\]{}*+|]/.test(s) || !(s === '' || s.startsWith('/'))) {
-            const sample = sampleFromRegexp(re);
-            if (sample) prefixes.push(sample);
-            continue;
-        }
+        // Anything left with regexp syntax (or a non-slash start) is a RegExp mount: see mountPrefixes.
+        if (/[\\^$()\[\]{}*+|]/.test(s) || !(s === '' || s.startsWith('/'))) { regexp = true; continue; }
         if (!s) s = '';
         else if (!s.startsWith('/')) s = `/${s}`;
         prefixes.push(s);
     }
     const unique = [...new Set(prefixes)];
-    if (!unique.length) {
-        const sample = sampleFromRegexp(re);
-        return sample ? [sample] : [];
-    }
-    return unique;
+    return { prefixes: unique, regexp: regexp || !unique.length };
 }
 
 function routerStacksOf(handle) {
@@ -276,12 +285,69 @@ function rootStacksOf(app) {
 
 function methodList(route) {
     const methods = Object.keys((route && route.methods) || {}).filter((m) => route.methods[m]);
+    // Express 4's app.all() marks every method Node knows, CONNECT too; a Node server hands CONNECT to
+    // its 'connect' event, never to the app, so asking it only ever shows a refusal that is not the app's.
+    const viaAll = methods.includes('_all') || http.METHODS.every((m) => methods.includes(m.toLowerCase()));
     const out = [];
     for (const m of methods) {
+        if (viaAll && m === 'connect') continue;
         const list = m === '_all' ? STANDARD_METHODS : [m.toUpperCase()];
         for (const method of list) if (!out.includes(method)) out.push(method);
     }
     return out;
+}
+
+/** Route fixtures are a list of { route, method?, path?, paths?, contentType? } or a function of the route. */
+function isRouteFixtures(value) {
+    return typeof value === 'function' || (Array.isArray(value) && value.length > 0 && value.every(isObject));
+}
+
+const sameRegexp = (a, b) => a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags;
+
+/** The site's fixture for one route or RegExp mount: { paths, contentType }, or null when it gave none. */
+function routeFixture(fixtures, target) {
+    const list = fixtures.routes;
+    if (!list) return null;
+    let entries;
+    if (typeof list === 'function') {
+        const found = list({ method: target.method, path: target.path, source: target.source });
+        entries = isObject(found) ? [found] : [];
+    } else {
+        entries = list.filter((entry) => {
+            if (entry.method != null && target.method) {
+                const wanted = (Array.isArray(entry.method) ? entry.method : [entry.method]).map((m) => String(m).toUpperCase());
+                if (!wanted.includes(target.method)) return false;
+            }
+            if (entry.route instanceof RegExp) return sameRegexp(entry.route, target.source);
+            if (typeof entry.route === 'string') return entry.route === target.path || entry.route === String(target.source);
+            return false;
+        });
+    }
+    let paths = null, contentType = null;
+    for (const entry of entries) {
+        if (!paths) {
+            const given = Array.isArray(entry.paths) ? entry.paths : (entry.path != null ? [entry.path] : []);
+            const clean = given.filter((p) => p !== undefined && p !== null && p !== '').map((p) => String(p));
+            if (clean.length) paths = clean;
+        }
+        if (!contentType && typeof entry.contentType === 'string' && entry.contentType) contentType = entry.contentType;
+    }
+    return paths || contentType ? { paths, contentType } : null;
+}
+
+/** Paths for a RegExp route or mount: the site's fixture paths (each must match), else a made-up sample. */
+function regexpPaths(re, fixture) {
+    const source = String(re);
+    if (fixture && fixture.paths) {
+        const test = new RegExp(re.source, re.flags.replace(/[gy]/g, ''));
+        const paths = fixture.paths.map((p) => (p.startsWith('/') ? p : `/${p}`));
+        const bad = paths.find((p) => !test.test(p));
+        if (bad !== undefined) return { paths: [], missing: `fixture path ${bad} does not match ${source}`, fixture: true };
+        return { paths, missing: null, fixture: true };
+    }
+    const sample = sampleFromRegexp(re);
+    if (sample) return { paths: [sample], missing: null, fixture: false };
+    return { paths: [], missing: `no fixture for RegExp ${source} (give a path it matches in fixtures.routes)`, fixture: false };
 }
 
 function fixtureValues(fixtures, name, route) {
@@ -333,19 +399,26 @@ function expandTemplate(template, fixtures, route) {
 }
 
 function normalizeFixtures(raw) {
-    if (raw == null) return { params: {}, query: undefined, headers: {}, body: undefined };
-    if (typeof raw === 'function') return { params: raw, query: undefined, headers: {}, body: undefined };
+    if (raw == null) return { params: {}, query: undefined, headers: {}, body: undefined, routes: null };
+    if (typeof raw === 'function') return { params: raw, query: undefined, headers: {}, body: undefined, routes: null };
     if (!isObject(raw)) throw new TypeError('crawlRoutes: fixtures must be an object or function');
-    const structured = ['params', 'query', 'headers', 'body'].some((k) => Object.prototype.hasOwnProperty.call(raw, k));
+    // `routes` counts only as route fixtures (a list of objects or a function); a plain value stays a
+    // path parameter named "routes", as before.
+    const structured = ['params', 'query', 'headers', 'body'].some((k) => Object.prototype.hasOwnProperty.call(raw, k))
+        || isRouteFixtures(raw.routes);
     if (structured) {
+        if (raw.routes != null && !isRouteFixtures(raw.routes) && !(Array.isArray(raw.routes) && !raw.routes.length)) {
+            throw new TypeError('crawlRoutes: fixtures.routes must be a list of { route, path, contentType } or a function');
+        }
         return {
             params: raw.params || {},
             query: raw.query,
             headers: raw.headers && isObject(raw.headers) ? raw.headers : {},
             body: raw.body,
+            routes: isRouteFixtures(raw.routes) ? raw.routes : null,
         };
     }
-    return { params: raw, query: undefined, headers: {}, body: undefined };
+    return { params: raw, query: undefined, headers: {}, body: undefined, routes: null };
 }
 
 function appendQuery(p, query) {
@@ -601,9 +674,11 @@ function httpRequest(base, { method, path, headers, body, timeoutMs, streamLimit
 
 function collectRoutes(app, fixtures, writesEnabled) {
     const routes = [];
+    const unfixtured = [];
     const seenRoutes = new Set();
-    const addRoute = (method, template, source, expanded) => {
-        if (!writesEnabled && !SAFE_METHODS.has(method)) return;
+    const seenUnfixtured = new Set();
+    const addRoute = (method, template, source, expanded, fixture) => {
+        if (!writesEnabled && method !== '*' && !SAFE_METHODS.has(method)) return;
         const key = `${method} ${template} ${expanded.paths.join('\u0000')}`;
         if (seenRoutes.has(key)) return;
         seenRoutes.add(key);
@@ -613,7 +688,31 @@ function collectRoutes(app, fixtures, writesEnabled) {
             source,
             paths: expanded.paths,
             missing: expanded.missing || null,
+            contentType: (fixture && fixture.contentType) || null,
         });
+    };
+    // A RegExp route or mount the site gave no fixture for is named, with the path the walker made up
+    // (null when it could make none: then it is also a missed route).
+    const noteUnfixtured = (kind, method, source, path) => {
+        if (kind === 'route' && !writesEnabled && !SAFE_METHODS.has(method)) return;
+        const key = `${kind} ${method} ${source} ${path}`;
+        if (seenUnfixtured.has(key)) return;
+        seenUnfixtured.add(key);
+        unfixtured.push({ kind, method, source, path });
+    };
+    const mountsOf = (layer, prefixes) => {
+        const mount = mountPrefixes(layer, fixtures);
+        const next = [];
+        for (const prefix of prefixes) {
+            for (const m of mount.prefixes) next.push(joinPath(prefix, m));
+            const re = mount.regexp;
+            if (!re) continue;
+            if (!re.fixture) {
+                noteUnfixtured('mount', '*', re.source, re.paths.length ? joinPath(prefix, re.paths[0]) : null);
+            }
+            if (re.missing) addRoute('*', re.source, re.source, { paths: [], missing: `RegExp mount not walked: ${re.missing}` });
+        }
+        return [...new Set(next)];
     };
 
     const walk = (stack, prefixes, ancestors, depth) => {
@@ -630,19 +729,22 @@ function collectRoutes(app, fixtures, writesEnabled) {
                         for (const prefix of prefixes) {
                             if (typeof spec === 'string') {
                                 const template = joinPath(prefix, spec);
+                                const fixture = routeFixture(fixtures, { method, path: template, source: spec });
                                 const expanded = expandTemplate(template, fixtures, { method, path: template, source: spec });
-                                addRoute(method, template, spec, { ...expanded, paths: expanded.paths.map((p) => appendQuery(p, fixtures.query)) });
+                                addRoute(method, template, spec, { ...expanded, paths: expanded.paths.map((p) => appendQuery(p, fixtures.query)) }, fixture);
                             } else if (spec instanceof RegExp) {
-                                const sample = sampleFromRegexp(spec);
                                 const source = String(spec);
-                                if (!sample) {
-                                    addRoute(method, source, source, { paths: [], missing: 'no sample path for RegExp route' });
+                                const fixture = routeFixture(fixtures, { method, path: source, source: spec });
+                                const made = regexpPaths(spec, fixture);
+                                const full = made.paths.map((p) => joinPath(prefix, p));
+                                if (!made.fixture) noteUnfixtured('route', method, source, full.length ? full[0] : null);
+                                if (!full.length) {
+                                    addRoute(method, source, source, { paths: [], missing: made.missing }, fixture);
                                 } else {
-                                    const template = joinPath(prefix, sample);
-                                    addRoute(method, template, source, {
-                                        paths: [appendQuery(template, fixtures.query)],
+                                    addRoute(method, full[0], source, {
+                                        paths: full.map((p) => appendQuery(p, fixtures.query)),
                                         missing: null,
-                                    });
+                                    }, fixture);
                                 }
                             }
                         }
@@ -652,12 +754,8 @@ function collectRoutes(app, fixtures, writesEnabled) {
             }
             const childStacks = routerStacksOf(layer.handle);
             if (childStacks.length) {
-                const mounts = mountPrefixes(layer);
-                for (const mount of mounts) {
-                    for (const prefix of prefixes) {
-                        const next = joinPath(prefix, mount);
-                        for (const child of childStacks) walk(child, [next], nextAncestors, depth + 1);
-                    }
+                for (const next of mountsOf(layer, prefixes)) {
+                    for (const child of childStacks) walk(child, [next], nextAncestors, depth + 1);
                 }
                 continue;
             }
@@ -665,12 +763,8 @@ function collectRoutes(app, fixtures, writesEnabled) {
                 for (const handle of layer.handle) {
                     const stacks = routerStacksOf(handle);
                     if (!stacks.length) continue;
-                    const mounts = mountPrefixes(layer);
-                    for (const mount of mounts) {
-                        for (const prefix of prefixes) {
-                            const next = joinPath(prefix, mount);
-                            for (const child of stacks) walk(child, [next], nextAncestors, depth + 1);
-                        }
+                    for (const next of mountsOf(layer, prefixes)) {
+                        for (const child of stacks) walk(child, [next], nextAncestors, depth + 1);
                     }
                 }
             }
@@ -680,7 +774,15 @@ function collectRoutes(app, fixtures, writesEnabled) {
     for (const stack of rootStacksOf(app)) walk(stack, [''], new Set(), 0);
 
     // Drop duplicate concrete paths that might arrive from aliases while preserving route inventory order.
-    return routes.map((r) => ({ ...r }));
+    return { routes: routes.map((r) => ({ ...r })), unfixtured };
+}
+
+/** A form content type gets a plain-object body as name=value pairs; every other type keeps JSON. */
+function encodeBody(body, contentType) {
+    if (!/^application\/x-www-form-urlencoded\b/i.test(contentType) || !isObject(body)) return body;
+    const form = new URLSearchParams();
+    for (const [k, v] of Object.entries(body)) if (v !== undefined && v !== null) form.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+    return form.toString();
 }
 
 /**
@@ -705,7 +807,7 @@ async function crawlRoutes(app, options = {}) {
     const allSecrets = opts.secrets;
     const redact = redactor(allSecretForms(allSecrets, identities.map((i) => i.name)));
 
-    const routes = collectRoutes(app, fixtures, writesEnabled);
+    const { routes, unfixtured } = collectRoutes(app, fixtures, writesEnabled);
     const baseHeaders = {};
     for (const [k, v] of Object.entries(fixtures.headers || {})) {
         if (v !== undefined && v !== null) baseHeaders[k.toLowerCase()] = String(v);
@@ -777,6 +879,11 @@ async function crawlRoutes(app, options = {}) {
                         const configured = writes.body !== undefined ? writes.body : fixtures.body;
                         body = typeof configured === 'function' ? configured(route, identity.name) : configured;
                         if (body === undefined) body = {};
+                        if (route.contentType) {
+                            // The route's own content type wins over fixtures.headers and writes.headers.
+                            headers['content-type'] = route.contentType;
+                            body = encodeBody(body, route.contentType);
+                        }
                     }
 
                     const sent = await httpRequest(base, {
@@ -824,6 +931,7 @@ async function crawlRoutes(app, options = {}) {
                 source: typeof r.source === 'string' ? redact(r.source) : r.source,
             })),
             identities: identities.map((i) => i.name),
+            unfixtured: unfixtured.map((u) => ({ ...u, source: redact(u.source), path: u.path == null ? null : redact(u.path) })),
             cells,
             leaked,
             missed: cells.filter((c) => !c.asked || c.outcome === 'missed'),

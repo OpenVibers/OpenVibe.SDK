@@ -63,6 +63,7 @@
 
 ## Unreleased
 
+- testing: `crawlRoutes` takes `fixtures.routes` — a path each RegExp route or mount matches (checked against it) and a content type per route — so sites need no hand-written list for RegExp routes; one without a fixture is named in `report.unfixtured`, and is missed when no path can be made, never skipped. `app.all` routes leave out CONNECT, which a Node server never passes to the app.
 - sso, app-signin: the page a sign-in that cannot finish shows is drawn in the theme's tokens and, when the site has openvibe-shared, starts its head with `shell.firstPaint()`, so the season's or the person's own colours are there from the first frame (`firstPaint: false` leaves it out). Its text is one sentence with nothing about the cause; the Network's error code is logged, not shown.
 - sso: a token grant that answers 200 with no access token (a proxy's page, an empty body) is a sign-in that did not finish: `/auth/callback` shows the page and sets no session or account hint, `/auth/refresh` answers 502 and leaves the session as it is. A site's own `firstPaint` that throws leaves the head out instead of failing the page.
 - data-rights: two reviewed sources, `SOURCES['bls-economic-releases']` (U.S. Bureau of Labor Statistics published schedules and releases, www.bls.gov) and `SOURCES['dol-weekly-claims']` (U.S. Department of Labor ETA weekly claims, www.dol.gov and oui.doleta.gov): public-domain agency aggregates may be stored, shown and passed on with the credit line, never sold.

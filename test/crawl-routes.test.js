@@ -195,4 +195,114 @@ run([
         assert.match(report.failures[0], /no fixture for :id/);
         assert.throws(() => report.assert(), /no fixture for :id/);
     }],
+
+    ['app.all routes are asked every method but CONNECT, which a Node server never hands to the app', async () => {
+        const seen = [];
+        const app = express();
+        app.all('/any', (req, res) => { seen.push(req.method); res.send('any'); });
+        const report = await crawlRoutes(app, { identities: { anon: null }, timeoutMs: 500 });
+        const methods = report.routes.map((r) => r.method);
+        assert.ok(!methods.includes('CONNECT'), 'no CONNECT cell for an app.all route');
+        for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE']) assert.ok(methods.includes(method), `app.all includes ${method}`);
+        const notAnswered = report.cells.filter((c) => c.outcome !== 'answered');
+        assert.deepEqual(notAnswered.map((c) => `${c.method} ${c.outcome}`), [], 'every app.all cell is answered by the app');
+        assert.equal(seen.length, report.cells.length, 'the app saw every cell');
+    }],
+
+    ['a RegExp route fixture is the path asked, at every mount prefix, and must match its RegExp', async () => {
+        const FILE = /^\/files\/([a-z]+)\.txt$/;
+        const seen = [];
+        const app = express();
+        app.get(FILE, (req, res) => { seen.push(req.originalUrl); res.send('file'); });
+        const docs = express.Router();
+        docs.get(/^\/page\/(\d{4})$/, (req, res) => { seen.push(req.originalUrl); res.send('page'); });
+        app.use(['/en', '/de'], docs);
+        app.get(/^\/wrong\/(\d+)$/, (req, res) => { seen.push(req.originalUrl); res.send('wrong'); });
+        const report = await crawlRoutes(app, {
+            identities: { anon: null },
+            fixtures: {
+                routes: [
+                    { route: FILE, paths: ['/files/report.txt', '/files/notes.txt'] },
+                    { route: String(/^\/page\/(\d{4})$/), path: '/page/2026' },
+                    { route: /^\/wrong\/(\d+)$/, path: '/wrong/abc' },
+                ],
+            },
+            writes: false,
+            timeoutMs: 500,
+        });
+        const route = (path) => report.routes.find((r) => r.method === 'GET' && r.path === path);
+        assert.deepEqual(route('/files/report.txt').paths, ['/files/report.txt', '/files/notes.txt']);
+        assert.deepEqual(route('/en/page/2026').paths, ['/en/page/2026']);
+        assert.deepEqual(route('/de/page/2026').paths, ['/de/page/2026']);
+        for (const path of ['/files/report.txt', '/files/notes.txt', '/en/page/2026', '/de/page/2026']) {
+            assert.equal(seen.filter((p) => p === path).length, 1, `${path} reached its handler`);
+        }
+        assert.ok(!seen.some((p) => p.startsWith('/wrong')), 'a fixture that does not match is never asked');
+        assert.equal(report.ok, false);
+        assert.deepEqual(report.missed.map((c) => `${c.method} ${c.route}`), ['GET /^\\/wrong\\/(\\d+)$/']);
+        assert.match(report.failures[0], /fixture path \/wrong\/abc does not match/);
+        assert.deepEqual(report.unfixtured, [], 'every RegExp route had a fixture');
+    }],
+
+    ['a RegExp route or mount without a fixture is named in unfixtured, and missed when no path can be made', async () => {
+        const app = express();
+        app.get(/^\/guess\/(\d+)$/, (req, res) => res.send('guessed'));
+        app.get(/^\/(a)\1x$/, (req, res) => res.send('backreference'));   // no sample can be made
+        const inner = express.Router();
+        inner.get('/inside', (req, res) => res.send('inside'));
+        app.use(/^\/(v)\1$/, inner);                                       // a mount no sample can be made for
+        const report = await crawlRoutes(app, { identities: { anon: null }, writes: false, timeoutMs: 500 });
+        assert.deepEqual(report.unfixtured, [
+            { kind: 'route', method: 'GET', source: '/^\\/guess\\/(\\d+)$/', path: '/guess/1' },
+            { kind: 'route', method: 'GET', source: '/^\\/(a)\\1x$/', path: null },
+            { kind: 'mount', method: '*', source: '/^\\/(v)\\1$/', path: null },
+        ]);
+        assert.equal(report.ok, false);
+        assert.deepEqual(report.missed.map((c) => `${c.method} ${c.route}`), [
+            'GET /^\\/(a)\\1x$/', '* /^\\/(v)\\1$/',
+        ]);
+        assert.ok(report.failures.some((f) => /RegExp mount not walked: no fixture for RegExp/.test(f)), report.failures.join('; '));
+        assert.equal(report.cells.find((c) => c.path === '/guess/1').outcome, 'answered', 'a made-up path is still asked');
+
+        const fixed = await crawlRoutes(app, {
+            identities: { anon: null },
+            fixtures: { routes: [{ route: /^\/(a)\1x$/, path: '/aax' }, { route: /^\/(v)\1$/, path: '/vv' }] },
+            writes: false,
+            timeoutMs: 500,
+        });
+        assert.deepEqual(fixed.missed, []);
+        assert.ok(fixed.routes.find((r) => r.method === 'GET' && r.path === '/vv/inside'), 'the mount fixture opens its routes');
+        assert.deepEqual(fixed.unfixtured.map((u) => u.source), ['/^\\/guess\\/(\\d+)$/']);
+    }],
+
+    ['a content type per route sends that route its body as the route reads it', async () => {
+        const bodies = {};
+        const app = express();
+        app.post('/form', express.urlencoded({ extended: false }), (req, res) => { bodies.form = { type: req.headers['content-type'], body: { ...req.body } }; res.send('ok'); });
+        app.post(/^\/note\/(\d+)$/, express.text(), (req, res) => { bodies.note = { type: req.headers['content-type'], body: req.body }; res.send('ok'); });
+        app.post('/json', express.json(), (req, res) => { bodies.json = { type: req.headers['content-type'], body: req.body }; res.send('ok'); });
+        const report = await crawlRoutes(app, {
+            identities: { anon: null },
+            fixtures: {
+                routes: [
+                    { route: '/form', method: 'POST', contentType: 'application/x-www-form-urlencoded' },
+                    { route: /^\/note\/(\d+)$/, path: '/note/7', contentType: 'text/plain; charset=utf-8' },
+                ],
+            },
+            writes: { body: { name: 'Ada', tags: 'a b' }, headers: { 'Content-Type': 'application/json' } },
+            timeoutMs: 500,
+        });
+        assert.equal(report.ok, true, report.failures.join('; '));
+        assert.deepEqual(bodies.form, { type: 'application/x-www-form-urlencoded', body: { name: 'Ada', tags: 'a b' } });
+        assert.deepEqual(bodies.note, { type: 'text/plain; charset=utf-8', body: '{"name":"Ada","tags":"a b"}' });
+        assert.deepEqual(bodies.json, { type: 'application/json', body: { name: 'Ada', tags: 'a b' } }, 'a route with no content type keeps JSON');
+    }],
+
+    ['a path parameter named "routes" in a flat fixture map still works', async () => {
+        const app = express();
+        app.get('/map/:routes', (req, res) => res.send(req.params.routes));
+        const report = await crawlRoutes(app, { identities: { anon: null }, fixtures: { routes: ['north', 'south'] }, writes: false, timeoutMs: 500 });
+        assert.equal(report.ok, true, report.failures.join('; '));
+        assert.deepEqual(report.routes.find((r) => r.method === 'GET').paths, ['/map/north', '/map/south']);
+    }],
 ]);

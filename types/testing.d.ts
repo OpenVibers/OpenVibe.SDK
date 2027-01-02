@@ -209,6 +209,29 @@ export interface CrawlFixtures {
     headers?: Record<string, string>;
     /** JSON body (or raw string) for writes; defaults to {}. */
     body?: unknown | ((route: CrawlRoute, identity: string) => unknown);
+    /** Paths for RegExp routes and mounts and a content type per route; a function answers per route (method null for a mount). */
+    routes?: ReadonlyArray<CrawlRouteFixture> | ((route: { method: string | null; path: string; source: string | RegExp }) => Omit<CrawlRouteFixture, 'route' | 'method'> | undefined);
+}
+export interface CrawlRouteFixture {
+    /** The route's RegExp (same source and flags), its String(), or a string route's full template as in report.routes. */
+    route: RegExp | string;
+    /** Only for these methods (routes only; a mount ignores it). */
+    method?: string | ReadonlyArray<string>;
+    /** A path the RegExp matches, relative to the route's router (the walker adds mount prefixes); RegExp routes and mounts only. */
+    path?: string;
+    /** Several such paths; each is asked. */
+    paths?: ReadonlyArray<string>;
+    /** Content-Type of this route's writes (wins over headers); an object body is sent as name=value pairs for application/x-www-form-urlencoded, JSON otherwise. */
+    contentType?: string;
+}
+export interface CrawlUnfixtured {
+    kind: 'route' | 'mount';
+    /** The route's method, or '*' for a mount. */
+    method: string;
+    /** String(RegExp). */
+    source: string;
+    /** The made-up path that was asked, or null when none could be made (that route is also missed). */
+    path: string | null;
 }
 export type CrawlSecrets = Record<string, string> | Record<string, Record<string, string>> | ((identity: string) => Record<string, string>);
 export interface CrawlWritesOptions {
@@ -275,6 +298,8 @@ export interface CrawlRoutesReport {
     ok: boolean;
     routes: CrawlRoute[];
     identities: string[];
+    /** RegExp routes and mounts without a fixture in fixtures.routes, each named with the path the walker made up. */
+    unfixtured: CrawlUnfixtured[];
     cells: CrawlCell[];
     /** Unique leaked secret names across all cells. */
     leaked: string[];
