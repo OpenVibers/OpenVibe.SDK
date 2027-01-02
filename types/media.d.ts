@@ -206,6 +206,8 @@ export interface ObjectsClient {
     signedUrl(id: string, opts?: { ttl?: number }): Promise<{ url: string; expires_at: string | null; public: boolean }>;
     /** Turn a stored picture clockwise; only its owner may (subject / actingUserId). */
     rotate(id: string, opts?: { degrees?: 90 | 180 | 270 }): Promise<MediaObject & { rotation: number }>;
+    /** Who sees a stored object; only the service it belongs to may. The same visibility again answers it unchanged. */
+    setVisibility(id: string, visibility: 'public' | 'unlisted' | 'private'): Promise<MediaObject>;
     delete(id: string): Promise<boolean>;
     list(opts?: { kind?: string; visibility?: string; status?: string; owner?: string; userId?: number; limit?: number; cursor?: string; includeDeleted?: boolean }): Promise<{ objects: MediaObject[]; next_cursor: string | null; limit: number }>;
     iterate(opts?: { kind?: string; visibility?: string; status?: string; owner?: string; userId?: number; limit?: number; includeDeleted?: boolean }): AsyncGenerator<MediaObject, void, unknown>;
