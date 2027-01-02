@@ -7,6 +7,7 @@
  *   const objects = createObjectsClient({ app: 'demo', tokenClient: createServiceTokenClient({ clientId, clientSecret }) });
  *   const obj = await objects.upload(bytes, { kind: 'file', mimeType: 'image/png', filename: 'a.png' });
  *   const { url } = await objects.signedUrl(obj.id, { ttl: 300 });
+ *   await objects.setVisibility(obj.id, 'public');   // only the service the object belongs to
  *
  * Base URL: `baseUrl`, or discovered from the Network's platform descriptor (/.well-known/openvibe).
  * The descriptor gives an origin only for services that are live; when Media has none (not
@@ -269,6 +270,20 @@ function createObjectsClient({
      */
     const rotate = (id, { degrees = 90 } = {}) => json({ method: 'POST', path: `${O}/${enc(id)}/rotate`, json: { degrees } });
 
+    /**
+     * setVisibility(id, 'public' | 'unlisted' | 'private') -> the object as Media now has it.
+     * PUT /api/v2/:app/objects/:id/visibility. Only the service the object belongs to may (its own credential for the
+     * namespace; another service with a grant gets 403 media.object.forbidden). Opening meets the rules of an upload
+     * with that visibility (422 when the namespace or size does not allow it, 409 media.object.review_closed when a
+     * review closed it); closing makes its public address answer 404 at once. Sending the visibility it already has
+     * answers the object unchanged, so a job may send it again after a timeout: the call is retried as a PUT.
+     */
+    async function setVisibility(id, visibility) {
+        if (!['public', 'unlisted', 'private'].includes(visibility)) throw new TypeError("objects.setVisibility: visibility is 'public', 'unlisted' or 'private'");
+        const res = await json({ method: 'PUT', path: `${O}/${enc(id)}/visibility`, json: { visibility } });
+        return res && res.object ? res.object : res;
+    }
+
     /** Soft delete. true when deleted (or already), false when there is no such object. */
     async function del(id) {
         try { await call({ method: 'DELETE', path: `${O}/${enc(id)}` }); return true; } catch (err) {
@@ -319,7 +334,7 @@ function createObjectsClient({
         },
     };
 
-    return { app, baseUrl: resolveBase, upload, resume, get, signedUrl, rotate, delete: del, list, iterate, jobs, client: http };
+    return { app, baseUrl: resolveBase, upload, resume, get, signedUrl, rotate, setVisibility, delete: del, list, iterate, jobs, client: http };
 }
 
 module.exports = { createObjectsClient };

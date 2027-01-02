@@ -119,6 +119,13 @@ async function mockMedia({ singleMax = 1024 * 1024, failPart = null, descriptor 
             obj.rotatedBy = req.headers['x-ov-subject'] || null;
             return send(res, 200, { ...pub(obj), rotation: obj.rotation });
         }
+        if (rest === 'visibility' && req.method === 'PUT') {
+            const b = JSON.parse(body || '{}');
+            if (req.headers['x-test-other-service']) return problem(res, 403, 'media.object.forbidden', 'Only the service this object belongs to can change who sees it');
+            state.visibilityCalls = (state.visibilityCalls || 0) + 1;
+            obj.visibility = b.visibility;
+            return send(res, 200, pub(obj));
+        }
         if (rest === 'download') return send(res, 200, { url: `${base}/o/${id}?exp=1&sig=s&ttl=${u.searchParams.get('ttl')}`, expires_at: '2030-01-01T00:00:00.000Z', public: false, format: u.searchParams.get('format') });
         if (req.method === 'GET' && !rest) return send(res, 200, pub(obj));
         if (req.method === 'DELETE' && !rest) { obj.lifecycle_status = 'deleted'; return send(res, 200, pub(obj)); }
@@ -298,6 +305,23 @@ run([
         assert.equal(await objects.delete(a.id), true);
         assert.equal(await objects.delete('med_missing'), false);
         assert.ok(m.srv.requests.filter((r) => r.headers.authorization).every((r) => r.headers['x-ov-user-id'] === '7'), 'X-OV-User-Id on every credentialed call');
+        await m.srv.close();
+    }],
+
+    ['setVisibility: PUT …/visibility opens and closes an object, the same again is answered as it is, a bad value never leaves', async () => {
+        const m = await mockMedia();
+        const objects = createObjectsClient({ app: 'blog', baseUrl: m.srv.url, tokenClient: tokenClient() });
+        const a = await objects.upload(Buffer.from('{"a":1}'), { mimeType: 'application/json', filename: 'a.json', visibility: 'private' });
+        const opened = await objects.setVisibility(a.id, 'public');
+        assert.deepEqual([opened.id, opened.visibility, m.state.objects.get(a.id).visibility], [a.id, 'public', 'public']);
+        const put = m.srv.requests.at(-1);
+        assert.deepEqual([put.method, put.url, JSON.parse(put.body)], ['PUT', `/api/v2/blog/objects/${a.id}/visibility`, { visibility: 'public' }]);
+        assert.equal((await objects.setVisibility(a.id, 'private')).visibility, 'private');
+        assert.equal(m.state.visibilityCalls, 2);
+        await assert.rejects(objects.setVisibility(a.id, 'everyone'), TypeError);
+        assert.equal(m.state.visibilityCalls, 2, 'an unknown visibility is refused before any call');
+        await assert.rejects(objects.client.request({ service: 'media', audience: 'openvibe.media', baseUrl: m.srv.url, method: 'PUT', path: `/api/v2/blog/objects/${a.id}/visibility`, headers: { 'X-Test-Other-Service': '1' }, json: { visibility: 'public' } }),
+            (err) => err.status === 403 && err.code === 'media.object.forbidden');
         await m.srv.close();
     }],
 
