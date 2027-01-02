@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.275.0 — 2027-01-02
+
+- objects.setVisibility: a service opens or closes its own Media object (#541)
+
 ## 0.274.0 — 2027-01-01
 
 - Add segment gaps (a missing index, a capture restart) and wall time (#531)
