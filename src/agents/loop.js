@@ -510,10 +510,13 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
 }
 
 /**
- * A copy of a value as it is now: arrays, plain objects and class instances are copied all the way down (a cycle stays
- * a cycle, and an instance keeps its prototype without its constructor running), a Date is copied, bytes (an
- * ArrayBuffer, a typed array, a Node Buffer, a DataView) are copied into storage of their own, a Map or Set is copied
- * entry by entry, and a RegExp is rebuilt; anything else (a function) is kept as it is.
+ * A copy of a value as it is now: arrays and plain objects are copied all the way down (a cycle stays a cycle), a Date
+ * is copied, bytes (an ArrayBuffer, a typed array, a Node Buffer, a DataView) are copied into storage of their own, a
+ * Map or Set is copied entry by entry and a RegExp is rebuilt. An instance of a class written in JavaScript is copied
+ * with its prototype and every own property (non-enumerable and symbol keys included), without its constructor
+ * running, when `rebuildable` says nothing of it lives outside those properties; anything else (a URL, an Error or
+ * another built-in, a class with #private members or its own toJSON, a function) is kept as it is, since a copy could
+ * not reach the data it keeps in internal slots or private fields.
  */
 function deepCopy(value, seen = new Map()) {
     if (!value || typeof value !== 'object') return value;
@@ -527,27 +530,76 @@ function deepCopy(value, seen = new Map()) {
         for (const v of value) out.push(deepCopy(v, seen));
         return out;
     }
-    const tag = Object.prototype.toString.call(value);
-    if (tag === '[object Map]' || tag === '[object Set]') {
-        const out = tag === '[object Map]' ? new Map() : new Set();
+    const map = isBrand(mapSize, value), set = !map && isBrand(setSize, value);
+    if (map || set) {
+        const base = map ? Map.prototype : Set.prototype;
+        if (!rebuildable(value, base)) return value;
+        const out = map ? new Map() : new Set();
         seen.set(value, out);
         const proto = Object.getPrototypeOf(value);
-        if (proto !== Object.getPrototypeOf(out)) Object.setPrototypeOf(out, proto);
-        if (out instanceof Map) for (const [k, v] of value) out.set(deepCopy(k, seen), deepCopy(v, seen));
-        else for (const v of value) out.add(deepCopy(v, seen));
+        if (proto !== base) Object.setPrototypeOf(out, proto);
+        if (map) for (const [k, v] of Map.prototype.entries.call(value)) out.set(deepCopy(k, seen), deepCopy(v, seen));
+        else for (const v of Set.prototype.values.call(value)) out.add(deepCopy(v, seen));
+        copyOwn(value, out, seen);
         return out;
     }
-    if (tag === '[object RegExp]') {
+    if (isBrand(regExpSource, value) && Object.getPrototypeOf(value) === RegExp.prototype) {
         const out = new RegExp(value.source, value.flags);
         out.lastIndex = value.lastIndex;
         seen.set(value, out);
         return out;
     }
     const proto = Object.getPrototypeOf(value);
-    const out = proto === null ? Object.create(null) : proto === Object.prototype ? {} : Object.create(proto);
+    if (proto === null || proto === Object.prototype) {
+        const out = proto === null ? Object.create(null) : {};
+        seen.set(value, out);
+        for (const k of Object.keys(value)) out[k] = deepCopy(value[k], seen);
+        return out;
+    }
+    if (!rebuildable(value, Object.prototype)) return value;
+    const out = Object.create(proto);
     seen.set(value, out);
-    for (const k of Object.keys(value)) out[k] = deepCopy(value[k], seen);
+    copyOwn(value, out, seen);
     return out;
+}
+
+const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
+const setSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
+const regExpSource = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source').get;
+// True when `value` really is one of the kind `getter` belongs to (a Symbol.toStringTag can claim any kind).
+function isBrand(getter, value) {
+    try { getter.call(value); return true; } catch { return false; }
+}
+
+const PRIVATE_NAME = /#[\p{ID_Start}$_\\]/u;
+/**
+ * Whether every prototype between `value` and `base` belongs to a class written in JavaScript whose data is all in the
+ * instance's own properties: its own constructor is a function with source (not a built-in's [native code]), declares
+ * no #private member, and the prototype has no Symbol.toStringTag (the mark of a web built-in such as URL, Blob or
+ * Headers, which keep their data in private fields) and no toJSON (which may read state a copy does not have).
+ */
+function rebuildable(value, base) {
+    for (let p = Object.getPrototypeOf(value); p !== base; p = Object.getPrototypeOf(p)) {
+        if (p === null) return false;
+        const own = (k) => Object.prototype.hasOwnProperty.call(p, k);
+        if (own(Symbol.toStringTag) || own('toJSON')) return false;
+        const d = Object.getOwnPropertyDescriptor(p, 'constructor');
+        const ctor = d && d.value;
+        if (typeof ctor !== 'function' || ctor.prototype !== p) return false;
+        let src;
+        try { src = Function.prototype.toString.call(ctor); } catch { return false; }
+        if (/\{\s*\[native code\]\s*\}\s*$/.test(src) || PRIVATE_NAME.test(src)) return false;
+    }
+    return true;
+}
+
+/** Every own property of `from` onto `to`, keeping each one's flags; data values are copied, accessors kept. */
+function copyOwn(from, to, seen) {
+    for (const k of Reflect.ownKeys(from)) {
+        const d = Object.getOwnPropertyDescriptor(from, k);
+        if ('value' in d) d.value = deepCopy(d.value, seen);
+        Object.defineProperty(to, k, d);
+    }
 }
 
 const TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);

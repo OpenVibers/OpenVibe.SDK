@@ -223,6 +223,65 @@ run([
         assert.notEqual(got.tags, result.tags);
         assert.deepEqual([...got.tags], ['x']);
     }],
+    ['built-in-result: a URL and a class with private fields are kept as they are, so a JSON store and the run still work', async () => {
+        class Secretive {
+            #hits;
+            constructor(hits) { this.#hits = hits; }
+            get hits() { return this.#hits; }
+            toJSON() { return { hits: this.#hits }; }
+        }
+        const stored = [];
+        const sink = createStepSink({
+            append: async () => {},
+            update: async (seq, patch) => { stored.push(JSON.stringify(patch.result)); },
+        });
+        const link = new URL('https://example.com/a?q=1');
+        const counter = new Secretive(3);
+        let calls = 0;
+        const out = await runLoop({
+            model: { complete: async () => (calls++ ? { text: 'ok' } : { tool_calls: [{ id: 't1', name: 'look', input: {} }] }) },
+            tools: [{ name: 'look', run: async () => ({ link, counter }) }],
+            onEvent: sink,
+        });
+        assert.equal(out.stop, 'done', out.error && out.error.message);
+        assert.deepEqual(stored.map((s) => JSON.parse(s)), [{ link: 'https://example.com/a?q=1', counter: { hits: 3 } }]);
+        const seen = [];
+        const direct = createStepSink({ append: async () => {}, update: async (seq, patch) => { seen.push(patch.result); } });
+        const call = { id: 'tool1', name: 'look', input: {} };
+        await direct({ type: 'tool_start', toolCall: call });
+        await direct({ type: 'tool_end', toolCall: call, result: { link, counter }, isError: false });
+        assert.equal(seen[0].link, link);
+        assert.equal(seen[0].counter, counter);
+        assert.equal(seen[0].counter.hits, 3);
+    }],
+    ['error-result: an Error keeps its message and stack, and a copied instance keeps its non-enumerable properties', async () => {
+        class Tally {
+            constructor() {
+                this.total = 1;
+                Object.defineProperty(this, 'history', { value: [1], enumerable: false, writable: true, configurable: true });
+            }
+        }
+        const seen = [];
+        const sink = createStepSink({ append: async () => {}, update: async (seq, patch) => { seen.push(patch.result); } });
+        const call = { id: 'tool1', name: 'look', input: {} };
+        const failure = new Error('boom');
+        const tally = new Tally();
+        const started = sink({ type: 'tool_start', toolCall: call });
+        const ended = sink({ type: 'tool_end', toolCall: call, result: { failure, tally }, isError: false });
+        tally.history.push(2);
+        tally.total = 2;
+        await Promise.all([started, ended]);
+        const got = seen[0];
+        assert.ok(got.failure instanceof Error);
+        assert.equal(got.failure.message, 'boom');
+        assert.equal(typeof got.failure.stack, 'string');
+        assert.ok(got.failure.stack.includes('boom'));
+        assert.ok(got.tally instanceof Tally);
+        assert.notEqual(got.tally, tally);
+        assert.equal(got.tally.total, 1);
+        assert.deepEqual(got.tally.history, [1]);
+        assert.equal(Object.getOwnPropertyDescriptor(got.tally, 'history').enumerable, false);
+    }],
     ['reused-tool-payload: a message end whose tool calls are cleared after the call keeps its outcome', async () => {
         const rows = new Map();
         let release;
