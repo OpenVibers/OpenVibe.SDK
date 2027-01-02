@@ -678,7 +678,7 @@ run([
         assert.deepEqual(both.part.files, []);
         assert.equal(both.tables['toys.json'], 'incompatible');
         assert.equal(validate('network.account-export-part@1', both.part).valid, true);
-        // The erase cannot find the person there either: it skips the table with a warning, and counts nothing.
+        // The erase cannot find the person there either: an empty table has nothing to miss, so it is skipped with a warning.
         assert.deepEqual(await accountData.erase([A]), { erased: {}, retained: {} });
         assert.match(warned.join('\n'), /toys skipped: the installed toys has no subject column owner/);
         // The migration adds the owner column while the service runs: the next export and erase find the person's rows.
@@ -1151,7 +1151,8 @@ run([
         assert.ok(!JSON.stringify(calls[0].body).includes('staff only'));
 
         // A migration renames one role's column: strict mode throws for the export and the deletion alike, so nothing
-        // is confirmed and the deletion is retried; the default mode marks that role incompatible and erases the rest.
+        // is confirmed and the deletion is retried; the default mode marks that role incompatible in the export, and its
+        // erase throws too while the table holds rows, so no mode confirms a deletion that left the person's rows there.
         await db.exec('ALTER TABLE swaps RENAME COLUMN owner_id TO holder_id');
         await assert.rejects(accountData.exportReport(A), /the installed swaps has no subject column owner_id/);
         await assert.rejects(accountData.apply({ ...deleteEvent, payload: { deletion_id: DEL, subject: A } }, { send }), /no subject column owner_id/);
@@ -1159,8 +1160,18 @@ run([
         assert.equal(await db.value(`SELECT COUNT(*)::int FROM account_data_events WHERE id = '${DEL}'`), 0);
         const lenient = make({ requireColumns: false });
         assert.equal((await lenient.exportReport(A)).tables['swaps.owner_id.json'], 'incompatible');
-        assert.deepEqual(await lenient.erase([A]), { erased: { swaps: 1, notes: 1 }, retained: {} });
-        assert.deepEqual((await db.many('SELECT id FROM swaps ORDER BY id')).map((r) => r.id), ['w2', 'w3'], 'the author role erased; the unscoped role untouched');
+        await assert.rejects(lenient.erase([A]), /the installed swaps has no subject column owner_id and it holds rows/);
+        await assert.rejects(lenient.apply({ ...deleteEvent, payload: { deletion_id: DEL, subject: A } }, { send }), /no subject column owner_id and it holds rows/);
+        assert.equal(calls.length, 1, 'the default mode confirms nothing either');
+        assert.equal(await db.value(`SELECT COUNT(*)::int FROM account_data_events WHERE id = '${DEL}'`), 0, 'not recorded as done');
+        assert.deepEqual((await db.many('SELECT id FROM swaps ORDER BY id')).map((r) => r.id), ['w1', 'w2', 'w3'], 'the erase rolled back whole: the author role too');
+        assert.deepEqual((await db.many('SELECT id FROM notes ORDER BY id')).map((r) => r.id), ['n1', 'n2'], 'and every other table');
+        // The migration's follow-up points the map at the new column: the same deletion, redelivered, erases and confirms.
+        const fixed = make({ requireColumns: false, tables: [map[0], { ...map[1], subject: 'holder_id' }, map[2], map[3]] });
+        assert.equal(await fixed.apply({ ...deleteEvent, payload: { deletion_id: DEL, subject: A } }, { send }), 'erased');
+        assert.equal(calls.length, 2);
+        assert.deepEqual(calls[1].body.erased, { swaps: 2, notes: 1 });
+        assert.deepEqual((await db.many('SELECT id FROM swaps ORDER BY id')).map((r) => r.id), ['w3'], 'both roles erased');
         assert.deepEqual((await db.many('SELECT id FROM colours')).map((r) => r.id), ['c1'], 'the control is never touched');
         await stub.close();
         await db.close();

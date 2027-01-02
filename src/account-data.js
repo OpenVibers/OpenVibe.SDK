@@ -292,8 +292,9 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
      * The one owner rule export and erase share: the table's current columns, the WHERE clause on its subject column and
      * the forms it matches; null when the table is not there (yet), so both skip it alike. A table that exists without
      * its subject column (renamed or dropped by a migration) cannot be scoped to the person: it comes back
-     * `unscoped` (the export leaves its file out as 'incompatible' and names it truncated, the erase warns and skips
-     * it), and with requireColumns it throws, so the event is retried rather than an export or an erase that silently
+     * `unscoped` (the export leaves its file out as 'incompatible' and names it truncated; the erase skips it only
+     * while it holds no rows and otherwise throws, so a deletion is never confirmed with rows it could not reach), and
+     * with requireColumns it throws, so the event is retried rather than an export or an erase that silently
      * misses the person's rows being reported as done.
      */
     async function ownerOf(q, e, subjects) {
@@ -394,7 +395,13 @@ function createAccountData({ db, service, tables, extraExport = null, extraErase
             for (const e of handled) {
                 const own = await ownerOf(t, e, subjects);
                 if (!own) continue;
-                if (own.unscoped) { log.warn(`[AccountData] ${service}: ${e.table} skipped: ${own.unscoped}`); continue; }
+                if (own.unscoped) {
+                    // No subject column, so the person's rows there cannot be told apart. An empty table has nothing to
+                    // miss; any row at all may be theirs, so the erase throws and the deletion is retried, never confirmed.
+                    if (await t.maybe(`SELECT 1 AS held FROM "${e.table}" LIMIT 1`)) throw new Error(`openvibe-sdk/account-data: ${service}: ${own.unscoped} and it holds rows; the person's rows there cannot be erased`);
+                    log.warn(`[AccountData] ${service}: ${e.table} skipped: ${own.unscoped}, and it holds no rows`);
+                    continue;
+                }
                 const { cols, where, forms } = own;
                 if (e.erase === 'delete') {
                     add(erased, e.kind, await t.exec(`DELETE FROM "${e.table}" WHERE ${where}`, [forms]));
