@@ -178,6 +178,51 @@ run([
         assert.ok(Buffer.isBuffer(seen[0].buf));
         assert.equal(seen[0].buf.toString(), 'hi');
     }],
+    ['reused-result-wrapper: a class instance and a Map changed after the call are stored as they were sent', async () => {
+        class Wrapper {
+            constructor(bytes) { this.bytes = bytes; this.total = 1; }
+        }
+        const rows = new Map(), seen = [];
+        const sink = createStepSink({
+            append: async (s) => { await Promise.resolve(); rows.set(s.seq, { ...s }); },
+            update: async (seq, patch) => { seen.push(patch.result); Object.assign(rows.get(seq), patch); },
+        });
+        const inputWrapper = new Wrapper(Uint8Array.of(1));
+        const call = { id: 'tool1', name: 'lookup', input: { wrapper: inputWrapper } };
+        const started = sink({ type: 'tool_start', toolCall: call });
+        inputWrapper.bytes[0] = 9;
+        inputWrapper.total = 9;
+        const wrapper = new Wrapper(Uint8Array.of(1));
+        wrapper.me = wrapper;
+        const result = { wrapper, byId: new Map([['a', { hits: 1 }]]), tags: new Set(['x']) };
+        const ended = sink({ type: 'tool_end', toolCall: call, result, isError: false });
+        wrapper.bytes[0] = 9;
+        wrapper.total = 9;
+        result.byId.get('a').hits = 9;
+        result.byId.set('b', { hits: 2 });
+        result.tags.add('y');
+        await Promise.all([started, ended]);
+        const input = rows.get(1).tool_call.input.wrapper;
+        assert.ok(input instanceof Wrapper);
+        assert.notEqual(input, inputWrapper);
+        assert.equal(input.total, 1);
+        assert.equal(input.bytes[0], 1);
+        assert.notEqual(input.bytes.buffer, inputWrapper.bytes.buffer);
+        const got = seen[0];
+        assert.ok(got.wrapper instanceof Wrapper);
+        assert.notEqual(got.wrapper, wrapper);
+        assert.equal(got.wrapper.total, 1);
+        assert.equal(got.wrapper.bytes[0], 1);
+        assert.notEqual(got.wrapper.bytes.buffer, wrapper.bytes.buffer);
+        assert.equal(got.wrapper.me, got.wrapper);
+        assert.ok(got.byId instanceof Map);
+        assert.notEqual(got.byId, result.byId);
+        assert.equal(got.byId.get('a').hits, 1);
+        assert.equal(got.byId.has('b'), false);
+        assert.ok(got.tags instanceof Set);
+        assert.notEqual(got.tags, result.tags);
+        assert.deepEqual([...got.tags], ['x']);
+    }],
     ['reused-tool-payload: a message end whose tool calls are cleared after the call keeps its outcome', async () => {
         const rows = new Map();
         let release;

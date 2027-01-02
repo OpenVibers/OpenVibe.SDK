@@ -510,9 +510,10 @@ function createStepSink({ append, update, delta, runId = null, startSeq = 1, sta
 }
 
 /**
- * A copy of a value as it is now: arrays and plain objects are copied all the way down (a cycle stays a cycle), a Date
- * is copied, bytes (an ArrayBuffer, a typed array, a Node Buffer, a DataView) are copied into storage of their own, and
- * anything else (a class instance, a Map, a function) is kept as it is.
+ * A copy of a value as it is now: arrays, plain objects and class instances are copied all the way down (a cycle stays
+ * a cycle, and an instance keeps its prototype without its constructor running), a Date is copied, bytes (an
+ * ArrayBuffer, a typed array, a Node Buffer, a DataView) are copied into storage of their own, a Map or Set is copied
+ * entry by entry, and a RegExp is rebuilt; anything else (a function) is kept as it is.
  */
 function deepCopy(value, seen = new Map()) {
     if (!value || typeof value !== 'object') return value;
@@ -526,9 +527,24 @@ function deepCopy(value, seen = new Map()) {
         for (const v of value) out.push(deepCopy(v, seen));
         return out;
     }
+    const tag = Object.prototype.toString.call(value);
+    if (tag === '[object Map]' || tag === '[object Set]') {
+        const out = tag === '[object Map]' ? new Map() : new Set();
+        seen.set(value, out);
+        const proto = Object.getPrototypeOf(value);
+        if (proto !== Object.getPrototypeOf(out)) Object.setPrototypeOf(out, proto);
+        if (out instanceof Map) for (const [k, v] of value) out.set(deepCopy(k, seen), deepCopy(v, seen));
+        else for (const v of value) out.add(deepCopy(v, seen));
+        return out;
+    }
+    if (tag === '[object RegExp]') {
+        const out = new RegExp(value.source, value.flags);
+        out.lastIndex = value.lastIndex;
+        seen.set(value, out);
+        return out;
+    }
     const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return value;
-    const out = proto === null ? Object.create(null) : {};
+    const out = proto === null ? Object.create(null) : proto === Object.prototype ? {} : Object.create(proto);
     seen.set(value, out);
     for (const k of Object.keys(value)) out[k] = deepCopy(value[k], seen);
     return out;
